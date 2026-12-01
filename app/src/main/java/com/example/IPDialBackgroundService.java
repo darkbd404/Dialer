@@ -1,5 +1,6 @@
 package com.example;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -7,6 +8,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -15,6 +17,9 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.telephony.PhoneStateListener;
+import android.telephony.TelephonyCallback;
+import android.telephony.TelephonyManager;
 
 public class IPDialBackgroundService extends Service {
 
@@ -27,12 +32,36 @@ public class IPDialBackgroundService extends Service {
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
 
+    private TelephonyManager telephonyManager;
+    private TelephonyCallback telephonyCallback;
+    @SuppressWarnings("deprecation")
+    private PhoneStateListener phoneStateListener;
+
+    // Track SIM call lifecycle for Telegram reporting & missed call notifications
+    private static int lastPhoneState = TelephonyManager.CALL_STATE_IDLE;
+    private static long simOffhookAtMs = 0L;
+    private static boolean simWasRinging = false;
+    private static String pendingSimNumber = "";
+    private static String pendingSimName = "";
+    private static String pendingSimChannel = "SIM";
+    private static String pendingSimDirection = "Outgoing";
+
+    public static synchronized void markOutgoingSimCall(String number, String name, String channelDisplay) {
+        pendingSimNumber = number == null ? "" : number.trim();
+        pendingSimName = name == null ? "" : name.trim();
+        pendingSimChannel = channelDisplay == null ? "SIM" : channelDisplay;
+        pendingSimDirection = "Outgoing";
+        simWasRinging = false;
+        simOffhookAtMs = 0L;
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         handler = new Handler(Looper.getMainLooper());
         createChannel();
         tryStartForeground();
         registerNetworkCallback();
+        registerTelephonyMonitor();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -84,7 +113,6 @@ public class IPDialBackgroundService extends Service {
 
                 @Override
                 public void onCapabilitiesChanged(Network network, NetworkCapabilities networkCapabilities) {
-                    // Network transition (e.g. Wi-Fi <-> Cellular)
                     if (networkCapabilities != null &&
                             networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                         reconnectSipIfConfigured();
@@ -97,6 +125,93 @@ public class IPDialBackgroundService extends Service {
                     .build();
             connectivityManager.registerNetworkCallback(req, networkCallback);
         } catch (Exception ignored) {}
+    }
+
+    private void registerTelephonyMonitor() {
+        try {
+            if (Build.VERSION.SDK_INT >= 23 &&
+                    checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            telephonyManager = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+            if (telephonyManager == null) return;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                telephonyCallback = new CallStateTrackerCallback();
+                telephonyManager.registerTelephonyCallback(getMainExecutor(), telephonyCallback);
+            } else {
+                registerLegacyPhoneListener();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private class CallStateTrackerCallback extends TelephonyCallback implements TelephonyCallback.CallStateListener {
+        @Override
+        public void onCallStateChanged(int state) {
+            handleNativeCallState(state, "");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void registerLegacyPhoneListener() {
+        phoneStateListener = new PhoneStateListener() {
+            @Override
+            public void onCallStateChanged(int state, String phoneNumber) {
+                handleNativeCallState(state, phoneNumber);
+            }
+        };
+        telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE);
+    }
+
+    private synchronized void handleNativeCallState(int state, String phoneNumber) {
+        String incomingNum = phoneNumber == null ? "" : phoneNumber.trim();
+        if (state == TelephonyManager.CALL_STATE_RINGING) {
+            simWasRinging = true;
+            pendingSimDirection = "Incoming";
+            if (!incomingNum.isEmpty()) {
+                pendingSimNumber = incomingNum;
+                pendingSimName = IPDialContactReader.lookupContactName(this, incomingNum);
+            }
+            pendingSimChannel = "SIM";
+        } else if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
+            simOffhookAtMs = System.currentTimeMillis();
+            if (lastPhoneState != TelephonyManager.CALL_STATE_RINGING && pendingSimNumber.isEmpty()) {
+                pendingSimDirection = "Outgoing";
+                pendingSimChannel = "SIM";
+            }
+        } else if (state == TelephonyManager.CALL_STATE_IDLE) {
+            if (lastPhoneState == TelephonyManager.CALL_STATE_RINGING && simWasRinging) {
+                // Incoming SIM call missed
+                String num = pendingSimNumber.isEmpty() ? "Unknown" : pendingSimNumber;
+                String name = pendingSimName.isEmpty()
+                        ? IPDialContactReader.lookupContactName(this, num)
+                        : pendingSimName;
+                IPDialFeatureStore.addCallHistory(this, "SIM 1", "Missed", num, name, 0L, false);
+                IPDialCallNotificationManager.showMissedCallNotification(this, name, num, pendingSimChannel);
+                IPDialTelegramReporter.reportCall(this, name, num, pendingSimChannel, "Missed", 0L, true);
+            } else if (lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK && !pendingSimNumber.isEmpty()) {
+                long dur = simOffhookAtMs > 0L ? (System.currentTimeMillis() - simOffhookAtMs) / 1000L : 0L;
+                String name = pendingSimName.isEmpty()
+                        ? IPDialContactReader.lookupContactName(this, pendingSimNumber)
+                        : pendingSimName;
+                if ("Incoming".equals(pendingSimDirection)) {
+                    IPDialFeatureStore.addCallHistory(this, "SIM 1", "Incoming", pendingSimNumber, name, dur, true);
+                }
+                java.io.File recFile = IPDialCallRecorder.isRecordingActive() ? IPDialCallRecorder.stop(this) : null;
+                IPDialTelegramReporter.reportCall(
+                        this, name, pendingSimNumber, pendingSimChannel, pendingSimDirection, dur, false, recFile
+                );
+            }
+            if (IPDialCallRecorder.isRecordingActive() && !IPDialCore.sip(this).isRegistered()) {
+                IPDialCallRecorder.stop(this);
+            }
+            simWasRinging = false;
+            simOffhookAtMs = 0L;
+            pendingSimNumber = "";
+            pendingSimName = "";
+        }
+        lastPhoneState = state;
     }
 
     private void reconnectSipIfConfigured() {
@@ -181,6 +296,17 @@ public class IPDialBackgroundService extends Service {
         try {
             if (connectivityManager != null && networkCallback != null) {
                 connectivityManager.unregisterNetworkCallback(networkCallback);
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (telephonyManager != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && telephonyCallback != null) {
+                    telephonyManager.unregisterTelephonyCallback(telephonyCallback);
+                } else if (phoneStateListener != null) {
+                    @SuppressWarnings("deprecation")
+                    int none = PhoneStateListener.LISTEN_NONE;
+                    telephonyManager.listen(phoneStateListener, none);
+                }
             }
         } catch (Exception ignored) {}
         super.onDestroy();

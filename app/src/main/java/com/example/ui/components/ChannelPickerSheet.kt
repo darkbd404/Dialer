@@ -1,13 +1,12 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material3.*
@@ -19,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.IPDialFeatureStore
 import com.example.SimDisplayInfo
@@ -39,7 +39,7 @@ fun ChannelPickerSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.background,
         dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
         Column(
@@ -49,11 +49,11 @@ fun ChannelPickerSheet(
                 .padding(bottom = 28.dp)
         ) {
             Text(
-                text = "Choose Calling Channel",
+                text = "Call with",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = targetNumber,
                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -62,12 +62,12 @@ fun ChannelPickerSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            val sim1 = simSlots.getOrNull(0) ?: SimDisplayInfo(0, "SIM 1", "Ready", false)
-            val sim2 = simSlots.getOrNull(1) ?: SimDisplayInfo(1, "SIM 2", "Ready", false)
+            val sim1 = simSlots.getOrNull(0) ?: SimDisplayInfo(0, "SIM 1", "", "Ready", "", false)
+            val sim2 = simSlots.getOrNull(1) ?: SimDisplayInfo(1, "SIM 2", "", "Ready", "", false)
 
             ChannelOptionCard(
-                title = "SIM 1 Slot",
-                subtitle = "${sim1.carrier} • Cellular Voice",
+                title = sim1.displayTitle,
+                subtitle = "SIM 1 • ${sim1.displaySubtitle}",
                 badgeText = if (rememberedChannel == IPDialFeatureStore.CHANNEL_SIM1) "Last Used" else null,
                 accentColor = CobaltPrimary,
                 icon = Icons.Rounded.SimCard,
@@ -78,8 +78,8 @@ fun ChannelPickerSheet(
             Spacer(modifier = Modifier.height(10.dp))
 
             ChannelOptionCard(
-                title = "SIM 2 Slot",
-                subtitle = "${sim2.carrier} • Cellular Voice",
+                title = sim2.displayTitle,
+                subtitle = "SIM 2 • ${sim2.displaySubtitle}",
                 badgeText = if (rememberedChannel == IPDialFeatureStore.CHANNEL_SIM2) "Last Used" else null,
                 accentColor = AmberSim2,
                 icon = Icons.Rounded.SimCard,
@@ -116,12 +116,11 @@ fun ChannelPickerSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            OutlinedButton(
+            TextButton(
                 onClick = onDismiss,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp)
+                    .height(48.dp)
             ) {
                 Text("Cancel")
             }
@@ -142,12 +141,11 @@ private fun ChannelOptionCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface
     ) {
         Row(
             modifier = Modifier
@@ -157,16 +155,16 @@ private fun ChannelOptionCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.16f)),
+                    .background(accentColor.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = title,
                     tint = accentColor,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
@@ -176,21 +174,24 @@ private fun ChannelOptionCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             if (badgeText != null) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = accentColor.copy(alpha = 0.16f)
+                    shape = CircleShape,
+                    color = accentColor.copy(alpha = 0.14f)
                 ) {
                     Text(
                         text = badgeText,
@@ -199,15 +200,23 @@ private fun ChannelOptionCard(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
             }
 
-            Icon(
-                imageVector = Icons.Rounded.PhoneInTalk,
-                contentDescription = "Dial",
-                tint = accentColor,
-                modifier = Modifier.size(20.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(EmeraldCall.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Call,
+                    contentDescription = "Dial",
+                    tint = EmeraldCall,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

@@ -2,43 +2,42 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Brand & Channel Accents
-val CobaltPrimary = Color(0xFF2563EB)
-val CobaltBright = Color(0xFF60A5FA)
-val CobaltContainerDark = Color(0xFF172B56)
-val CobaltContainerLight = Color(0xFFDBEAFE)
+// Google Pixel / Material You Accents
+val GoogleBlue = Color(0xFF0B57D0)
+val GoogleBlueBright = Color(0xFFA8C7FA)
+val GoogleBlueContainerLight = Color(0xFFD3E3FD)
+val GoogleBlueContainerDark = Color(0xFF0842A0)
 
-val EmeraldCall = Color(0xFF10B981)
-val EmeraldContainerDark = Color(0xFF064E3B)
-val EmeraldContainerLight = Color(0xFFD1FAE5)
+val CobaltPrimary = Color(0xFF1A73E8)
+val CobaltBright = Color(0xFF8AB4F8)
 
-val CyanSip = Color(0xFF06B6D4)
-val CyanContainerDark = Color(0xFF124154)
-val CyanContainerLight = Color(0xFFCFFAFE)
+val EmeraldCall = Color(0xFF1E8E3E)
+val EmeraldCallBright = Color(0xFF34A853)
 
-val AmberSim2 = Color(0xFFF59E0B)
-val AmberContainerDark = Color(0xFF5C2D0C)
-val AmberContainerLight = Color(0xFFFEF3C7)
+val CyanSip = Color(0xFF00838F)
+val CyanSipBright = Color(0xFF4DD0E1)
 
-val CrimsonAlert = Color(0xFFEF4444)
-val CrimsonContainerDark = Color(0xFF631919)
-val CrimsonContainerLight = Color(0xFFFEE2E2)
+val AmberSim2 = Color(0xFFE37400)
+val AmberSim2Bright = Color(0xFFFBBF24)
 
-val IndigoAccent = Color(0xFF6366F1)
-val RoseAccent = Color(0xFFF43F5E)
+val CrimsonAlert = Color(0xFFD93025)
+val CrimsonBright = Color(0xFFF28B82)
 
-// Dark Palette (Midnight Obsidian)
-val DarkBackground = Color(0xFF070B14)
-val DarkSurface = Color(0xFF101726)
-val DarkSurfaceVariant = Color(0xFF192338)
-val DarkOutline = Color(0xFF27344E)
-val DarkOnSurface = Color(0xFFF8FAFC)
-val DarkOnSurfaceMuted = Color(0xFF94A3B8)
+val IndigoAccent = Color(0xFF5E5CE6)
+val RoseAccent = Color(0xFFE91E63)
 
-// Light Palette (Silky Alabaster)
-val LightBackground = Color(0xFFF3F6FB)
-val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFE9EFF8)
-val LightOutline = Color(0xFFD7E0EE)
-val LightOnSurface = Color(0xFF0F172A)
-val LightOnSurfaceMuted = Color(0xFF64748B)
+// Pixel Dark Surfaces
+val DarkBackground = Color(0xFF131314)
+val DarkSurface = Color(0xFF1E1F20)
+val DarkSurfaceVariant = Color(0xFF282A2C)
+val DarkOutline = Color(0xFF444746)
+val DarkOnSurface = Color(0xFFE3E3E3)
+val DarkOnSurfaceMuted = Color(0xFFC4C7C5)
+
+// Pixel Light Surfaces
+val LightBackground = Color(0xFFFFFFFF)
+val LightSurface = Color(0xFFF0F4F9)
+val LightSurfaceVariant = Color(0xFFE1E3E1)
+val LightOutline = Color(0xFFC4C7C5)
+val LightOnSurface = Color(0xFF1F1F1F)
+val LightOnSurfaceMuted = Color(0xFF444746)

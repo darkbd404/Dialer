@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.DialerUiState
 import com.example.IPDialFeatureStore
+import com.example.SimDisplayInfo
 import com.example.SpeedDialSlot
 import com.example.ui.theme.EmeraldCall
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -48,7 +49,7 @@ fun FavoritesScreen(
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            text = "Speed Dial 1–9 • Tap any slot to call",
+            text = "Speed Dial 1–9 • Tap any contact to call immediately",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -64,6 +65,7 @@ fun FavoritesScreen(
             items(state.speedDials) { item ->
                 SpeedDialCard(
                     item = item,
+                    simSlots = state.simSlots,
                     onClick = {
                         if (item.number.isBlank()) editingSlot = item
                         else onDialSpeedSlot(item)
@@ -77,6 +79,7 @@ fun FavoritesScreen(
     editingSlot?.let { slotItem ->
         EditSpeedDialDialog(
             slot = slotItem,
+            simSlots = state.simSlots,
             onDismiss = { editingSlot = null },
             onSave = { name, num, ch ->
                 onSaveSpeedSlot(slotItem.slot, name, num, ch)
@@ -89,6 +92,7 @@ fun FavoritesScreen(
 @Composable
 private fun SpeedDialCard(
     item: SpeedDialSlot,
+    simSlots: List<SimDisplayInfo>,
     onClick: () -> Unit,
     onEditClick: () -> Unit
 ) {
@@ -97,13 +101,12 @@ private fun SpeedDialCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(124.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .height(126.dp)
+            .clip(RoundedCornerShape(24.dp))
             .clickable(onClick = onClick)
             .testTag("speed_dial_slot_${item.slot}"),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = if (isAssigned) 2.dp else 1.dp
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
@@ -132,16 +135,22 @@ private fun SpeedDialCard(
                 }
 
                 if (isAssigned) {
-                    IconButton(
-                        onClick = onEditClick,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Edit speed dial ${item.slot}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (item.preferredChannel != IPDialFeatureStore.CHANNEL_ASK) {
+                            ChannelChipSmall(channel = item.preferredChannel, simSlots = simSlots)
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        IconButton(
+                            onClick = onEditClick,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit speed dial ${item.slot}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 } else {
                     Icon(
@@ -177,16 +186,16 @@ private fun SpeedDialCard(
                         )
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(30.dp)
                                 .clip(CircleShape)
-                                .background(EmeraldCall.copy(alpha = 0.16f)),
+                                .background(EmeraldCall.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Call,
                                 contentDescription = null,
                                 tint = EmeraldCall,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -205,12 +214,16 @@ private fun SpeedDialCard(
 @Composable
 private fun EditSpeedDialDialog(
     slot: SpeedDialSlot,
+    simSlots: List<SimDisplayInfo>,
     onDismiss: () -> Unit,
     onSave: (String, String, String) -> Unit
 ) {
     var name by remember { mutableStateOf(slot.name) }
     var number by remember { mutableStateOf(slot.number) }
     var channel by remember { mutableStateOf(slot.preferredChannel) }
+
+    val sim1Name = simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
+    val sim2Name = simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -237,14 +250,14 @@ private fun EditSpeedDialDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         IPDialFeatureStore.CHANNEL_ASK to "Ask",
-                        IPDialFeatureStore.CHANNEL_SIM1 to "SIM 1",
-                        IPDialFeatureStore.CHANNEL_SIM2 to "SIM 2",
+                        IPDialFeatureStore.CHANNEL_SIM1 to sim1Name,
+                        IPDialFeatureStore.CHANNEL_SIM2 to sim2Name,
                         IPDialFeatureStore.CHANNEL_SIP to "SIP"
                     ).forEach { (code, label) ->
                         FilterChip(
                             selected = channel == code,
                             onClick = { channel = code },
-                            label = { Text(label) },
+                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             shape = CircleShape
                         )
                     }

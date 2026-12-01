@@ -21,13 +21,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.CallHistoryRecord
 import com.example.DialerUiState
+import com.example.SimDisplayInfo
 import com.example.formatDurationTimer
 import com.example.formatTimestampShort
 import com.example.ui.theme.*
+import kotlin.math.absoluteValue
 
 @Composable
 fun RecentsScreen(
@@ -36,7 +39,10 @@ fun RecentsScreen(
     onCallNumber: (String) -> Unit,
     onClearHistory: () -> Unit
 ) {
-    val filters = listOf("ALL" to "All", "SIM 1" to "SIM 1", "SIM 2" to "SIM 2", "SIP" to "SIP", "MISSED" to "Missed")
+    val sim1Name = state.simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
+    val sim2Name = state.simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
+    val filters = listOf("ALL" to "All", "MISSED" to "Missed", "SIM 1" to sim1Name, "SIM 2" to sim2Name, "SIP" to "SIP")
+
     val filtered = state.history.filter { rec ->
         when (state.historyFilter) {
             "SIM 1" -> rec.channel.equals("SIM 1", ignoreCase = true)
@@ -46,6 +52,8 @@ fun RecentsScreen(
             else -> true
         }
     }
+
+    val missedCount = state.history.count { it.direction.equals("Missed", ignoreCase = true) }
 
     Column(
         modifier = Modifier
@@ -66,7 +74,7 @@ fun RecentsScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${state.history.size} call records",
+                    text = "${state.history.size} calls" + if (missedCount > 0) " • $missedCount missed" else "",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -90,7 +98,7 @@ fun RecentsScreen(
                 FilterChip(
                     selected = state.historyFilter == key,
                     onClick = { onSelectFilter(key) },
-                    label = { Text(label) },
+                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     shape = CircleShape
                 )
             }
@@ -120,7 +128,7 @@ fun RecentsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Calls placed via SIM 1, SIM 2, or SIP appear here.",
+                        text = "Calls placed via $sim1Name, $sim2Name, or SIP appear here.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -134,16 +142,19 @@ fun RecentsScreen(
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surface
                     ) {
                         Column {
                             filtered.forEachIndexed { idx, item ->
-                                RecentsRow(record = item, onCallClick = { onCallNumber(item.number) })
+                                PixelRecentsRow(
+                                    record = item,
+                                    simSlots = state.simSlots,
+                                    onCallClick = { onCallNumber(item.number) }
+                                )
                                 if (idx < filtered.lastIndex) {
                                     HorizontalDivider(
-                                        modifier = Modifier.padding(start = 66.dp),
+                                        modifier = Modifier.padding(start = 70.dp),
                                         thickness = 0.5.dp,
                                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
                                     )
@@ -158,8 +169,9 @@ fun RecentsScreen(
 }
 
 @Composable
-private fun RecentsRow(
+private fun PixelRecentsRow(
     record: CallHistoryRecord,
+    simSlots: List<SimDisplayInfo>,
     onCallClick: () -> Unit
 ) {
     val isMissed = record.direction.equals("Missed", ignoreCase = true)
@@ -175,6 +187,12 @@ private fun RecentsRow(
         else -> Icons.AutoMirrored.Rounded.CallMade
     }
 
+    val hasName = record.contactName.isNotBlank()
+    val primaryTitle = if (hasName) record.contactName else record.number
+    val palette = listOf(CobaltPrimary, EmeraldCall, CyanSip, IndigoAccent, AmberSim2, RoseAccent)
+    val avatarColor = palette[primaryTitle.hashCode().absoluteValue % palette.size]
+    val initial = primaryTitle.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "#"
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -184,16 +202,15 @@ private fun RecentsRow(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(44.dp)
                 .clip(CircleShape)
-                .background(dirColor.copy(alpha = 0.14f)),
+                .background(if (isMissed) CrimsonAlert.copy(alpha = 0.14f) else avatarColor.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = dirIcon,
-                contentDescription = record.direction,
-                tint = dirColor,
-                modifier = Modifier.size(19.dp)
+            Text(
+                text = initial,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = if (isMissed) CrimsonAlert else avatarColor
             )
         }
 
@@ -202,9 +219,9 @@ private fun RecentsRow(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = record.contactName.ifBlank { record.number },
+                    text = primaryTitle,
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = if (record.contactName.isBlank()) JetBrainsMonoFontFamily else PlusJakartaFontFamily
+                        fontFamily = if (!hasName) JetBrainsMonoFontFamily else PlusJakartaFontFamily
                     ),
                     color = if (isMissed) CrimsonAlert else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -212,19 +229,39 @@ private fun RecentsRow(
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                ChannelChipSmall(channel = record.channel)
+                ChannelChipSmall(channel = record.channel, simSlots = simSlots)
+            }
+
+            if (hasName && record.number.isNotBlank()) {
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = record.number,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            val dur = if (record.durationSec > 0) " • ${formatDurationTimer(record.durationSec)}" else ""
-            Text(
-                text = "${record.direction} • ${formatTimestampShort(record.timestamp)}$dur",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = dirIcon,
+                    contentDescription = record.direction,
+                    tint = dirColor,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                val dur = if (record.durationSec > 0) " • ${formatDurationTimer(record.durationSec)}" else ""
+                Text(
+                    text = "${record.direction} • ${formatTimestampShort(record.timestamp)}$dur",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(8.dp))
@@ -234,13 +271,13 @@ private fun RecentsRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(EmeraldCall.copy(alpha = 0.14f))
+                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
         ) {
             Icon(
                 imageVector = Icons.Rounded.Call,
                 contentDescription = "Call ${record.number}",
-                tint = EmeraldCall,
-                modifier = Modifier.size(18.dp)
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(19.dp)
             )
         }
     }

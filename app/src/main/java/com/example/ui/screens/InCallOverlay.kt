@@ -1,11 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,16 +11,15 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.CallScreenMode
@@ -48,7 +41,7 @@ fun InCallOverlay(
     onToggleRecording: () -> Unit
 ) {
     val bgBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xFF070B14), Color(0xFF0F1B33), Color(0xFF090E1A))
+        colors = listOf(Color(0xFF131314), Color(0xFF192233), Color(0xFF131314))
     )
 
     Box(
@@ -56,115 +49,103 @@ fun InCallOverlay(
             .fillMaxSize()
             .background(bgBrush)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(horizontal = 24.dp, vertical = 20.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Status + Mandatory Recording Disclosure Banner
+            // Clean Pixel Top Chip (NO recording banner/disclosure shown)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = CobaltPrimary.copy(alpha = 0.2f),
-                    border = BorderStroke(1.dp, CobaltBright.copy(alpha = 0.35f))
+                    shape = CircleShape,
+                    color = Color(0xFF282A2C)
                 ) {
-                    Text(
-                        text = if (state.callScreenMode == CallScreenMode.INCOMING_SIP)
-                            "INCOMING SIP CALL"
-                        else
-                            "SIP HD VOICE",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = CobaltBright,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
-                }
-
-                AnimatedVisibility(visible = state.isRecordingActive) {
-                    val pulse = rememberInfiniteTransition(label = "rec_pulse")
-                    val alpha by pulse.animateFloat(
-                        initialValue = 1f,
-                        targetValue = 0.35f,
-                        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
-                        label = "rec_alpha"
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp)
-                            .testTag("recording_disclosure_banner"),
-                        shape = RoundedCornerShape(14.dp),
-                        color = CrimsonAlert.copy(alpha = 0.22f),
-                        border = BorderStroke(1.dp, CrimsonAlert.copy(alpha = 0.65f))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .alpha(alpha)
-                                    .clip(CircleShape)
-                                    .background(CrimsonAlert)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "CALL RECORDING ACTIVE • Saved locally",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color(0xFFFECACA)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            tint = GoogleBlueBright,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (state.callScreenMode == CallScreenMode.INCOMING_SIP)
+                                "Incoming SIP Call"
+                            else
+                                "SIP HD Voice",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFFE3E3E3)
+                        )
                     }
                 }
             }
 
             // Caller Identity & Timer
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                val displayName = state.activeCallName.ifBlank {
+                    state.activeCallNumber.ifBlank { "Unknown" }
+                }
+                val initial = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "S"
+
                 Box(
                     modifier = Modifier
-                        .size(96.dp)
+                        .size(104.dp)
                         .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(listOf(CobaltPrimary, CyanSip))
-                        ),
+                        .background(Color(0xFF0842A0)),
                     contentAlignment = Alignment.Center
                 ) {
-                    val initial = state.activeCallNumber.firstOrNull()?.uppercaseChar()?.toString() ?: "S"
                     Text(
                         text = initial,
-                        style = MaterialTheme.typography.displaySmall,
-                        color = Color.White
+                        style = MaterialTheme.typography.displaySmall.copy(fontSize = 40.sp),
+                        color = GoogleBlueContainerLight
                     )
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 Text(
-                    text = state.activeCallNumber.ifBlank { "Unknown" },
+                    text = displayName,
                     style = MaterialTheme.typography.headlineMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 28.sp
                     ),
-                    color = Color.White
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                if (state.activeCallName.isNotBlank() && state.activeCallNumber.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = state.activeCallNumber,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = Color(0xFFC4C7C5)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = if (state.isCallConnected)
                         formatDurationTimer(state.activeCallDurationSec)
                     else
                         state.activeCallStatus.ifBlank { "Connecting..." },
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = if (state.isCallConnected) JetBrainsMonoFontFamily else PlusJakartaFontFamily
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = if (state.isCallConnected) JetBrainsMonoFontFamily else PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold
                     ),
-                    color = if (state.isCallConnected) EmeraldCall else Color(0xFF94A3B8)
+                    color = if (state.isCallConnected) EmeraldCallBright else Color(0xFFA8C7FA)
                 )
 
                 if (state.balanceText.isNotBlank()) {
@@ -172,12 +153,12 @@ fun InCallOverlay(
                     Text(
                         text = "Balance: ${state.balanceText} ${state.balanceCurrency}".trim(),
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = Color(0xFF94A3B8)
+                        color = Color(0xFF9AA0A6)
                     )
                 }
             }
 
-            // Bottom Controls
+            // Bottom Pixel Call Controls
             if (state.callScreenMode == CallScreenMode.INCOMING_SIP) {
                 Row(
                     modifier = Modifier
@@ -189,7 +170,7 @@ fun InCallOverlay(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(
                             modifier = Modifier
-                                .size(72.dp)
+                                .size(74.dp)
                                 .clip(CircleShape)
                                 .clickable(onClick = onReject)
                                 .testTag("reject_call_button"),
@@ -205,14 +186,14 @@ fun InCallOverlay(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Decline", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.labelMedium)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Decline", color = Color(0xFFE3E3E3), style = MaterialTheme.typography.labelLarge)
                     }
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(
                             modifier = Modifier
-                                .size(72.dp)
+                                .size(74.dp)
                                 .clip(CircleShape)
                                 .clickable(onClick = onAnswer)
                                 .testTag("answer_call_button"),
@@ -228,8 +209,8 @@ fun InCallOverlay(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Answer", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.labelMedium)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Answer", color = Color(0xFFE3E3E3), style = MaterialTheme.typography.labelLarge)
                     }
                 }
             } else {
@@ -241,60 +222,63 @@ fun InCallOverlay(
                         InCallDtmfGrid(onSendDtmf = onSendDtmf)
                         Spacer(modifier = Modifier.height(16.dp))
                     } else {
-                        Row(
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
+                            shape = RoundedCornerShape(28.dp),
+                            color = Color(0xFF1E1F20).copy(alpha = 0.9f)
                         ) {
-                            InCallToolButton(
-                                label = "Mute",
-                                icon = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                active = state.isMuted,
-                                activeColor = CrimsonAlert,
-                                onClick = onToggleMute
-                            )
-                            InCallToolButton(
-                                label = "Speaker",
-                                icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                                active = state.isSpeaker,
-                                activeColor = EmeraldCall,
-                                onClick = onToggleSpeaker
-                            )
-                            InCallToolButton(
-                                label = "Hold",
-                                icon = Icons.Rounded.Pause,
-                                active = state.isOnHold,
-                                activeColor = AmberSim2,
-                                onClick = onToggleHold
-                            )
-                        }
+                            Column(
+                                modifier = Modifier.padding(vertical = 18.dp, horizontal = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(18.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    PixelCallToolButton(
+                                        label = "Mute",
+                                        icon = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                        active = state.isMuted,
+                                        onClick = onToggleMute
+                                    )
+                                    PixelCallToolButton(
+                                        label = "Keypad",
+                                        icon = Icons.Rounded.Dialpad,
+                                        active = state.showInCallKeypad,
+                                        onClick = onToggleKeypad
+                                    )
+                                    PixelCallToolButton(
+                                        label = "Speaker",
+                                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                                        active = state.isSpeaker,
+                                        onClick = onToggleSpeaker
+                                    )
+                                }
 
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            InCallToolButton(
-                                label = "Keypad",
-                                icon = Icons.Rounded.Dialpad,
-                                active = state.showInCallKeypad,
-                                activeColor = CobaltBright,
-                                onClick = onToggleKeypad
-                            )
-                            InCallToolButton(
-                                label = if (state.isRecordingActive) "Stop Rec" else "Record",
-                                icon = Icons.Rounded.FiberManualRecord,
-                                active = state.isRecordingActive,
-                                activeColor = CrimsonAlert,
-                                onClick = onToggleRecording
-                            )
-                            InCallToolButton(
-                                label = "HD Audio",
-                                icon = Icons.Rounded.GraphicEq,
-                                active = state.isCallConnected,
-                                activeColor = CyanSip,
-                                onClick = {}
-                            )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    PixelCallToolButton(
+                                        label = "Hold",
+                                        icon = Icons.Rounded.Pause,
+                                        active = state.isOnHold,
+                                        onClick = onToggleHold
+                                    )
+                                    PixelCallToolButton(
+                                        label = "Record",
+                                        icon = Icons.Rounded.FiberManualRecord,
+                                        active = state.isRecordingActive,
+                                        onClick = onToggleRecording
+                                    )
+                                    PixelCallToolButton(
+                                        label = "HD Audio",
+                                        icon = Icons.Rounded.GraphicEq,
+                                        active = state.isCallConnected,
+                                        onClick = {}
+                                    )
+                                }
+                            }
                         }
                         Spacer(modifier = Modifier.height(22.dp))
                     }
@@ -306,20 +290,21 @@ fun InCallOverlay(
                         if (state.showInCallKeypad) {
                             OutlinedButton(
                                 onClick = onToggleKeypad,
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                                shape = CircleShape
                             ) {
                                 Text("Hide Keypad", color = Color.White)
                             }
                         }
                         Surface(
                             modifier = Modifier
-                                .size(72.dp)
+                                .size(width = 88.dp, height = 68.dp)
                                 .clip(CircleShape)
                                 .clickable(onClick = onHangup)
                                 .testTag("end_call_button"),
                             shape = CircleShape,
                             color = CrimsonAlert,
-                            shadowElevation = 8.dp
+                            shadowElevation = 6.dp
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -331,7 +316,7 @@ fun InCallOverlay(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                 }
             }
         }
@@ -339,28 +324,27 @@ fun InCallOverlay(
 }
 
 @Composable
-private fun InCallToolButton(
+private fun PixelCallToolButton(
     label: String,
     icon: ImageVector,
     active: Boolean,
-    activeColor: Color,
     onClick: () -> Unit
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
             modifier = Modifier
-                .size(60.dp)
+                .size(62.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onClick),
             shape = CircleShape,
-            color = if (active) activeColor else Color(0xFF1A253D)
+            color = if (active) Color(0xFFE3E3E3) else Color(0xFF282A2C)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp)
+                    tint = if (active) Color(0xFF1F1F1F) else Color(0xFFE3E3E3),
+                    modifier = Modifier.size(25.dp)
                 )
             }
         }
@@ -368,7 +352,7 @@ private fun InCallToolButton(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (active) activeColor else Color(0xFF94A3B8)
+            color = if (active) Color.White else Color(0xFFC4C7C5)
         )
     }
 }
@@ -390,19 +374,19 @@ private fun InCallDtmfGrid(onSendDtmf: (Char) -> Unit) {
                 row.forEach { d ->
                     Surface(
                         modifier = Modifier
-                            .size(width = 76.dp, height = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .size(width = 80.dp, height = 50.dp)
+                            .clip(CircleShape)
                             .clickable { onSendDtmf(d) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF1A253D)
+                        shape = CircleShape,
+                        color = Color(0xFF282A2C)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = d.toString(),
                                 color = Color.White,
-                                fontSize = 20.sp,
+                                fontSize = 21.sp,
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }

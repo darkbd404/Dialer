@@ -34,8 +34,8 @@ public final class IPDialBalanceManager {
                     if (customEndpoint != null && !customEndpoint.trim().isEmpty()) {
                         URL url = new URL(customEndpoint.trim());
                         conn = (HttpURLConnection) url.openConnection();
-                        conn.setConnectTimeout(8000);
-                        conn.setReadTimeout(8000);
+                        conn.setConnectTimeout(10000);
+                        conn.setReadTimeout(10000);
                         conn.setRequestMethod("GET");
                         conn.setRequestProperty("Accept", "application/json");
                         if (token != null && !token.trim().isEmpty()) {
@@ -45,8 +45,7 @@ public final class IPDialBalanceManager {
                         InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
                         responseBody = read(in);
                         if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
-                    } else if (!user.isEmpty() && !pass.isEmpty() && !server.isEmpty()
-                            && (server.contains("amarip") || server.contains("webvoice") || server.contains("103.129.202.202"))) {
+                    } else if (!user.isEmpty() && !pass.isEmpty() && !server.isEmpty()) {
                         String api = (server.contains("webvoice") || server.contains("103.129.202.202"))
                                 ? "https://billing.webvoice.net/api/mobile/login"
                                 : "https://sip.amarip.net/api/mobile/login";
@@ -56,6 +55,7 @@ public final class IPDialBalanceManager {
                         conn.setReadTimeout(10000);
                         conn.setRequestMethod("POST");
                         conn.setRequestProperty("Content-Type", "application/json");
+                        conn.setRequestProperty("Accept", "application/json");
                         conn.setDoOutput(true);
                         JSONObject login = new JSONObject();
                         login.put("username", user);
@@ -69,7 +69,7 @@ public final class IPDialBalanceManager {
                         responseBody = read(in);
                         if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
                     } else {
-                        if (listener != null) postError(listener, "Configure Balance API URL in Settings");
+                        if (listener != null) postError(listener, "Sign in with SIP credentials first");
                         return;
                     }
 
@@ -81,7 +81,9 @@ public final class IPDialBalanceManager {
                         JSONObject data = o.optJSONObject("data");
                         if (data != null) {
                             value = first(data, "balance_text", "balance", "credit", "amount", "points");
-                            currency = first(data, "currency", "unit", "currency_code", "symbol");
+                            if (currency == null) {
+                                currency = first(data, "currency", "unit", "currency_code", "symbol");
+                            }
                             JSONObject client = data.optJSONObject("client");
                             if (client != null && value == null) {
                                 value = first(client, "balance_text", "balance", "credit", "amount", "points");
@@ -93,12 +95,16 @@ public final class IPDialBalanceManager {
                     }
 
                     if (value == null || value.trim().isEmpty()) {
-                        throw new Exception("Balance field unavailable in provider response");
+                        throw new Exception("Balance unavailable from provider");
                     }
 
+                    String cleanVal = value.trim();
                     String cur = currency == null ? "" : currency.trim();
-                    IPDialFeatureStore.setBalance(context, value.trim(), cur);
-                    if (listener != null) postBalance(listener, value.trim(), cur);
+                    if (!cur.isEmpty() && cleanVal.toLowerCase(Locale.US).contains(cur.toLowerCase(Locale.US))) {
+                        cur = "";
+                    }
+                    IPDialFeatureStore.setBalance(context, cleanVal, cur);
+                    if (listener != null) postBalance(listener, cleanVal, cur);
                 } catch (final Exception e) {
                     if (listener != null) {
                         postError(listener, e.getMessage() == null ? "Balance request failed" : e.getMessage());

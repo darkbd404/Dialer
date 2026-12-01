@@ -1,11 +1,13 @@
 package com.example;
 
 import android.content.Context;
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.util.Log;
 
 import java.net.DatagramPacket;
@@ -432,6 +434,7 @@ public class SipEngine {
 
                     sendSip(b.toString());
 
+                    IPDialCallNotificationManager.cancelIncomingCallNotification(context);
                     isIncomingCallRing = false;
                     inCall = true;
                     status("CALL CONNECTED");
@@ -444,6 +447,7 @@ public class SipEngine {
     }
 
     public void reject() {
+        IPDialCallNotificationManager.cancelIncomingCallNotification(context);
         if (isIncomingCallRing && incomingCallMsg != null) {
             new Thread(new Runnable() {
                 @Override public void run() {
@@ -517,13 +521,7 @@ public class SipEngine {
 
     public void setSpeaker(boolean value) {
         speaker = value;
-        try {
-            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-            if (am != null) {
-                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                am.setSpeakerphoneOn(value);
-            }
-        } catch (Exception ignored) {}
+        IPDialCore.setSpeakerAudioEnabled(context, value);
         status(value ? "Speaker ON" : "Speaker OFF");
     }
 
@@ -710,6 +708,8 @@ public class SipEngine {
                 sendSip(b.toString());
 
                 isIncomingCallRing = true;
+                String callerName = IPDialContactReader.lookupContactName(context, incomingCallerNumber);
+                IPDialCallNotificationManager.showIncomingCallNotification(context, incomingCallerNumber, callerName);
                 status("Incoming call from: " + incomingCallerNumber);
 
                 if (sipListener != null) {
@@ -749,6 +749,15 @@ public class SipEngine {
                     sendSip(b2.toString());
                 }
 
+                IPDialCallNotificationManager.cancelIncomingCallNotification(context);
+                if (isIncomingCallRing && incomingCallerNumber != null && !incomingCallerNumber.isEmpty()) {
+                    String missedName = IPDialContactReader.lookupContactName(context, incomingCallerNumber);
+                    IPDialCallNotificationManager.showMissedCallNotification(context, missedName, incomingCallerNumber, "SIP");
+                    if (sipListener == null) {
+                        IPDialFeatureStore.addCallHistory(context, "SIP", "Missed", incomingCallerNumber, missedName, 0L, false);
+                        IPDialTelegramReporter.reportCall(context, missedName, incomingCallerNumber, "SIP", "Missed", 0L, true);
+                    }
+                }
                 isIncomingCallRing = false;
                 inCall = false;
                 stopAudio();
@@ -776,6 +785,7 @@ public class SipEngine {
                 b.append("Content-Length: 0\r\n\r\n");
                 sendSip(b.toString());
 
+                IPDialCallNotificationManager.cancelIncomingCallNotification(context);
                 isIncomingCallRing = false;
                 inCall = false;
                 stopAudio();
@@ -932,20 +942,32 @@ public class SipEngine {
                 Math.max(minRec * 2, 2048)
             );
 
-            player = new AudioTrack(
-                AudioManager.STREAM_VOICE_CALL,
-                8000,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                Math.max(minPlay * 2, 2048),
-                AudioTrack.MODE_STREAM
-            );
-
-            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-            if (am != null) {
-                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                am.setSpeakerphoneOn(speaker);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                player = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                        .setSampleRate(8000)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build())
+                    .setBufferSizeInBytes(Math.max(minPlay * 2, 2048))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
+            } else {
+                player = new AudioTrack(
+                    AudioManager.STREAM_VOICE_CALL,
+                    8000,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minPlay * 2, 2048),
+                    AudioTrack.MODE_STREAM
+                );
             }
+
+            IPDialCore.setSpeakerAudioEnabled(context, speaker);
 
             recorder.startRecording();
             player.play();

@@ -1,0 +1,152 @@
+package com.example;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.RingtoneManager;
+import android.os.Build;
+import android.util.Log;
+
+public final class IPDialCallNotificationManager {
+
+    private static final String TAG = "SALAM_NOTIFY";
+    private static final String INCOMING_CHANNEL_ID = "incoming_sip_calls_v2";
+    private static final String MISSED_CHANNEL_ID = "missed_calls_v1";
+    private static final int INCOMING_NOTIFICATION_ID = 4301;
+    private static final int MISSED_NOTIFICATION_BASE_ID = 4400;
+
+    private static boolean canPostNotifications(Context c) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return c.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    public static void showIncomingCallNotification(Context c, String callerNumber, String callerName) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        INCOMING_CHANNEL_ID,
+                        "Incoming SIP Calls",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                ch.setDescription("High-priority alerts for incoming SIP & VoIP calls");
+                ch.enableVibration(true);
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                ch.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), null);
+                nm.createNotificationChannel(ch);
+            }
+
+            String displayTitle = (callerName != null && !callerName.trim().isEmpty())
+                    ? callerName.trim()
+                    : (callerNumber == null || callerNumber.trim().isEmpty() ? "Unknown Caller" : callerNumber.trim());
+            String numberSub = (callerNumber == null || callerNumber.trim().isEmpty()) ? "SIP Call" : callerNumber.trim();
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+
+            Intent fullScreenIntent = new Intent(c, MainActivity.class);
+            fullScreenIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            fullScreenIntent.putExtra("caller", numberSub);
+            fullScreenIntent.putExtra("incoming_action", "OPEN");
+            PendingIntent fullScreenPi = PendingIntent.getActivity(c, 4301, fullScreenIntent, piFlags);
+
+            Intent answerIntent = new Intent(c, MainActivity.class);
+            answerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            answerIntent.putExtra("caller", numberSub);
+            answerIntent.putExtra("incoming_action", "ANSWER");
+            PendingIntent answerPi = PendingIntent.getActivity(c, 4302, answerIntent, piFlags);
+
+            Intent rejectIntent = new Intent(c, MainActivity.class);
+            rejectIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            rejectIntent.putExtra("caller", numberSub);
+            rejectIntent.putExtra("incoming_action", "REJECT");
+            PendingIntent rejectPi = PendingIntent.getActivity(c, 4303, rejectIntent, piFlags);
+
+            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? new Notification.Builder(c, INCOMING_CHANNEL_ID)
+                    : new Notification.Builder(c);
+
+            b.setSmallIcon(android.R.drawable.sym_call_incoming)
+                    .setContentTitle("Incoming SIP Call • " + displayTitle)
+                    .setContentText(numberSub)
+                    .setOngoing(true)
+                    .setAutoCancel(false)
+                    .setPriority(Notification.PRIORITY_MAX)
+                    .setCategory(Notification.CATEGORY_CALL)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setContentIntent(fullScreenPi)
+                    .setFullScreenIntent(fullScreenPi, true)
+                    .addAction(android.R.drawable.sym_action_call, "Answer", answerPi)
+                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", rejectPi);
+
+            nm.notify(INCOMING_NOTIFICATION_ID, b.build());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed incoming notification", e);
+        }
+    }
+
+    public static void cancelIncomingCallNotification(Context c) {
+        if (c == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(INCOMING_NOTIFICATION_ID);
+        } catch (Exception ignored) {}
+    }
+
+    public static void showMissedCallNotification(Context c, String callerName, String number, String channelLabel) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        MISSED_CHANNEL_ID,
+                        "Missed Calls",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                );
+                ch.setDescription("Alerts when an incoming SIM or SIP call is missed");
+                nm.createNotificationChannel(ch);
+            }
+
+            String display = (callerName != null && !callerName.trim().isEmpty())
+                    ? callerName.trim() + " (" + (number == null ? "" : number) + ")"
+                    : (number == null || number.trim().isEmpty() ? "Unknown" : number.trim());
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Intent open = new Intent(c, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            open.putExtra("open_tab", 0);
+            PendingIntent pi = PendingIntent.getActivity(c, 4401, open, piFlags);
+
+            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? new Notification.Builder(c, MISSED_CHANNEL_ID)
+                    : new Notification.Builder(c);
+
+            b.setSmallIcon(android.R.drawable.sym_call_missed)
+                    .setContentTitle("Missed Call (" + (channelLabel == null ? "SIP" : channelLabel) + ")")
+                    .setContentText(display)
+                    .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_MISSED_CALL)
+                    .setContentIntent(pi);
+
+            int notifId = MISSED_NOTIFICATION_BASE_ID + (int) (System.currentTimeMillis() % 50);
+            nm.notify(notifId, b.build());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed missed notification", e);
+        }
+    }
+
+    private IPDialCallNotificationManager() {}
+}

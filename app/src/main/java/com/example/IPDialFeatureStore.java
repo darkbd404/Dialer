@@ -109,6 +109,16 @@ public final class IPDialFeatureStore {
                 .apply();
     }
 
+    // Custom SIM Slot Labels
+    public static void setCustomSimName(Context c, int slotIndex, String customName) {
+        String clean = customName == null ? "" : customName.trim();
+        p(c).edit().putString("custom_sim_name_" + slotIndex, clean).apply();
+    }
+
+    public static String getCustomSimName(Context c, int slotIndex) {
+        return p(c).getString("custom_sim_name_" + slotIndex, "");
+    }
+
     // Call Routing Preferences
     public static void setDefaultChannel(Context c, String channel) {
         p(c).edit().putString("default_channel", channel == null ? CHANNEL_ASK : channel).apply();
@@ -139,7 +149,7 @@ public final class IPDialFeatureStore {
         return p(c).getString("last_ch_" + key, "");
     }
 
-    // Call Recording & Disclosure
+    // Silent Call Recording Preferences
     public static void setAutoRecord(Context c, boolean v) {
         p(c).edit().putBoolean("auto_record", v).apply();
     }
@@ -153,7 +163,54 @@ public final class IPDialFeatureStore {
     }
 
     public static boolean isRecordingToneEnabled(Context c) {
-        return p(c).getBoolean("recording_tone", true);
+        return p(c).getBoolean("recording_tone", false);
+    }
+
+    // Dialpad DTMF Tones
+    public static void setDialpadToneEnabled(Context c, boolean v) {
+        p(c).edit().putBoolean("dialpad_tones", v).apply();
+    }
+
+    public static boolean isDialpadToneEnabled(Context c) {
+        return p(c).getBoolean("dialpad_tones", true);
+    }
+
+    // Telegram Call Reporting
+    public static void setTelegramReportEnabled(Context c, boolean v) {
+        p(c).edit().putBoolean("telegram_report_enabled", v).apply();
+    }
+
+    public static boolean isTelegramReportEnabled(Context c) {
+        return p(c).getBoolean("telegram_report_enabled", true);
+    }
+
+    // Optional Google Account / Drive Backup Profile
+    public static void setGoogleAccount(Context c, String email, String displayName) {
+        p(c).edit()
+                .putString("google_email", email == null ? "" : email.trim())
+                .putString("google_name", displayName == null ? "" : displayName.trim())
+                .putBoolean("google_signed_in", email != null && !email.trim().isEmpty())
+                .apply();
+    }
+
+    public static void clearGoogleAccount(Context c) {
+        p(c).edit()
+                .remove("google_email")
+                .remove("google_name")
+                .putBoolean("google_signed_in", false)
+                .apply();
+    }
+
+    public static String getGoogleEmail(Context c) {
+        return p(c).getString("google_email", "");
+    }
+
+    public static String getGoogleName(Context c) {
+        return p(c).getString("google_name", "");
+    }
+
+    public static boolean isGoogleSignedIn(Context c) {
+        return p(c).getBoolean("google_signed_in", false) && !getGoogleEmail(c).isEmpty();
     }
 
     // Background Service
@@ -265,18 +322,21 @@ public final class IPDialFeatureStore {
                                       String contactName, long durationSec, boolean connected) {
         if (number == null || number.trim().isEmpty()) return;
         try {
+            String resolvedName = (contactName != null && !contactName.trim().isEmpty())
+                    ? contactName.trim()
+                    : IPDialContactReader.lookupContactName(c, number);
             JSONArray old = getCallHistory(c);
             JSONArray out = new JSONArray();
             JSONObject item = new JSONObject();
             item.put("channel", channel == null ? "SIP" : channel);
             item.put("direction", direction == null ? "Outgoing" : direction);
             item.put("number", number.trim());
-            item.put("name", contactName == null ? "" : contactName.trim());
+            item.put("name", resolvedName);
             item.put("timestamp", System.currentTimeMillis());
             item.put("duration", durationSec);
             item.put("connected", connected);
             out.put(item);
-            for (int i = 0; i < old.length() && out.length() < 100; i++) {
+            for (int i = 0; i < old.length() && out.length() < 120; i++) {
                 out.put(old.getJSONObject(i));
             }
             cfg(c).edit().putString("sip_history", out.toString()).apply();

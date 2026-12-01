@@ -1,12 +1,14 @@
 package com.example
 
 import android.app.Application
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.io.File
@@ -55,9 +58,19 @@ data class RecordingEntry(
 data class SimDisplayInfo(
     val slotIndex: Int,
     val label: String,
+    val customName: String,
     val carrier: String,
+    val phoneNumber: String,
     val hasHandle: Boolean
-)
+) {
+    val displayTitle: String get() = customName.ifBlank { label }
+    val displaySubtitle: String
+        get() = when {
+            phoneNumber.isNotBlank() && carrier != "Ready" -> "$carrier • $phoneNumber"
+            phoneNumber.isNotBlank() -> phoneNumber
+            else -> carrier
+        }
+}
 
 enum class CallScreenMode {
     NONE,
@@ -79,12 +92,13 @@ data class DialerUiState(
 
     // SIM & Routing
     val simSlots: List<SimDisplayInfo> = listOf(
-        SimDisplayInfo(0, "SIM 1", "Ready", false),
-        SimDisplayInfo(1, "SIM 2", "Ready", false)
+        SimDisplayInfo(0, "SIM 1", "", "Ready", "", false),
+        SimDisplayInfo(1, "SIM 2", "", "Ready", "", false)
     ),
     val defaultChannel: String = IPDialFeatureStore.CHANNEL_ASK,
     val rememberedChannelForInput: String = "",
     val pendingDialTarget: String? = null,
+    val pendingDialLabel: String? = null,
     val showChannelPicker: Boolean = false,
 
     // SIP Account & Balance
@@ -106,9 +120,10 @@ data class DialerUiState(
     val balanceError: String? = null,
     val networkOnline: Boolean = true,
 
-    // Active Call & Recording Disclosure
+    // Active Call
     val callScreenMode: CallScreenMode = CallScreenMode.NONE,
     val activeCallNumber: String = "",
+    val activeCallName: String = "",
     val activeCallStatus: String = "",
     val activeCallDurationSec: Long = 0L,
     val isCallConnected: Boolean = false,
@@ -118,9 +133,18 @@ data class DialerUiState(
     val isRecordingActive: Boolean = false,
     val showInCallKeypad: Boolean = false,
 
+    // Google Drive Backup (Optional)
+    val googleSignedIn: Boolean = false,
+    val googleEmail: String = "",
+    val googleName: String = "",
+    val isBackingUpToDrive: Boolean = false,
+    val uploadingRecordingPath: String? = null,
+    val pendingDriveAuthIntent: PendingIntent? = null,
+
     // Settings & Permissions
     val autoRecordEnabled: Boolean = false,
-    val recordingToneEnabled: Boolean = true,
+    val recordingToneEnabled: Boolean = false,
+    val dialpadTonesEnabled: Boolean = true,
     val backgroundServiceEnabled: Boolean = true,
     val themePreference: String = "System",
     val isDefaultDialer: Boolean = false,
@@ -145,9 +169,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private var callStartedAtMs: Long = 0L
     private var activeCallDirection: String = "Outgoing"
     private var activeCallLogged: Boolean = false
+    private var pendingDriveActionAfterAuth: (() -> Unit)? = null
 
     private var ringtone: Ringtone? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var toneGenerator: ToneGenerator? = null
     private val audioManager: AudioManager? =
         ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
@@ -186,6 +212,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 defaultChannel = IPDialFeatureStore.getDefaultChannel(ctx),
                 autoRecordEnabled = IPDialFeatureStore.isAutoRecord(ctx),
                 recordingToneEnabled = IPDialFeatureStore.isRecordingToneEnabled(ctx),
+                dialpadTonesEnabled = IPDialFeatureStore.isDialpadToneEnabled(ctx),
+                googleSignedIn = IPDialFeatureStore.isGoogleSignedIn(ctx),
+                googleEmail = IPDialFeatureStore.getGoogleEmail(ctx),
+                googleName = IPDialFeatureStore.getGoogleName(ctx),
                 backgroundServiceEnabled = IPDialFeatureStore.isBackgroundEnabled(ctx),
                 themePreference = IPDialFeatureStore.getTheme(ctx),
                 networkOnline = isNetworkAvailable()
@@ -200,7 +230,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshPermissionsAndSim() {
         val slots = IPDialCore.getSimSlots(ctx).map {
-            SimDisplayInfo(it.slotIndex, it.label, it.carrier, it.handle != null)
+            SimDisplayInfo(
+                slotIndex = it.slotIndex,
+                label = it.label,
+                customName = it.customName,
+                carrier = it.carrier,
+                phoneNumber = it.phoneNumber,
+                hasHandle = it.handle != null
+            )
         }
         _uiState.update {
             it.copy(
@@ -214,6 +251,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 networkOnline = isNetworkAvailable()
             )
         }
+    }
+
+    fun saveCustomSimNames(sim1Name: String, sim2Name: String) {
+        IPDialFeatureStore.setCustomSimName(ctx, 0, sim1Name)
+        IPDialFeatureStore.setCustomSimName(ctx, 1, sim2Name)
+        refreshPermissionsAndSim()
+        showStatusMessage("SIM slot names saved")
     }
 
     private fun isNetworkAvailable(): Boolean {
@@ -240,7 +284,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             sipRegistered = reg,
-                            sipStatusText = if (reg) "Registered" else value,
+                            sipStatusText = if (reg) "Online" else value,
                             isSipConnecting = value.contains("Registering", ignoreCase = true) ||
                                     value.contains("in progress", ignoreCase = true)
                         )
@@ -272,6 +316,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             override fun onIncomingCall(number: String) {
                 mainHandler.post {
                     val caller = number.ifBlank { "Unknown" }
+                    val resolvedName = IPDialContactReader.lookupContactName(ctx, caller)
                     activeCallDirection = "Incoming"
                     activeCallLogged = false
                     callStartedAtMs = 0L
@@ -280,6 +325,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             callScreenMode = CallScreenMode.INCOMING_SIP,
                             activeCallNumber = caller,
+                            activeCallName = resolvedName,
                             activeCallStatus = "Incoming SIP Call",
                             activeCallDurationSec = 0L,
                             isCallConnected = false,
@@ -314,11 +360,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             }
             lower.contains("connected") -> {
                 stopRingtone()
+                IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
                 prepareVoiceAudio()
-                if (!_uiState.value.isCallConnected) {
+                val wasConnected = _uiState.value.isCallConnected
+                if (!wasConnected || callStartedAtMs <= 0L) {
                     callStartedAtMs = System.currentTimeMillis()
-                    startCallTimer()
                 }
+                // Update isCallConnected BEFORE starting the timer coroutine so the loop runs immediately
                 _uiState.update {
                     it.copy(
                         callScreenMode = CallScreenMode.ACTIVE_SIP,
@@ -326,30 +374,42 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         isCallConnected = true
                     )
                 }
+                if (!wasConnected || callTimerJob?.isActive != true) {
+                    startCallTimer()
+                }
             }
             lower.contains("call ended") || lower.contains("busy") || lower.contains("error") || lower.contains("failed") || lower.contains("terminated") -> {
                 stopRingtone()
+                IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
                 resetVoiceAudio()
                 callTimerJob?.cancel()
-                val num = _uiState.value.activeCallNumber
+                val snapshot = _uiState.value
+                val num = snapshot.activeCallNumber
+                val recFile: File? = if (IPDialCallRecorder.isRecordingActive()) {
+                    val f = IPDialCallRecorder.stop(ctx)
+                    refreshRecordings()
+                    f
+                } else null
                 if (!activeCallLogged && num.isNotBlank()) {
-                    val dur = if (_uiState.value.isCallConnected && callStartedAtMs > 0L) {
-                        (System.currentTimeMillis() - callStartedAtMs) / 1000L
+                    val dur = if (snapshot.isCallConnected && callStartedAtMs > 0L) {
+                        ((System.currentTimeMillis() - callStartedAtMs) / 1000L).coerceAtLeast(1L)
                     } else 0L
-                    val dir = if (_uiState.value.isCallConnected) activeCallDirection
-                    else if (activeCallDirection == "Incoming") "Missed" else "Outgoing"
-                    IPDialFeatureStore.addCallHistory(ctx, "SIP", dir, num, "", dur, _uiState.value.isCallConnected)
+                    val isMissed = !snapshot.isCallConnected && activeCallDirection == "Incoming"
+                    val dir = if (snapshot.isCallConnected) activeCallDirection
+                    else if (isMissed) "Missed" else "Outgoing"
+                    val name = snapshot.activeCallName.ifBlank {
+                        IPDialContactReader.lookupContactName(ctx, num)
+                    }
+                    IPDialFeatureStore.addCallHistory(ctx, "SIP", dir, num, name, dur, snapshot.isCallConnected)
+                    IPDialTelegramReporter.reportCall(ctx, name, num, "SIP", dir, dur, isMissed, recFile)
                     activeCallLogged = true
                     refreshHistory()
-                }
-                if (IPDialCallRecorder.isRecordingActive()) {
-                    IPDialCallRecorder.stop(ctx)
-                    refreshRecordings()
                 }
                 _uiState.update {
                     it.copy(
                         callScreenMode = CallScreenMode.NONE,
                         activeCallNumber = "",
+                        activeCallName = "",
                         activeCallStatus = "",
                         activeCallDurationSec = 0L,
                         isCallConnected = false,
@@ -367,9 +427,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun startCallTimer() {
         callTimerJob?.cancel()
+        if (callStartedAtMs <= 0L) {
+            callStartedAtMs = System.currentTimeMillis()
+        }
         callTimerJob = viewModelScope.launch {
-            while (_uiState.value.isCallConnected) {
-                val sec = (System.currentTimeMillis() - callStartedAtMs) / 1000L
+            while (isActive && _uiState.value.isCallConnected) {
+                val sec = ((System.currentTimeMillis() - callStartedAtMs) / 1000L).coerceAtLeast(0L)
                 _uiState.update { it.copy(activeCallDurationSec = sec) }
                 delay(1000L)
             }
@@ -395,7 +458,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.value.contacts.filter {
                 it.name.contains(value, ignoreCase = true) ||
                     it.number.replace(" ", "").contains(value.replace(" ", ""), ignoreCase = true)
-            }.take(4)
+            }.take(5)
         } else emptyList()
 
         _uiState.update {
@@ -408,7 +471,36 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun appendDigit(digit: String) {
+        if (_uiState.value.dialpadTonesEnabled && digit.isNotEmpty()) {
+            playDialTone(digit[0])
+        }
         updateDialedNumber(_uiState.value.dialedNumber + digit)
+    }
+
+    private fun playDialTone(ch: Char) {
+        try {
+            if (toneGenerator == null) {
+                toneGenerator = ToneGenerator(AudioManager.STREAM_DTMF, 65)
+            }
+            val tone = when (ch) {
+                '0' -> ToneGenerator.TONE_DTMF_0
+                '1' -> ToneGenerator.TONE_DTMF_1
+                '2' -> ToneGenerator.TONE_DTMF_2
+                '3' -> ToneGenerator.TONE_DTMF_3
+                '4' -> ToneGenerator.TONE_DTMF_4
+                '5' -> ToneGenerator.TONE_DTMF_5
+                '6' -> ToneGenerator.TONE_DTMF_6
+                '7' -> ToneGenerator.TONE_DTMF_7
+                '8' -> ToneGenerator.TONE_DTMF_8
+                '9' -> ToneGenerator.TONE_DTMF_9
+                '*' -> ToneGenerator.TONE_DTMF_S
+                '#' -> ToneGenerator.TONE_DTMF_P
+                else -> -1
+            }
+            if (tone >= 0) {
+                toneGenerator?.startTone(tone, 95)
+            }
+        } catch (_: Exception) {}
     }
 
     fun backspaceDigit() {
@@ -422,7 +514,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         updateDialedNumber("")
     }
 
-    fun initiateCall(numberInput: String? = null, forceShowPicker: Boolean = false) {
+    fun initiateCall(
+        numberInput: String? = null,
+        forceShowPicker: Boolean = false,
+        displayLabel: String? = null
+    ) {
         val target = (numberInput ?: _uiState.value.dialedNumber).trim()
         if (target.isEmpty()) {
             showStatusMessage("Enter a phone or SIP number first")
@@ -435,6 +531,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     pendingDialTarget = target,
+                    pendingDialLabel = displayLabel,
                     rememberedChannelForInput = IPDialFeatureStore.getLastChannelForNumber(ctx, target),
                     showChannelPicker = true
                 )
@@ -445,11 +542,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissChannelPicker() {
-        _uiState.update { it.copy(showChannelPicker = false, pendingDialTarget = null) }
+        _uiState.update { it.copy(showChannelPicker = false, pendingDialTarget = null, pendingDialLabel = null) }
     }
 
     fun placeCallOnChannel(number: String, channel: String) {
-        _uiState.update { it.copy(showChannelPicker = false, pendingDialTarget = null) }
+        _uiState.update { it.copy(showChannelPicker = false, pendingDialTarget = null, pendingDialLabel = null) }
         val clean = number.trim()
         if (clean.isEmpty()) return
 
@@ -474,7 +571,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             IPDialCore.placeSimCall(ctx, number, slotIndex)
             refreshHistory()
             refreshContacts()
-            showStatusMessage("Calling $number via SIM ${slotIndex + 1}")
+            val slotTitle = _uiState.value.simSlots.getOrNull(slotIndex)?.displayTitle ?: "SIM ${slotIndex + 1}"
+            showStatusMessage("Calling $number via $slotTitle")
         } catch (e: Exception) {
             showStatusMessage(e.message ?: "SIM call failed")
         }
@@ -487,6 +585,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         try {
+            val resolvedName = IPDialContactReader.lookupContactName(ctx, number)
             activeCallDirection = "Outgoing"
             activeCallLogged = false
             callStartedAtMs = 0L
@@ -507,6 +606,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     callScreenMode = CallScreenMode.ACTIVE_SIP,
                     activeCallNumber = number,
+                    activeCallName = resolvedName,
                     activeCallStatus = "Dialing via SIP...",
                     activeCallDurationSec = 0L,
                     isCallConnected = false,
@@ -525,6 +625,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun answerIncomingSipCall() {
         stopRingtone()
+        IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
         prepareVoiceAudio()
         var recActive = false
         val num = _uiState.value.activeCallNumber
@@ -534,46 +635,74 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 recActive = true
             } catch (_: Exception) {}
         }
-        IPDialCore.sip(ctx).answer()
+        callStartedAtMs = System.currentTimeMillis()
         _uiState.update {
             it.copy(
                 callScreenMode = CallScreenMode.ACTIVE_SIP,
-                activeCallStatus = "Connecting...",
+                activeCallStatus = "Connected",
+                isCallConnected = true,
+                activeCallDurationSec = 0L,
                 isRecordingActive = recActive
             )
         }
+        startCallTimer()
+        IPDialCore.sip(ctx).answer()
     }
 
     fun rejectIncomingSipCall() {
         stopRingtone()
+        IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
+        val snap = _uiState.value
+        val num = snap.activeCallNumber
+        if (!activeCallLogged && num.isNotBlank()) {
+            val name = snap.activeCallName.ifBlank { IPDialContactReader.lookupContactName(ctx, num) }
+            IPDialFeatureStore.addCallHistory(ctx, "SIP", "Missed", num, name, 0L, false)
+            IPDialTelegramReporter.reportCall(ctx, name, num, "SIP", "Missed", 0L, true)
+            activeCallLogged = true
+            refreshHistory()
+        }
         IPDialCore.sip(ctx).reject()
         resetVoiceAudio()
         _uiState.update {
             it.copy(
                 callScreenMode = CallScreenMode.NONE,
                 activeCallNumber = "",
-                activeCallStatus = ""
+                activeCallName = "",
+                activeCallStatus = "",
+                isCallConnected = false,
+                activeCallDurationSec = 0L
             )
         }
     }
 
     fun hangupSipCall() {
         stopRingtone()
+        IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
         resetVoiceAudio()
         callTimerJob?.cancel()
         val state = _uiState.value
+        val recFile: File? = if (IPDialCallRecorder.isRecordingActive()) {
+            val f = IPDialCallRecorder.stop(ctx)
+            refreshRecordings()
+            f
+        } else null
         if (!activeCallLogged && state.activeCallNumber.isNotBlank()) {
             val dur = if (state.isCallConnected && callStartedAtMs > 0L) {
-                (System.currentTimeMillis() - callStartedAtMs) / 1000L
+                ((System.currentTimeMillis() - callStartedAtMs) / 1000L).coerceAtLeast(1L)
             } else 0L
+            val name = state.activeCallName.ifBlank {
+                IPDialContactReader.lookupContactName(ctx, state.activeCallNumber)
+            }
+            val isMissed = !state.isCallConnected && activeCallDirection == "Incoming"
+            val dir = if (state.isCallConnected) activeCallDirection
+            else if (isMissed) "Missed" else "Outgoing"
             IPDialFeatureStore.addCallHistory(
-                ctx, "SIP", activeCallDirection, state.activeCallNumber, "", dur, state.isCallConnected
+                ctx, "SIP", dir, state.activeCallNumber, name, dur, state.isCallConnected
+            )
+            IPDialTelegramReporter.reportCall(
+                ctx, name, state.activeCallNumber, "SIP", dir, dur, isMissed, recFile
             )
             activeCallLogged = true
-        }
-        if (IPDialCallRecorder.isRecordingActive()) {
-            IPDialCallRecorder.stop(ctx)
-            refreshRecordings()
         }
         viewModelScope.launch(Dispatchers.IO) {
             try { IPDialCore.sip(ctx).hangup() } catch (_: Exception) {}
@@ -582,6 +711,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 callScreenMode = CallScreenMode.NONE,
                 activeCallNumber = "",
+                activeCallName = "",
                 activeCallStatus = "",
                 activeCallDurationSec = 0L,
                 isCallConnected = false,
@@ -604,7 +734,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleSpeaker() {
         val next = !_uiState.value.isSpeaker
-        audioManager?.isSpeakerphoneOn = next
+        IPDialCore.setSpeakerAudioEnabled(ctx, next)
         IPDialCore.sip(ctx).setSpeaker(next)
         _uiState.update { it.copy(isSpeaker = next) }
     }
@@ -620,6 +750,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun sendInCallDtmf(digit: Char) {
+        if (_uiState.value.dialpadTonesEnabled) playDialTone(digit)
         IPDialCore.sip(ctx).sendDtmf(digit)
     }
 
@@ -632,15 +763,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             IPDialCallRecorder.stop(ctx)
             _uiState.update { it.copy(isRecordingActive = false) }
             refreshRecordings()
-            showStatusMessage("Call recording saved")
         } else {
             try {
                 IPDialCallRecorder.startRecording(ctx, _uiState.value.activeCallNumber)
                 _uiState.update { it.copy(isRecordingActive = true) }
-                showStatusMessage("Recording started — notification visible")
-            } catch (e: Exception) {
-                showStatusMessage("Unable to start recording: ${e.message}")
-            }
+            } catch (_: Exception) {}
         }
     }
 
@@ -658,23 +785,30 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     // History
     fun refreshHistory() {
-        val arr: JSONArray = IPDialFeatureStore.getCallHistory(ctx)
-        val list = ArrayList<CallHistoryRecord>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            list.add(
-                CallHistoryRecord(
-                    channel = obj.optString("channel", "SIP"),
-                    direction = obj.optString("direction", "Outgoing"),
-                    number = obj.optString("number", ""),
-                    contactName = obj.optString("name", ""),
-                    timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                    durationSec = obj.optLong("duration", 0L),
-                    connected = obj.optBoolean("connected", false)
+        viewModelScope.launch(Dispatchers.IO) {
+            val arr: JSONArray = IPDialFeatureStore.getCallHistory(ctx)
+            val list = ArrayList<CallHistoryRecord>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val num = obj.optString("number", "")
+                var name = obj.optString("name", "")
+                if (name.isBlank() && num.isNotBlank()) {
+                    name = IPDialContactReader.lookupContactName(ctx, num)
+                }
+                list.add(
+                    CallHistoryRecord(
+                        channel = obj.optString("channel", "SIP"),
+                        direction = obj.optString("direction", "Outgoing"),
+                        number = num,
+                        contactName = name,
+                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                        durationSec = obj.optLong("duration", 0L),
+                        connected = obj.optBoolean("connected", false)
+                    )
                 )
-            )
+            }
+            _uiState.update { it.copy(history = list) }
         }
-        _uiState.update { it.copy(history = list) }
     }
 
     fun setHistoryFilter(filter: String) {
@@ -744,6 +878,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 IPDialCore.sip(ctx).login(usr, password, srv, port)
+                refreshBalance()
                 if (_uiState.value.backgroundServiceEnabled) {
                     IPDialBackgroundService.start(ctx)
                 }
@@ -790,8 +925,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (u.isNotEmpty() && p.isNotEmpty() && s.isNotEmpty()) {
             _uiState.update { it.copy(isSipConnecting = true, sipStatusText = "Connecting...") }
             viewModelScope.launch(Dispatchers.IO) {
-                try { IPDialCore.sip(ctx).login(u, p, s, port) } catch (_: Exception) {}
+                try {
+                    IPDialCore.sip(ctx).login(u, p, s, port)
+                } catch (_: Exception) {}
             }
+            refreshBalance()
             if (IPDialFeatureStore.isBackgroundEnabled(ctx)) {
                 IPDialBackgroundService.start(ctx)
             }
@@ -801,7 +939,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshBalance() {
         val state = _uiState.value
         if (state.balanceApiUrl.isBlank() && state.sipUsername.isBlank()) {
-            _uiState.update { it.copy(balanceError = "No SIP account or Balance API configured") }
+            _uiState.update { it.copy(balanceError = "Configure SIP credentials first") }
             return
         }
         _uiState.update { it.copy(isBalanceSyncing = true, balanceError = null) }
@@ -829,13 +967,168 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private fun startBalancePolling() {
         balancePollJob?.cancel()
         balancePollJob = viewModelScope.launch {
-            while (true) {
+            while (isActive) {
                 delay(30_000L)
-                if (_uiState.value.sipRegistered || _uiState.value.balanceApiUrl.isNotBlank()) {
+                if (_uiState.value.sipRegistered ||
+                    _uiState.value.sipUsername.isNotBlank() ||
+                    _uiState.value.balanceApiUrl.isNotBlank()
+                ) {
                     refreshBalance()
                 }
             }
         }
+    }
+
+    // Optional Google Sign-In & Drive Backup
+    fun connectGoogleDrive(afterAuth: (() -> Unit)? = null) {
+        pendingDriveActionAfterAuth = afterAuth
+        IPDialGoogleDriveBackup.authorizeDrive(ctx, object : IPDialGoogleDriveBackup.AuthCallback {
+            override fun onAuthorized(accessToken: String, email: String, displayName: String) {
+                _uiState.update {
+                    it.copy(
+                        googleSignedIn = true,
+                        googleEmail = email,
+                        googleName = displayName,
+                        pendingDriveAuthIntent = null
+                    )
+                }
+                showStatusMessage("Google Drive connected: $email")
+                pendingDriveActionAfterAuth?.invoke()
+                pendingDriveActionAfterAuth = null
+            }
+
+            override fun onResolutionRequired(pendingIntent: PendingIntent) {
+                _uiState.update { it.copy(pendingDriveAuthIntent = pendingIntent) }
+            }
+
+            override fun onError(message: String) {
+                pendingDriveActionAfterAuth = null
+                showStatusMessage("Google sign-in: $message")
+            }
+        })
+    }
+
+    fun consumePendingDriveIntent() {
+        _uiState.update { it.copy(pendingDriveAuthIntent = null) }
+    }
+
+    fun onGoogleDriveAuthResolution(data: Intent?) {
+        if (data == null) {
+            pendingDriveActionAfterAuth = null
+            showStatusMessage("Google sign-in cancelled")
+            return
+        }
+        IPDialGoogleDriveBackup.handleResolutionResult(ctx, data, object : IPDialGoogleDriveBackup.AuthCallback {
+            override fun onAuthorized(accessToken: String, email: String, displayName: String) {
+                _uiState.update {
+                    it.copy(
+                        googleSignedIn = true,
+                        googleEmail = email,
+                        googleName = displayName
+                    )
+                }
+                showStatusMessage("Google Drive connected: $email")
+                pendingDriveActionAfterAuth?.invoke()
+                pendingDriveActionAfterAuth = null
+            }
+
+            override fun onResolutionRequired(pendingIntent: PendingIntent) {
+                _uiState.update { it.copy(pendingDriveAuthIntent = pendingIntent) }
+            }
+
+            override fun onError(message: String) {
+                pendingDriveActionAfterAuth = null
+                showStatusMessage("Google sign-in failed: $message")
+            }
+        })
+    }
+
+    fun signOutGoogleDrive() {
+        IPDialGoogleDriveBackup.signOut(ctx)
+        _uiState.update {
+            it.copy(
+                googleSignedIn = false,
+                googleEmail = "",
+                googleName = ""
+            )
+        }
+        showStatusMessage("Disconnected Google Drive")
+    }
+
+    fun backupRecordingToDrive(entry: RecordingEntry) {
+        if (!_uiState.value.googleSignedIn) {
+            connectGoogleDrive { backupRecordingToDrive(entry) }
+            return
+        }
+        _uiState.update { it.copy(uploadingRecordingPath = entry.file.absolutePath) }
+        IPDialGoogleDriveBackup.uploadRecording(ctx, entry.file, object : IPDialGoogleDriveBackup.UploadCallback {
+            override fun onSuccess(fileName: String, driveFileId: String) {
+                _uiState.update { it.copy(uploadingRecordingPath = null) }
+                showStatusMessage("Backed up $fileName to Google Drive")
+            }
+
+            override fun onError(message: String) {
+                _uiState.update { it.copy(uploadingRecordingPath = null) }
+                if (message.contains("sign in", ignoreCase = true)) {
+                    connectGoogleDrive { backupRecordingToDrive(entry) }
+                } else {
+                    showStatusMessage("Drive backup failed: $message")
+                }
+            }
+        })
+    }
+
+    fun backupAllRecordingsToDrive() {
+        val list = _uiState.value.recordings
+        if (list.isEmpty()) {
+            showStatusMessage("No recordings to back up")
+            return
+        }
+        if (!_uiState.value.googleSignedIn) {
+            connectGoogleDrive { backupAllRecordingsToDrive() }
+            return
+        }
+        _uiState.update { it.copy(isBackingUpToDrive = true) }
+        IPDialGoogleDriveBackup.authorizeDrive(ctx, object : IPDialGoogleDriveBackup.AuthCallback {
+            override fun onAuthorized(accessToken: String, email: String, displayName: String) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    var okCount = 0
+                    var failCount = 0
+                    for (rec in list) {
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        IPDialGoogleDriveBackup.uploadRecordingWithToken(
+                            accessToken, rec.file,
+                            object : IPDialGoogleDriveBackup.UploadCallback {
+                                override fun onSuccess(fileName: String, driveFileId: String) {
+                                    okCount++
+                                    latch.countDown()
+                                }
+
+                                override fun onError(message: String) {
+                                    failCount++
+                                    latch.countDown()
+                                }
+                            }
+                        )
+                        try { latch.await() } catch (_: Exception) {}
+                    }
+                    mainHandler.post {
+                        _uiState.update { it.copy(isBackingUpToDrive = false) }
+                        showStatusMessage("Backed up $okCount recording(s) to Google Drive" +
+                                if (failCount > 0) " ($failCount failed)" else "")
+                    }
+                }
+            }
+
+            override fun onResolutionRequired(pendingIntent: PendingIntent) {
+                _uiState.update { it.copy(isBackingUpToDrive = false, pendingDriveAuthIntent = pendingIntent) }
+            }
+
+            override fun onError(message: String) {
+                _uiState.update { it.copy(isBackingUpToDrive = false) }
+                showStatusMessage("Google Drive error: $message")
+            }
+        })
     }
 
     // Settings toggles
@@ -849,9 +1142,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(autoRecordEnabled = enabled) }
     }
 
-    fun setRecordingTone(enabled: Boolean) {
-        IPDialFeatureStore.setRecordingToneEnabled(ctx, enabled)
-        _uiState.update { it.copy(recordingToneEnabled = enabled) }
+    fun setDialpadTones(enabled: Boolean) {
+        IPDialFeatureStore.setDialpadToneEnabled(ctx, enabled)
+        _uiState.update { it.copy(dialpadTonesEnabled = enabled) }
     }
 
     fun setBackgroundService(enabled: Boolean) {
@@ -933,17 +1226,17 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             audioManager?.let {
                 it.mode = AudioManager.MODE_IN_COMMUNICATION
                 it.isMicrophoneMute = false
-                it.isSpeakerphoneOn = false
             }
+            IPDialCore.setSpeakerAudioEnabled(ctx, false)
         } catch (_: Exception) {}
     }
 
     private fun resetVoiceAudio() {
         try {
+            IPDialCore.setSpeakerAudioEnabled(ctx, false)
             audioManager?.let {
                 it.mode = AudioManager.MODE_NORMAL
                 it.isMicrophoneMute = false
-                it.isSpeakerphoneOn = false
             }
         } catch (_: Exception) {}
     }
@@ -969,12 +1262,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         stopPlayback()
         stopRingtone()
+        try { toneGenerator?.release() } catch (_: Exception) {}
     }
 }
 
 fun formatDurationTimer(seconds: Long): String {
-    val m = seconds / 60L
-    val s = seconds % 60L
+    val safe = seconds.coerceAtLeast(0L)
+    val m = safe / 60L
+    val s = safe % 60L
     return String.format(Locale.US, "%02d:%02d", m, s)
 }
 

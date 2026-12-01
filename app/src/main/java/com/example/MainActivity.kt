@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.ChannelPickerSheet
 import com.example.ui.screens.ContactsScreen
@@ -70,6 +72,12 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshPermissionsAndSim()
     }
 
+    private val driveAuthLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        viewModel.onGoogleDriveAuthResolution(res.data)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -79,6 +87,19 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(state.pendingDriveAuthIntent) {
+                val pending = state.pendingDriveAuthIntent
+                if (pending != null) {
+                    viewModel.consumePendingDriveIntent()
+                    try {
+                        driveAuthLauncher.launch(IntentSenderRequest.Builder(pending).build())
+                    } catch (e: Exception) {
+                        viewModel.showStatusMessage("Unable to open Google sign-in: ${e.message}")
+                    }
+                }
+            }
+
             SalamCallerTheme(themePreference = state.themePreference) {
                 SalamCallerApp(
                     state = state,
@@ -125,6 +146,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleLaunchIntent(intent: Intent?) {
         if (intent == null) return
+        val openTab = intent.getIntExtra("open_tab", -1)
+        if (openTab in 0..4) {
+            viewModel.selectTab(openTab)
+        }
         val data: Uri? = intent.data
         if (data != null && "tel".equals(data.scheme, ignoreCase = true)) {
             val telNumber = data.schemeSpecificPart?.trim()
@@ -139,7 +164,7 @@ class MainActivity : ComponentActivity() {
             viewModel.answerIncomingSipCall()
         } else if ("REJECT" == actionExtra) {
             viewModel.rejectIncomingSipCall()
-        } else if (!callerExtra.isNullOrBlank()) {
+        } else if (!callerExtra.isNullOrBlank() && !"OPEN".equals(actionExtra, ignoreCase = true)) {
             viewModel.updateDialedNumber(callerExtra)
         }
     }
@@ -184,7 +209,7 @@ private fun SalamCallerApp(
         listOf(
             NavTabItem(0, "Recents", Icons.Rounded.History, Icons.Outlined.History, "nav_recents"),
             NavTabItem(1, "Contacts", Icons.Rounded.Contacts, Icons.Outlined.Contacts, "nav_contacts"),
-            NavTabItem(2, "Dial Pad", Icons.Rounded.Dialpad, Icons.Outlined.Dialpad, "nav_dialpad"),
+            NavTabItem(2, "Keypad", Icons.Rounded.Dialpad, Icons.Outlined.Dialpad, "nav_dialpad"),
             NavTabItem(3, "Favorites", Icons.Rounded.Star, Icons.Outlined.StarOutline, "nav_favorites"),
             NavTabItem(4, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
         )
@@ -199,7 +224,7 @@ private fun SalamCallerApp(
             bottomBar = {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = androidx.compose.ui.unit.Dp(3f)
+                    tonalElevation = 0.dp
                 ) {
                     navTabs.forEach { tab ->
                         val selected = state.selectedTab == tab.index
@@ -222,8 +247,10 @@ private fun SalamCallerApp(
                                 )
                             },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 indicatorColor = MaterialTheme.colorScheme.primaryContainer
                             )
                         )
@@ -298,15 +325,24 @@ private fun SalamCallerApp(
                             onRequestBatteryOptimization = onRequestBatteryOptimization,
                             onRequestAllPermissions = onRequestAllPermissions,
                             onSelectDefaultChannel = viewModel::setDefaultChannel,
+                            onSaveCustomSimNames = viewModel::saveCustomSimNames,
                             onToggleAutoRecord = viewModel::setAutoRecord,
-                            onToggleRecordingTone = viewModel::setRecordingTone,
+                            onToggleDialpadTones = viewModel::setDialpadTones,
                             onToggleBackgroundService = viewModel::setBackgroundService,
                             onSelectTheme = viewModel::setThemePreference,
                             onSaveSipAccount = viewModel::saveAndRegisterSip,
                             onLogoutSip = viewModel::logoutSip,
+                            onRefreshBalance = viewModel::refreshBalance,
+                            onConnectGoogleDrive = { viewModel.connectGoogleDrive() },
+                            onSignOutGoogleDrive = viewModel::signOutGoogleDrive,
+                            onBackupRecordingToDrive = viewModel::backupRecordingToDrive,
+                            onBackupAllRecordingsToDrive = viewModel::backupAllRecordingsToDrive,
                             onPlayRecording = viewModel::togglePlayRecording,
                             onExportRecording = onExportRecording,
-                            onDeleteRecording = viewModel::deleteRecording
+                            onDeleteRecording = viewModel::deleteRecording,
+                            onCallDeveloperNumber = { num, label ->
+                                viewModel.initiateCall(num, forceShowPicker = true, displayLabel = label)
+                            }
                         )
                     }
                 }
@@ -315,7 +351,7 @@ private fun SalamCallerApp(
 
         if (state.showChannelPicker && state.pendingDialTarget != null) {
             ChannelPickerSheet(
-                targetNumber = state.pendingDialTarget,
+                targetNumber = state.pendingDialLabel ?: state.pendingDialTarget,
                 simSlots = state.simSlots,
                 rememberedChannel = state.rememberedChannelForInput,
                 sipRegistered = state.sipRegistered,

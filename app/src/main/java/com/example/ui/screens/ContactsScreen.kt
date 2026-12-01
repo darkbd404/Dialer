@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.provider.ContactsContract
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +47,9 @@ fun ContactsScreen(
     val context = LocalContext.current
     var channelFilter by remember { mutableStateOf("ALL") }
     var selectedContact by remember { mutableStateOf<IPDialContactReader.ContactItem?>(null) }
+
+    val sim1Name = state.simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
+    val sim2Name = state.simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
 
     val q = state.contactsQuery.trim()
     val filtered = remember(state.contacts, q, channelFilter) {
@@ -88,7 +94,7 @@ fun ContactsScreen(
             if (state.hasContactsPermission) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Text(
                         text = "${filtered.size}",
@@ -106,8 +112,7 @@ fun ContactsScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp
+                color = MaterialTheme.colorScheme.surface
             ) {
                 Column(
                     modifier = Modifier.padding(24.dp),
@@ -135,7 +140,7 @@ fun ContactsScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Search your address book, see last-used SIM 1, SIM 2, or SIP channels, and dial in one tap.",
+                        text = "Search your address book, see last-used $sim1Name, $sim2Name, or SIP channels, and dial in one tap.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -155,14 +160,13 @@ fun ContactsScreen(
             return
         }
 
-        // Pill Search Bar (No boxy outline)
+        // Google Phone Pill Search Bar
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .height(50.dp),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp
+            color = MaterialTheme.colorScheme.surface
         ) {
             Row(
                 modifier = Modifier
@@ -176,13 +180,13 @@ fun ContactsScreen(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (state.contactsQuery.isEmpty()) {
                         Text(
-                            text = "Search contacts or number",
+                            text = "Search contacts & numbers",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                         )
                     }
                     BasicTextField(
@@ -216,11 +220,10 @@ fun ContactsScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Channel Filter Row
         val filters = listOf(
             "ALL" to "All",
-            "SIM1" to "SIM 1",
-            "SIM2" to "SIM 2",
+            "SIM1" to sim1Name,
+            "SIM2" to sim2Name,
             "SIP" to "SIP"
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -228,13 +231,43 @@ fun ContactsScreen(
                 FilterChip(
                     selected = channelFilter == code,
                     onClick = { channelFilter = code },
-                    label = { Text(label) },
+                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     shape = CircleShape
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Pixel "Create new contact" Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable {
+                    try {
+                        val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+                            type = ContactsContract.RawContacts.CONTENT_TYPE
+                        }
+                        context.startActivity(intent)
+                    } catch (_: Exception) {}
+                }
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PersonAddAlt1,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = "Create new contact",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
 
         if (filtered.isEmpty()) {
             Box(
@@ -269,20 +302,20 @@ fun ContactsScreen(
                             text = letter,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 6.dp)
+                            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 6.dp)
                         )
                     }
                     item(key = "grp_$letter") {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surface
                         ) {
                             Column {
                                 itemsInGroup.forEachIndexed { idx, contact ->
                                     ContactRow(
                                         contact = contact,
+                                        simSlots = state.simSlots,
                                         onRowClick = { selectedContact = contact },
                                         onQuickCall = { onCallContact(contact.number) }
                                     )
@@ -305,7 +338,7 @@ fun ContactsScreen(
     selectedContact?.let { contact ->
         ModalBottomSheet(
             onDismissRequest = { selectedContact = null },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.background
         ) {
             Column(
                 modifier = Modifier
@@ -325,7 +358,7 @@ fun ContactsScreen(
                         )
                     }
                     if (contact.lastChannel.isNotBlank()) {
-                        ChannelChipSmall(channel = contact.lastChannel)
+                        ChannelChipSmall(channel = contact.lastChannel, simSlots = state.simSlots)
                     }
                 }
 
@@ -334,7 +367,7 @@ fun ContactsScreen(
                 ContactActionRow(
                     icon = Icons.Rounded.SimCard,
                     tint = CobaltPrimary,
-                    label = "Call via SIM 1",
+                    label = "Call via $sim1Name",
                     onClick = {
                         selectedContact = null
                         onCallContactWithChannel(contact.number, IPDialFeatureStore.CHANNEL_SIM1)
@@ -343,7 +376,7 @@ fun ContactsScreen(
                 ContactActionRow(
                     icon = Icons.Rounded.SimCard,
                     tint = AmberSim2,
-                    label = "Call via SIM 2",
+                    label = "Call via $sim2Name",
                     onClick = {
                         selectedContact = null
                         onCallContactWithChannel(contact.number, IPDialFeatureStore.CHANNEL_SIM2)
@@ -376,6 +409,7 @@ fun ContactsScreen(
 @Composable
 private fun ContactRow(
     contact: IPDialContactReader.ContactItem,
+    simSlots: List<com.example.SimDisplayInfo>,
     onRowClick: () -> Unit,
     onQuickCall: () -> Unit
 ) {
@@ -400,7 +434,7 @@ private fun ContactRow(
                 )
                 if (contact.lastChannel.isNotBlank()) {
                     Spacer(modifier = Modifier.width(8.dp))
-                    ChannelChipSmall(channel = contact.lastChannel)
+                    ChannelChipSmall(channel = contact.lastChannel, simSlots = simSlots)
                 }
             }
             Spacer(modifier = Modifier.height(2.dp))
@@ -417,12 +451,12 @@ private fun ContactRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(EmeraldCall.copy(alpha = 0.14f))
+                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
         ) {
             Icon(
                 imageVector = Icons.Rounded.Call,
                 contentDescription = "Call ${contact.name}",
-                tint = EmeraldCall,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -438,7 +472,7 @@ private fun ContactAvatar(name: String, sizeDp: Int) {
         modifier = Modifier
             .size(sizeDp.dp)
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.18f)),
+            .background(color.copy(alpha = 0.16f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -451,7 +485,7 @@ private fun ContactAvatar(name: String, sizeDp: Int) {
 
 @Composable
 private fun ContactActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     tint: Color,
     label: String,
     onClick: () -> Unit
@@ -460,10 +494,10 @@ private fun ContactActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),

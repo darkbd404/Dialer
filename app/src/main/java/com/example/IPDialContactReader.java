@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.net.Uri;
 import android.os.Build;
 import android.provider.ContactsContract;
 import java.util.ArrayList;
@@ -61,6 +62,54 @@ public final class IPDialContactReader {
             if (c != null) c.close();
         }
         return list;
+    }
+
+    public static String lookupContactName(Context context, String phoneNumber) {
+        if (context == null || phoneNumber == null || phoneNumber.trim().isEmpty()) return "";
+        if (!hasPermission(context)) return "";
+
+        String clean = phoneNumber.trim();
+        if (clean.contains("@")) {
+            clean = clean.substring(0, clean.indexOf('@'));
+        }
+        if (clean.toLowerCase().startsWith("sip:")) {
+            clean = clean.substring(4);
+        }
+
+        Cursor c = null;
+        try {
+            Uri lookupUri = Uri.withAppendedPath(
+                    ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                    Uri.encode(clean)
+            );
+            c = context.getContentResolver().query(
+                    lookupUri,
+                    new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME},
+                    null, null, null
+            );
+            if (c != null && c.moveToFirst()) {
+                String found = c.getString(0);
+                if (found != null && !found.trim().isEmpty()) {
+                    return found.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+
+        // Fallback suffix match (e.g. local vs country code)
+        String digits = clean.replaceAll("[^0-9]", "");
+        if (digits.length() >= 7) {
+            String suffix = digits.substring(Math.max(0, digits.length() - 8));
+            for (ContactItem item : read(context)) {
+                String itemDigits = item.number.replaceAll("[^0-9]", "");
+                if (itemDigits.endsWith(suffix)) {
+                    return item.name;
+                }
+            }
+        }
+        return "";
     }
 
     private IPDialContactReader() {}

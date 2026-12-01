@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.provider.ContactsContract
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -16,7 +18,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -41,7 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.DialerUiState
 import com.example.IPDialFeatureStore
+import com.example.SimDisplayInfo
 import com.example.ui.theme.*
+import kotlin.math.absoluteValue
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -61,28 +66,85 @@ fun DialPadScreen(
     val haptic = LocalHapticFeedback.current
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp),
+        modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(6.dp))
+        // Top Pixel SIP Status & Balance Bar
+        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            SipStatusPixelPill(
+                state = state,
+                onRefreshBalance = onRefreshBalance,
+                onOpenSettings = onOpenSipSettings
+            )
+        }
 
-        // Compact Floating SIP Status & Live Balance Bar
-        SipStatusCompactPill(
-            state = state,
-            onRefreshBalance = onRefreshBalance,
-            onOpenSettings = onOpenSipSettings
-        )
-
-        // Centered Borderless Number Stage
+        // Suggestions list or Number Stage
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-            verticalArrangement = Arrangement.Center,
+                .weight(1f)
+                .padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.Bottom,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            if (state.contactSuggestions.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .padding(bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(state.contactSuggestions) { item ->
+                        val palette = listOf(CobaltPrimary, EmeraldCall, CyanSip, IndigoAccent, AmberSim2, RoseAccent)
+                        val avatarColor = palette[item.name.hashCode().absoluteValue % palette.size]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onSelectSuggestion(item.number) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(avatarColor.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = item.name.firstOrNull()?.uppercaseChar()?.toString() ?: "#",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = avatarColor
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = item.number,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            if (item.lastChannel.isNotBlank()) {
+                                ChannelChipSmall(channel = item.lastChannel, simSlots = state.simSlots)
+                            }
+                        }
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+
             AnimatedVisibility(
                 visible = state.rememberedChannelForInput.isNotBlank(),
                 enter = fadeIn(),
@@ -91,10 +153,10 @@ fun DialPadScreen(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.padding(bottom = 8.dp)
+                    modifier = Modifier.padding(bottom = 4.dp)
                 ) {
                     Text(
-                        text = "Last used: ${channelLabel(state.rememberedChannelForInput)}",
+                        text = "Last used: ${channelLabel(state.rememberedChannelForInput, state.simSlots)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -103,41 +165,37 @@ fun DialPadScreen(
             }
 
             Text(
-                text = state.dialedNumber.ifEmpty { "Enter number" },
+                text = state.dialedNumber.ifEmpty { "" },
                 style = MaterialTheme.typography.displaySmall.copy(
-                    fontFamily = if (state.dialedNumber.isEmpty()) PlusJakartaFontFamily else JetBrainsMonoFontFamily,
-                    fontWeight = if (state.dialedNumber.isEmpty()) FontWeight.Medium else FontWeight.Bold,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
                     fontSize = when {
-                        state.dialedNumber.length > 15 -> 22.sp
-                        state.dialedNumber.length > 11 -> 28.sp
+                        state.dialedNumber.length > 15 -> 24.sp
+                        state.dialedNumber.length > 11 -> 30.sp
                         else -> 36.sp
                     },
-                    letterSpacing = if (state.dialedNumber.isEmpty()) 0.sp else 1.2.sp
+                    letterSpacing = 1.sp
                 ),
-                color = if (state.dialedNumber.isEmpty())
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                else
-                    MaterialTheme.colorScheme.onSurface,
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
+                    .padding(vertical = 4.dp)
                     .testTag("dialed_number_display")
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Subtle Copy / Paste Utility Pills
+            // Pixel Inline Action Pills (Add Contact / Paste / Copy)
             Row(
+                modifier = Modifier.padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (state.dialedNumber.isEmpty()) {
                     SmallActionPill(
                         icon = Icons.Rounded.ContentPaste,
-                        label = "Paste",
+                        label = "Paste number",
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             val clipText = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
@@ -149,6 +207,19 @@ fun DialPadScreen(
                     )
                 } else {
                     SmallActionPill(
+                        icon = Icons.Rounded.PersonAddAlt1,
+                        label = "Create contact",
+                        onClick = {
+                            try {
+                                val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+                                    type = ContactsContract.RawContacts.CONTENT_TYPE
+                                    putExtra(ContactsContract.Intents.Insert.PHONE, state.dialedNumber)
+                                }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {}
+                        }
+                    )
+                    SmallActionPill(
                         icon = Icons.Rounded.ContentCopy,
                         label = "Copy",
                         onClick = {
@@ -156,227 +227,170 @@ fun DialPadScreen(
                             cm?.setPrimaryClip(ClipData.newPlainText("Phone Number", state.dialedNumber))
                         }
                     )
-                    SmallActionPill(
-                        icon = Icons.Rounded.Close,
-                        label = "Clear",
-                        onClick = onClearNumber
-                    )
                 }
             }
         }
 
-        // Horizontal Smart Contact Suggestions Strip (doesn't push keypad!)
-        AnimatedVisibility(
-            visible = state.contactSuggestions.isNotEmpty(),
-            enter = fadeIn(),
-            exit = fadeOut()
+        // Authentic Google Phone / Pixel Dialpad Surface Sheet
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surface
         ) {
-            LazyRow(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                items(state.contactSuggestions) { item ->
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onSelectSuggestion(item.number) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 2.dp
-                    ) {
+                val rows = remember {
+                    listOf(
+                        listOf("1" to "", "2" to "ABC", "3" to "DEF"),
+                        listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
+                        listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
+                        listOf("*" to "", "0" to "+", "#" to "")
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rows.forEach { row ->
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = item.name.firstOrNull()?.uppercaseChar()?.toString() ?: "#",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                            row.forEach { (digit, sub) ->
+                                PixelDialKey(
+                                    digit = digit,
+                                    subLabel = sub,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onDigitPress(digit)
+                                    },
+                                    onLongClick = if (digit == "0") {
+                                        {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onDigitPress("+")
+                                        }
+                                    } else null
                                 )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = item.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = item.number,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (item.lastChannel.isNotBlank()) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                ChannelChipSmall(channel = item.lastChannel)
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // Flagship Circular Dial Pad
-        val rows = remember {
-            listOf(
-                listOf("1" to "", "2" to "ABC", "3" to "DEF"),
-                listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
-                listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
-                listOf("*" to "", "0" to "+", "#" to "")
-            )
-        }
+                Spacer(modifier = Modifier.height(14.dp))
 
-        Column(
-            modifier = Modifier
-                .widthIn(max = 336.dp)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            rows.forEach { row ->
+                // Pixel Bottom Call Row: Channel Pill + Green Call Pill + Backspace
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    modifier = Modifier
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    row.forEach { (digit, sub) ->
-                        CircularDialKey(
-                            digit = digit,
-                            subLabel = sub,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onDigitPress(digit)
-                            },
-                            onLongClick = if (digit == "0") {
-                                {
+                    // SIM / Channel Selector Pill
+                    Surface(
+                        modifier = Modifier
+                            .height(52.dp)
+                            .widthIn(min = 84.dp, max = 108.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onForceChannelPicker)
+                            .testTag("channel_mode_button"),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapCalls,
+                                contentDescription = "Select channel",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = channelLabel(state.defaultChannel, state.simSlots),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Google Phone Green Call Pill
+                    Surface(
+                        modifier = Modifier
+                            .height(58.dp)
+                            .width(120.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onCallClick()
+                            }
+                            .testTag("call_button"),
+                        shape = CircleShape,
+                        color = EmeraldCall,
+                        shadowElevation = 2.dp
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Call,
+                                contentDescription = "Call",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+
+                    // Backspace Icon Button
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onBackspace()
+                                },
+                                onLongClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onDigitPress("+")
+                                    onClearNumber()
                                 }
-                            } else null
+                            )
+                            .testTag("backspace_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                            contentDescription = "Backspace",
+                            tint = if (state.dialedNumber.isNotEmpty())
+                                MaterialTheme.colorScheme.onSurface
+                            else
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Bottom Call Action Dock
-        Row(
-            modifier = Modifier
-                .widthIn(max = 336.dp)
-                .fillMaxWidth()
-                .padding(bottom = 14.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Channel Indicator Pill
-            Surface(
-                modifier = Modifier
-                    .height(52.dp)
-                    .width(78.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onForceChannelPicker)
-                    .testTag("channel_mode_button"),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SwapCalls,
-                        contentDescription = "Select channel",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = channelLabel(state.defaultChannel),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-            // Emerald Call Stadium Pill
-            Surface(
-                modifier = Modifier
-                    .height(60.dp)
-                    .width(124.dp)
-                    .clip(CircleShape)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onCallClick()
-                    }
-                    .testTag("call_button"),
-                shape = CircleShape,
-                color = EmeraldCall,
-                shadowElevation = 6.dp
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Call,
-                        contentDescription = "Call",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Call",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                }
-            }
-
-            // Backspace Icon Button
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .combinedClickable(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onBackspace()
-                        },
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onClearNumber()
-                        }
-                    )
-                    .testTag("backspace_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                    contentDescription = "Backspace",
-                    tint = if (state.dialedNumber.isNotEmpty())
-                        MaterialTheme.colorScheme.onSurface
-                    else
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.size(24.dp)
-                )
             }
         }
     }
 }
 
 @Composable
-private fun SipStatusCompactPill(
+private fun SipStatusPixelPill(
     state: DialerUiState,
     onRefreshBalance: () -> Unit,
     onOpenSettings: () -> Unit
@@ -384,28 +398,27 @@ private fun SipStatusCompactPill(
     val dotColor = when {
         state.sipRegistered -> EmeraldCall
         state.isSipConnecting -> AmberSim2
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(CircleShape)
             .clickable(onClick = onOpenSettings)
             .testTag("sip_balance_card"),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(10.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
                     .background(dotColor)
             )
@@ -425,24 +438,24 @@ private fun SipStatusCompactPill(
                 )
                 val sub = when {
                     !state.networkOnline -> "No network connection"
-                    state.sipRegistered -> "Registered • ${state.sipTransport}"
+                    state.sipRegistered -> "Online • ${state.sipTransport}"
                     state.sipUsername.isBlank() -> "Tap to configure SIP"
                     else -> state.sipStatusText
                 }
                 Text(
                     text = sub,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     color = if (!state.networkOnline) CrimsonAlert else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Live Balance Pill
             val balDisplay = when {
-                state.isBalanceSyncing -> "Sync..."
+                state.isBalanceSyncing -> "Syncing..."
                 state.balanceText.isNotBlank() -> "${state.balanceText} ${state.balanceCurrency}".trim()
-                else -> "Balance --"
+                state.balanceError != null -> "Retry Bal"
+                else -> "Balance"
             }
 
             Surface(
@@ -451,7 +464,7 @@ private fun SipStatusCompactPill(
                     .clickable(onClick = onRefreshBalance)
                     .testTag("refresh_balance_button"),
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                color = MaterialTheme.colorScheme.primaryContainer
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -465,7 +478,7 @@ private fun SipStatusCompactPill(
                         ),
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "Refresh balance",
@@ -480,7 +493,7 @@ private fun SipStatusCompactPill(
 
 @Composable
 private fun SmallActionPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit
 ) {
@@ -489,23 +502,23 @@ private fun SmallActionPill(
             .clip(CircleShape)
             .clickable(onClick = onClick),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        color = MaterialTheme.colorScheme.surface
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp)
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp)
             )
             Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
@@ -513,25 +526,26 @@ private fun SmallActionPill(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CircularDialKey(
+private fun PixelDialKey(
     digit: String,
     subLabel: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.91f else 1f,
+        targetValue = if (pressed) 0.94f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "key_scale"
     )
 
     Surface(
-        modifier = Modifier
-            .size(72.dp)
+        modifier = modifier
+            .height(58.dp)
             .scale(scale)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(30.dp))
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = ripple(),
@@ -539,30 +553,30 @@ private fun CircularDialKey(
                 onLongClick = onLongClick
             )
             .testTag("dial_key_$digit"),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = if (pressed) 0.dp else 2.dp
+        shape = RoundedCornerShape(30.dp),
+        color = MaterialTheme.colorScheme.background
     ) {
-        Column(
+        Row(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
         ) {
             Text(
                 text = digit,
                 style = MaterialTheme.typography.headlineMedium.copy(
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 26.sp
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 27.sp
                 ),
                 color = MaterialTheme.colorScheme.onSurface
             )
             if (subLabel.isNotEmpty()) {
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = subLabel,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.sp,
-                        letterSpacing = 1.sp
+                        fontSize = 10.sp,
+                        letterSpacing = 0.6.sp
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -572,12 +586,12 @@ private fun CircularDialKey(
 }
 
 @Composable
-fun ChannelChipSmall(channel: String) {
+fun ChannelChipSmall(channel: String, simSlots: List<SimDisplayInfo> = emptyList()) {
     val (label, color) = when {
         channel.contains("SIM1", ignoreCase = true) || channel.contains("SIM 1", ignoreCase = true) ->
-            "SIM 1" to CobaltPrimary
+            (simSlots.getOrNull(0)?.displayTitle ?: "SIM 1") to CobaltPrimary
         channel.contains("SIM2", ignoreCase = true) || channel.contains("SIM 2", ignoreCase = true) ->
-            "SIM 2" to AmberSim2
+            (simSlots.getOrNull(1)?.displayTitle ?: "SIM 2") to AmberSim2
         else ->
             "SIP" to CyanSip
     }
@@ -589,14 +603,16 @@ fun ChannelChipSmall(channel: String) {
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
 }
 
-fun channelLabel(code: String): String = when (code) {
-    IPDialFeatureStore.CHANNEL_SIM1 -> "SIM 1"
-    IPDialFeatureStore.CHANNEL_SIM2 -> "SIM 2"
+fun channelLabel(code: String, simSlots: List<SimDisplayInfo> = emptyList()): String = when (code) {
+    IPDialFeatureStore.CHANNEL_SIM1 -> simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
+    IPDialFeatureStore.CHANNEL_SIM2 -> simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
     IPDialFeatureStore.CHANNEL_SIP -> "SIP"
     else -> "Ask"
 }
