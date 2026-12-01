@@ -41,11 +41,16 @@ data class CallHistoryRecord(
     val connected: Boolean
 )
 
-data class SpeedDialSlot(
-    val slot: Int,
-    val name: String,
-    val number: String,
-    val preferredChannel: String
+data class ChatMessageRecord(
+    val id: String,
+    val peerNumber: String,
+    val peerName: String,
+    val channel: String,
+    val channelLabel: String,
+    val direction: String,
+    val body: String,
+    val timestamp: Long,
+    val status: String
 )
 
 data class RecordingEntry(
@@ -79,14 +84,17 @@ enum class CallScreenMode {
 }
 
 data class DialerUiState(
-    val selectedTab: Int = 2, // 0: Recents, 1: Contacts, 2: Dial Pad, 3: Favorites, 4: Settings
+    val selectedTab: Int = 2, // 0: Recents, 1: Contacts, 2: Dial Pad, 3: Messages, 4: Settings
     val dialedNumber: String = "",
     val contactSuggestions: List<IPDialContactReader.ContactItem> = emptyList(),
     val contacts: List<IPDialContactReader.ContactItem> = emptyList(),
     val contactsQuery: String = "",
     val history: List<CallHistoryRecord> = emptyList(),
     val historyFilter: String = "ALL",
-    val speedDials: List<SpeedDialSlot> = emptyList(),
+    val messages: List<ChatMessageRecord> = emptyList(),
+    val activeMessagePeer: String? = null,
+    val messageChannel: String = IPDialFeatureStore.CHANNEL_SIM1,
+    val isSendingMessage: Boolean = false,
     val recordings: List<RecordingEntry> = emptyList(),
     val playingRecordingPath: String? = null,
 
@@ -151,8 +159,28 @@ data class DialerUiState(
     val isIgnoringBatteryOpt: Boolean = false,
     val hasPhonePermission: Boolean = false,
     val hasContactsPermission: Boolean = false,
+    val hasWriteContactsPermission: Boolean = false,
+    val hasSmsPermission: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val hasNotificationPermission: Boolean = false,
+
+    // Remote Maintenance & App Update Control
+    val maintenanceActive: Boolean = false,
+    val maintenanceBlocking: Boolean = false,
+    val maintenanceTitle: String = "",
+    val maintenanceMessage: String = "",
+    val maintenanceEta: String = "",
+    val maintenanceDialogDismissed: Boolean = false,
+    val maintenanceBannerDismissed: Boolean = false,
+    val updateAvailable: Boolean = false,
+    val updateForce: Boolean = false,
+    val updateVersionName: String = "",
+    val updateTitle: String = "",
+    val updateMessage: String = "",
+    val updateDownloadUrl: String = "",
+    val updateDialogDismissed: Boolean = false,
+    val updateBannerDismissed: Boolean = false,
+    val isCheckingRemoteStatus: Boolean = false,
 
     val statusBannerMessage: String? = null
 )
@@ -169,6 +197,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private var callStartedAtMs: Long = 0L
     private var activeCallDirection: String = "Outgoing"
     private var activeCallLogged: Boolean = false
+    private var lastRemoteCheckAtMs: Long = 0L
     private var pendingDriveActionAfterAuth: (() -> Unit)? = null
 
     private var ringtone: Ringtone? = null
@@ -181,8 +210,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         loadAllState()
         attachSipListener()
         IPDialCore.start(ctx)
+        if (IPDialFeatureStore.isBackgroundEnabled(ctx)) {
+            IPDialBackgroundService.start(ctx)
+        }
         autoLoginIfSaved()
         startBalancePolling()
+        checkRemoteStatus(silent = true)
     }
 
     fun loadAllState() {
@@ -224,7 +257,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         refreshPermissionsAndSim()
         refreshContacts()
         refreshHistory()
-        refreshSpeedDials()
+        refreshMessages()
         refreshRecordings()
     }
 
@@ -246,6 +279,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 isIgnoringBatteryOpt = IPDialPermissions.isIgnoringBatteryOptimizations(ctx),
                 hasPhonePermission = IPDialPermissions.hasPhonePermissions(ctx),
                 hasContactsPermission = IPDialPermissions.hasContactsPermission(ctx),
+                hasWriteContactsPermission = IPDialPermissions.hasWriteContactsPermission(ctx),
+                hasSmsPermission = IPDialPermissions.hasSmsPermission(ctx),
                 hasAudioPermission = IPDialPermissions.hasAudioPermission(ctx),
                 hasNotificationPermission = IPDialPermissions.hasNotificationPermission(ctx),
                 networkOnline = isNetworkAvailable()
@@ -343,6 +378,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     mainHandler.post {
                         _uiState.update { it.copy(balanceText = value) }
                     }
+                }
+            }
+
+            override fun onIncomingMessage(sender: String, body: String) {
+                mainHandler.post {
+                    refreshMessages()
+                    showStatusMessage("New SIP message from $sender")
                 }
             }
         })
@@ -444,7 +486,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         when (tabIndex) {
             0 -> refreshHistory()
             1 -> refreshContacts()
-            3 -> refreshSpeedDials()
+            3 -> refreshMessages()
             4 -> {
                 refreshPermissionsAndSim()
                 refreshRecordings()
@@ -783,6 +825,28 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(contactsQuery = q) }
     }
 
+    fun updateContact(item: IPDialContactReader.ContactItem, newName: String, newNumber: String): Boolean {
+        if (!IPDialContactReader.hasWritePermission(ctx)) {
+            showStatusMessage("Allow Contacts write permission or use System Editor")
+            return false
+        }
+        val cleanNum = newNumber.trim()
+        if (cleanNum.isEmpty()) {
+            showStatusMessage("Phone number cannot be empty")
+            return false
+        }
+        val ok = IPDialContactReader.updateContact(ctx, item, newName, cleanNum)
+        if (ok) {
+            refreshContacts()
+            refreshHistory()
+            refreshMessages()
+            showStatusMessage("Contact updated")
+        } else {
+            showStatusMessage("Could not update contact directly; try System Editor")
+        }
+        return ok
+    }
+
     // History
     fun refreshHistory() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -821,22 +885,150 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         showStatusMessage("Call history cleared")
     }
 
-    // Favorites / Speed Dial
-    fun refreshSpeedDials() {
-        val slots = (1..9).map { slot ->
-            SpeedDialSlot(
-                slot = slot,
-                name = IPDialFeatureStore.getSpeedDialName(ctx, slot),
-                number = IPDialFeatureStore.getSpeedDialNumber(ctx, slot),
-                preferredChannel = IPDialFeatureStore.getSpeedDialChannel(ctx, slot)
-            )
+    // Messages (SIM 1 / SIM 2 / SIP)
+    fun refreshMessages() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val arr: JSONArray = IPDialFeatureStore.getChatMessages(ctx)
+            val list = ArrayList<ChatMessageRecord>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val num = obj.optString("peerNumber", "")
+                var name = obj.optString("peerName", "")
+                if (name.isBlank() && num.isNotBlank()) {
+                    name = IPDialContactReader.lookupContactName(ctx, num)
+                }
+                list.add(
+                    ChatMessageRecord(
+                        id = obj.optString("id", i.toString()),
+                        peerNumber = num,
+                        peerName = name,
+                        channel = obj.optString("channel", IPDialFeatureStore.CHANNEL_SIP),
+                        channelLabel = obj.optString("channelLabel", "SIP"),
+                        direction = obj.optString("direction", "Outgoing"),
+                        body = obj.optString("body", ""),
+                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                        status = obj.optString("status", "Sent")
+                    )
+                )
+            }
+            _uiState.update { it.copy(messages = list) }
         }
-        _uiState.update { it.copy(speedDials = slots) }
     }
 
-    fun saveSpeedDial(slot: Int, name: String, number: String, channel: String) {
-        IPDialFeatureStore.setSpeedDial(ctx, slot, name, number, channel)
-        refreshSpeedDials()
+    fun openConversationWith(peerNumber: String) {
+        val clean = peerNumber.trim()
+        val lastCh = IPDialFeatureStore.getLastChannelForNumber(ctx, clean)
+        val initialCh = when (lastCh) {
+            IPDialFeatureStore.CHANNEL_SIM1,
+            IPDialFeatureStore.CHANNEL_SIM2,
+            IPDialFeatureStore.CHANNEL_SIP -> lastCh
+            else -> if (_uiState.value.sipRegistered) IPDialFeatureStore.CHANNEL_SIP else IPDialFeatureStore.CHANNEL_SIM1
+        }
+        _uiState.update {
+            it.copy(
+                selectedTab = 3,
+                activeMessagePeer = clean,
+                messageChannel = initialCh
+            )
+        }
+        refreshMessages()
+    }
+
+    fun closeConversation() {
+        _uiState.update { it.copy(activeMessagePeer = null) }
+    }
+
+    fun setMessageChannel(channel: String) {
+        _uiState.update { it.copy(messageChannel = channel) }
+    }
+
+    fun deleteConversation(peerNumber: String) {
+        IPDialFeatureStore.deleteConversation(ctx, peerNumber)
+        if (_uiState.value.activeMessagePeer == peerNumber) {
+            _uiState.update { it.copy(activeMessagePeer = null) }
+        }
+        refreshMessages()
+        showStatusMessage("Conversation deleted")
+    }
+
+    fun sendMessage(peerNumber: String, bodyText: String, channel: String) {
+        val target = peerNumber.trim()
+        val body = bodyText.trim()
+        if (target.isEmpty() || body.isEmpty()) {
+            showStatusMessage("Enter recipient and message")
+            return
+        }
+
+        val sim1Name = _uiState.value.simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
+        val sim2Name = _uiState.value.simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
+        val channelLabel = when (channel) {
+            IPDialFeatureStore.CHANNEL_SIM1 -> sim1Name
+            IPDialFeatureStore.CHANNEL_SIM2 -> sim2Name
+            else -> "SIP"
+        }
+
+        val msgId = "msg_" + System.currentTimeMillis()
+        val resolvedName = IPDialContactReader.lookupContactName(ctx, target)
+        IPDialFeatureStore.setLastChannelForNumber(ctx, target, channel)
+        IPDialFeatureStore.addChatMessage(
+            ctx,
+            msgId,
+            target,
+            resolvedName,
+            channel,
+            channelLabel,
+            "Outgoing",
+            body,
+            "Sending..."
+        )
+        _uiState.update {
+            it.copy(
+                activeMessagePeer = target,
+                isSendingMessage = true
+            )
+        }
+        refreshMessages()
+
+        if (channel == IPDialFeatureStore.CHANNEL_SIP) {
+            if (!IPDialCore.sip(ctx).isRegistered()) {
+                IPDialFeatureStore.updateChatMessageStatus(ctx, msgId, "Failed (SIP Offline)")
+                _uiState.update { it.copy(isSendingMessage = false) }
+                refreshMessages()
+                showStatusMessage("SIP account is offline. Connect SIP in Settings.")
+                return
+            }
+            IPDialCore.sip(ctx).sendSipMessage(target, body) { success, statusMsg ->
+                mainHandler.post {
+                    IPDialFeatureStore.updateChatMessageStatus(
+                        ctx,
+                        msgId,
+                        if (success) "Sent" else statusMsg
+                    )
+                    _uiState.update { it.copy(isSendingMessage = false) }
+                    refreshMessages()
+                    refreshBalance()
+                    if (!success) {
+                        showStatusMessage(statusMsg)
+                    }
+                }
+            }
+        } else {
+            val slotIdx = if (channel == IPDialFeatureStore.CHANNEL_SIM2) 1 else 0
+            IPDialSmsManager.sendSimSms(ctx, target, body, slotIdx) { success, statusMsg ->
+                mainHandler.post {
+                    IPDialFeatureStore.updateChatMessageStatus(
+                        ctx,
+                        msgId,
+                        if (success) "Sent" else statusMsg
+                    )
+                    _uiState.update { it.copy(isSendingMessage = false) }
+                    refreshMessages()
+                    if (!success) {
+                        showStatusMessage(statusMsg)
+                    }
+                }
+            }
+        }
     }
 
     // SIP Account & Balance
@@ -1215,6 +1407,100 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun createExportIntent(entry: RecordingEntry): Intent {
         return IPDialCallRecorder.createExportShareIntent(ctx, entry.file)
+    }
+
+    // Remote Maintenance & Update Control
+    fun checkRemoteStatusIfStale() {
+        val now = System.currentTimeMillis()
+        if (now - lastRemoteCheckAtMs > 20_000L) {
+            checkRemoteStatus(silent = true)
+        }
+    }
+
+    fun checkRemoteStatus(silent: Boolean = false) {
+        if (_uiState.value.isCheckingRemoteStatus) return
+        lastRemoteCheckAtMs = System.currentTimeMillis()
+        _uiState.update { it.copy(isCheckingRemoteStatus = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = try {
+                IPDialRemoteConfigManager.fetchAll(
+                    BuildConfig.VERSION_CODE,
+                    BuildConfig.VERSION_NAME
+                )
+            } catch (_: Exception) {
+                null
+            }
+            if (result == null) {
+                _uiState.update { it.copy(isCheckingRemoteStatus = false) }
+                if (!silent) {
+                    showStatusMessage("Unable to check server status. Please verify internet connection.")
+                }
+                return@launch
+            }
+
+            val m = result.maintenance
+            val u = result.update
+            _uiState.update { prev ->
+                val maintTurnedOn = m.enabled && !prev.maintenanceActive
+                val updateTurnedOn = u.updateAvailable && (!prev.updateAvailable || u.latestVersionName != prev.updateVersionName)
+                prev.copy(
+                    isCheckingRemoteStatus = false,
+                    maintenanceActive = m.enabled,
+                    maintenanceBlocking = m.blocking,
+                    maintenanceTitle = m.title,
+                    maintenanceMessage = m.message,
+                    maintenanceEta = m.eta,
+                    maintenanceDialogDismissed = if (!m.enabled) false else if (!silent || maintTurnedOn) false else prev.maintenanceDialogDismissed,
+                    maintenanceBannerDismissed = if (!m.enabled) false else if (!silent || maintTurnedOn) false else prev.maintenanceBannerDismissed,
+                    updateAvailable = u.updateAvailable,
+                    updateForce = u.forceUpdate,
+                    updateVersionName = u.latestVersionName,
+                    updateTitle = u.title,
+                    updateMessage = u.message,
+                    updateDownloadUrl = u.downloadUrl,
+                    updateDialogDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateDialogDismissed,
+                    updateBannerDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateBannerDismissed
+                )
+            }
+
+            if (!silent && !m.enabled && !u.updateAvailable) {
+                showStatusMessage("You are using the latest version (v${BuildConfig.VERSION_NAME})")
+            }
+        }
+    }
+
+    fun dismissMaintenanceDialog() {
+        _uiState.update { it.copy(maintenanceDialogDismissed = true) }
+    }
+
+    fun dismissMaintenanceBanner() {
+        _uiState.update { it.copy(maintenanceBannerDismissed = true) }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_uiState.value.updateForce) return
+        _uiState.update { it.copy(updateDialogDismissed = true) }
+    }
+
+    fun dismissUpdateBanner() {
+        if (_uiState.value.updateForce) return
+        _uiState.update { it.copy(updateBannerDismissed = true) }
+    }
+
+    fun openUpdateDownloadUrl() {
+        val safeUrl = IPDialRemoteConfigManager.sanitizeHttpUrl(_uiState.value.updateDownloadUrl)
+        if (safeUrl.isBlank()) {
+            showStatusMessage("Download link is not available yet")
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        } catch (e: Exception) {
+            showStatusMessage("Unable to open update link: ${e.message}")
+        }
     }
 
     fun showStatusMessage(msg: String?) {

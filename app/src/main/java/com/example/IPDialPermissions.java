@@ -22,6 +22,8 @@ public class IPDialPermissions {
         list.add(Manifest.permission.READ_PHONE_STATE);
         list.add(Manifest.permission.CALL_PHONE);
         list.add(Manifest.permission.READ_CONTACTS);
+        list.add(Manifest.permission.WRITE_CONTACTS);
+        list.add(Manifest.permission.SEND_SMS);
         list.add(Manifest.permission.RECORD_AUDIO);
         if (Build.VERSION.SDK_INT >= 33) {
             list.add(Manifest.permission.POST_NOTIFICATIONS);
@@ -41,6 +43,14 @@ public class IPDialPermissions {
 
     public static boolean hasContactsPermission(Context c) {
         return hasPermission(c, Manifest.permission.READ_CONTACTS);
+    }
+
+    public static boolean hasWriteContactsPermission(Context c) {
+        return hasPermission(c, Manifest.permission.WRITE_CONTACTS);
+    }
+
+    public static boolean hasSmsPermission(Context c) {
+        return hasPermission(c, Manifest.permission.SEND_SMS);
     }
 
     public static boolean hasAudioPermission(Context c) {

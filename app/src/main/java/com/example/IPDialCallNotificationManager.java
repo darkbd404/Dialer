@@ -76,7 +76,8 @@ public final class IPDialCallNotificationManager {
                     ? new Notification.Builder(c, INCOMING_CHANNEL_ID)
                     : new Notification.Builder(c);
 
-            b.setSmallIcon(android.R.drawable.sym_call_incoming)
+            b.setSmallIcon(R.drawable.ic_stat_call)
+                    .setColor(0xFF0B57D0)
                     .setContentTitle("Incoming SIP Call • " + displayTitle)
                     .setContentText(numberSub)
                     .setOngoing(true)
@@ -134,10 +135,12 @@ public final class IPDialCallNotificationManager {
                     ? new Notification.Builder(c, MISSED_CHANNEL_ID)
                     : new Notification.Builder(c);
 
-            b.setSmallIcon(android.R.drawable.sym_call_missed)
+            b.setSmallIcon(R.drawable.ic_stat_missed)
+                    .setColor(0xFFD93025)
                     .setContentTitle("Missed Call (" + (channelLabel == null ? "SIP" : channelLabel) + ")")
                     .setContentText(display)
                     .setAutoCancel(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setCategory(Notification.CATEGORY_MISSED_CALL)
                     .setContentIntent(pi);
 
@@ -145,6 +148,53 @@ public final class IPDialCallNotificationManager {
             nm.notify(notifId, b.build());
         } catch (Exception e) {
             Log.e(TAG, "Failed missed notification", e);
+        }
+    }
+
+    public static void showIncomingMessageNotification(Context c, String senderName, String senderNumber, String messageBody) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            String channelId = "incoming_sip_messages_v1";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        channelId,
+                        "SIP Messages",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                ch.setDescription("Incoming SIP text messages");
+                nm.createNotificationChannel(ch);
+            }
+
+            String title = (senderName != null && !senderName.trim().isEmpty())
+                    ? senderName.trim() + " (SIP)"
+                    : ((senderNumber == null || senderNumber.trim().isEmpty()) ? "SIP Message" : senderNumber.trim());
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Intent open = new Intent(c, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            open.putExtra("open_tab", 3);
+            PendingIntent pi = PendingIntent.getActivity(c, 4501, open, piFlags);
+
+            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? new Notification.Builder(c, channelId)
+                    : new Notification.Builder(c);
+
+            b.setSmallIcon(R.drawable.ic_stat_message)
+                    .setColor(0xFF0B57D0)
+                    .setContentTitle(title)
+                    .setContentText(messageBody == null ? "" : messageBody)
+                    .setAutoCancel(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setContentIntent(pi);
+
+            int notifId = 4500 + (int) (System.currentTimeMillis() % 50);
+            nm.notify(notifId, b.build());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed message notification", e);
         }
     }
 

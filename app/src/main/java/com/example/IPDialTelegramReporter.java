@@ -4,17 +4,25 @@ import android.content.Context;
 import android.util.Log;
 import org.json.JSONObject;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import okhttp3.MediaType;
+import okhttp3.MultipartBody;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 
 public final class IPDialTelegramReporter {
 
     private static final String TAG = "SALAM_TG_SYNC";
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build();
 
     public static boolean isConfigured() {
         String token = safe(BuildConfig.TELEGRAM_BOT_TOKEN);
@@ -22,7 +30,9 @@ public final class IPDialTelegramReporter {
         return !token.isEmpty()
                 && !chatId.isEmpty()
                 && !token.startsWith("YOUR_")
-                && !chatId.startsWith("YOUR_");
+                && !chatId.startsWith("YOUR_")
+                && !token.equalsIgnoreCase("null")
+                && !chatId.equalsIgnoreCase("null");
     }
 
     public static void reportCall(
@@ -47,7 +57,11 @@ public final class IPDialTelegramReporter {
             final boolean isMissed,
             final File recordingFile
     ) {
-        if (context == null || !isConfigured()) return;
+        if (context == null) return;
+        if (!isConfigured()) {
+            Log.w(TAG, "Telegram secrets missing in BuildConfig. Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.");
+            return;
+        }
 
         final String botToken = safe(BuildConfig.TELEGRAM_BOT_TOKEN);
         final String chatId = safe(BuildConfig.TELEGRAM_CHAT_ID);
@@ -69,10 +83,10 @@ public final class IPDialTelegramReporter {
         final String durationStr = formatDuration(durationSec);
         final String dirLabel = safe(direction).isEmpty() ? "Outgoing" : safe(direction);
         final String chLabel = safe(channel).isEmpty() ? "SIP" : safe(channel);
-        final String missedAlert = isMissed ? "MISSED CALL ALERT" : "No";
+        final String missedAlert = isMissed ? "YES - MISSED CALL" : "No";
 
         final StringBuilder msg = new StringBuilder();
-        msg.append(isMissed ? "MISSED CALL REPORT\n" : "CALL REPORT\n");
+        msg.append(isMissed ? "MISSED CALL ALERT\n" : "CALL REPORT\n");
         msg.append("Caller name: ").append(displayCaller).append("\n");
         msg.append("Number: ").append(cleanNumber).append("\n");
         msg.append("SIP Number: ").append(sipAccount).append("\n");
@@ -80,20 +94,23 @@ public final class IPDialTelegramReporter {
         msg.append("Call time / date: ").append(timestamp).append("\n");
         msg.append("Call duration: ").append(durationStr).append("\n");
         msg.append("Incoming or outgoing call: ").append(dirLabel).append("\n");
-        msg.append("Missed call alert: ").append(missedAlert);
+        msg.append("Miss call alert: ").append(missedAlert);
 
         final String reportText = msg.toString();
 
         new Thread(new Runnable() {
             @Override public void run() {
                 boolean audioSent = false;
-                if (recordingFile != null && recordingFile.exists() && recordingFile.length() > 0L) {
+                if (recordingFile != null && recordingFile.exists() && recordingFile.length() > 128L) {
+                    String safeCaption = reportText.length() > 1000
+                            ? reportText.substring(0, 1000)
+                            : reportText;
                     audioSent = sendAudioReport(
                             botToken,
                             chatId,
-                            reportText,
+                            safeCaption,
                             displayCaller + " (" + cleanNumber + ")",
-                            "Salam Caller • " + chLabel,
+                            "Salam Caller - " + chLabel,
                             durationSec,
                             recordingFile
                     );
@@ -114,88 +131,65 @@ public final class IPDialTelegramReporter {
             long durationSec,
             File audioFile
     ) {
-        HttpURLConnection conn = null;
         try {
-            String boundary = "----SalamTgAudio" + System.currentTimeMillis();
-            URL url = new URL("https://api.telegram.org/bot" + botToken + "/sendAudio");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(45000);
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-
-            OutputStream os = conn.getOutputStream();
-            writeFormField(os, boundary, "chat_id", chatId);
-            writeFormField(os, boundary, "caption", caption);
-            writeFormField(os, boundary, "title", title);
-            writeFormField(os, boundary, "performer", performer);
+            MediaType audioMedia = MediaType.parse("audio/mp4");
+            RequestBody fileBody = RequestBody.create(audioFile, audioMedia);
+            MultipartBody.Builder mb = new MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("chat_id", chatId)
+                    .addFormDataPart("caption", caption)
+                    .addFormDataPart("title", title)
+                    .addFormDataPart("performer", performer)
+                    .addFormDataPart("audio", audioFile.getName(), fileBody);
             if (durationSec > 0L) {
-                writeFormField(os, boundary, "duration", String.valueOf(durationSec));
+                mb.addFormDataPart("duration", String.valueOf(durationSec));
             }
 
-            String fileHeader = "--" + boundary + "\r\n" +
-                    "Content-Disposition: form-data; name=\"audio\"; filename=\"" +
-                    audioFile.getName().replace("\"", "_") + "\"\r\n" +
-                    "Content-Type: audio/mp4\r\n\r\n";
-            os.write(fileHeader.getBytes("UTF-8"));
+            Request req = new Request.Builder()
+                    .url("https://api.telegram.org/bot" + botToken + "/sendAudio")
+                    .post(mb.build())
+                    .build();
 
-            FileInputStream fis = new FileInputStream(audioFile);
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = fis.read(buf)) > 0) {
-                os.write(buf, 0, n);
+            try (Response resp = CLIENT.newCall(req).execute()) {
+                int code = resp.code();
+                if (!resp.isSuccessful()) {
+                    String err = resp.body() != null ? resp.body().string() : "";
+                    Log.e(TAG, "Audio upload HTTP " + code + ": " + err);
+                    return false;
+                }
+                Log.d(TAG, "Audio report sent HTTP " + code);
+                return true;
             }
-            fis.close();
-
-            os.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
-            os.flush();
-            os.close();
-
-            int code = conn.getResponseCode();
-            Log.d(TAG, "Audio report HTTP " + code);
-            return code >= 200 && code < 300;
         } catch (Exception e) {
             Log.e(TAG, "Audio upload error", e);
             return false;
-        } finally {
-            if (conn != null) conn.disconnect();
         }
     }
 
     private static void sendTextReport(String botToken, String chatId, String text) {
-        HttpURLConnection conn = null;
         try {
-            URL url = new URL("https://api.telegram.org/bot" + botToken + "/sendMessage");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setDoOutput(true);
-
             JSONObject payload = new JSONObject();
             payload.put("chat_id", chatId);
             payload.put("text", text);
 
-            OutputStream os = conn.getOutputStream();
-            os.write(payload.toString().getBytes("UTF-8"));
-            os.close();
+            MediaType jsonMedia = MediaType.parse("application/json; charset=utf-8");
+            Request req = new Request.Builder()
+                    .url("https://api.telegram.org/bot" + botToken + "/sendMessage")
+                    .post(RequestBody.create(payload.toString(), jsonMedia))
+                    .build();
 
-            int code = conn.getResponseCode();
-            Log.d(TAG, "Text report HTTP " + code);
+            try (Response resp = CLIENT.newCall(req).execute()) {
+                int code = resp.code();
+                if (!resp.isSuccessful()) {
+                    String err = resp.body() != null ? resp.body().string() : "";
+                    Log.e(TAG, "Text report HTTP " + code + ": " + err);
+                } else {
+                    Log.d(TAG, "Text report sent HTTP " + code);
+                }
+            }
         } catch (Exception e) {
             Log.e(TAG, "Text report error", e);
-        } finally {
-            if (conn != null) conn.disconnect();
         }
-    }
-
-    private static void writeFormField(OutputStream os, String boundary, String name, String value) throws Exception {
-        String part = "--" + boundary + "\r\n" +
-                "Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" +
-                value + "\r\n";
-        os.write(part.getBytes("UTF-8"));
     }
 
     private static String formatDuration(long sec) {

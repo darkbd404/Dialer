@@ -75,7 +75,9 @@ fun SettingsScreen(
     onPlayRecording: (RecordingEntry) -> Unit,
     onExportRecording: (RecordingEntry) -> Unit,
     onDeleteRecording: (RecordingEntry) -> Unit,
-    onCallDeveloperNumber: (String, String) -> Unit
+    onCallDeveloperNumber: (String, String) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onUpdateNow: () -> Unit
 ) {
     val context = LocalContext.current
     var showSipAccountSheet by remember { mutableStateOf(false) }
@@ -420,11 +422,15 @@ fun SettingsScreen(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PermissionPillCard("Phone & SIM", state.hasPhonePermission, onRequestAllPermissions, Modifier.weight(1f))
-                    PermissionPillCard("Contacts", state.hasContactsPermission, onRequestAllPermissions, Modifier.weight(1f))
+                    PermissionPillCard("Contacts", state.hasContactsPermission && state.hasWriteContactsPermission, onRequestAllPermissions, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PermissionPillCard("SIM SMS", state.hasSmsPermission, onRequestAllPermissions, Modifier.weight(1f))
                     PermissionPillCard("Microphone", state.hasAudioPermission, onRequestAllPermissions, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PermissionPillCard("Notifications", state.hasNotificationPermission, onRequestAllPermissions, Modifier.weight(1f))
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -466,6 +472,43 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // App Version & Remote Update Check
+        SettingsGroupTitle("App Updates")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column {
+                SettingsRowItem(
+                    icon = Icons.Rounded.SystemUpdate,
+                    badgeColor = if (state.updateAvailable) EmeraldCall else GoogleBlue,
+                    title = if (state.updateAvailable) {
+                        "Update Available (${if (state.updateVersionName.isNotBlank()) "v${state.updateVersionName}" else "New"})"
+                    } else {
+                        "Salam Caller v${com.example.BuildConfig.VERSION_NAME}"
+                    },
+                    subtitle = when {
+                        state.isCheckingRemoteStatus -> "Checking for maintenance & updates..."
+                        state.updateAvailable -> state.updateMessage.ifBlank { "Tap Update Now to download the latest version" }
+                        state.maintenanceActive -> state.maintenanceTitle.ifBlank { "Maintenance notice active" }
+                        else -> "Tap to check for new versions"
+                    },
+                    pillText = when {
+                        state.isCheckingRemoteStatus -> "Checking"
+                        state.updateAvailable -> "Update Now"
+                        else -> "Check"
+                    },
+                    pillColor = if (state.updateAvailable) EmeraldCall else MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        if (state.updateAvailable) onUpdateNow() else onCheckForUpdates()
+                    }
+                )
             }
         }
 

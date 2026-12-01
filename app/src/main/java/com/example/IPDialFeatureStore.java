@@ -347,5 +347,83 @@ public final class IPDialFeatureStore {
         cfg(c).edit().putString("sip_history", "[]").apply();
     }
 
+    // Chat / SMS / SIP Messages
+    public static synchronized JSONArray getChatMessages(Context c) {
+        try {
+            return new JSONArray(p(c).getString("chat_messages", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static synchronized void addChatMessage(
+            Context c,
+            String id,
+            String peerNumber,
+            String peerName,
+            String channel,
+            String channelLabel,
+            String direction,
+            String body,
+            String status
+    ) {
+        if (peerNumber == null || peerNumber.trim().isEmpty() || body == null) return;
+        try {
+            String cleanPeer = peerNumber.trim();
+            String resolvedName = (peerName != null && !peerName.trim().isEmpty())
+                    ? peerName.trim()
+                    : IPDialContactReader.lookupContactName(c, cleanPeer);
+            JSONArray old = getChatMessages(c);
+            JSONArray out = new JSONArray();
+            JSONObject item = new JSONObject();
+            item.put("id", id == null ? String.valueOf(System.currentTimeMillis()) : id);
+            item.put("peerNumber", cleanPeer);
+            item.put("peerName", resolvedName);
+            item.put("channel", channel == null ? CHANNEL_SIP : channel);
+            item.put("channelLabel", channelLabel == null ? "SIP" : channelLabel);
+            item.put("direction", direction == null ? "Outgoing" : direction);
+            item.put("body", body);
+            item.put("timestamp", System.currentTimeMillis());
+            item.put("status", status == null ? "Sent" : status);
+            out.put(item);
+            for (int i = 0; i < old.length() && out.length() < 250; i++) {
+                out.put(old.getJSONObject(i));
+            }
+            p(c).edit().putString("chat_messages", out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized void updateChatMessageStatus(Context c, String id, String newStatus) {
+        if (id == null || id.isEmpty()) return;
+        try {
+            JSONArray arr = getChatMessages(c);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.getJSONObject(i);
+                if (id.equals(obj.optString("id"))) {
+                    obj.put("status", newStatus);
+                    break;
+                }
+            }
+            p(c).edit().putString("chat_messages", arr.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized void deleteConversation(Context c, String peerNumber) {
+        if (peerNumber == null) return;
+        String targetKey = normalizePhoneKey(peerNumber);
+        try {
+            JSONArray arr = getChatMessages(c);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.getJSONObject(i);
+                String num = obj.optString("peerNumber", "");
+                if (!normalizePhoneKey(num).equals(targetKey) && !num.equalsIgnoreCase(peerNumber.trim())) {
+                    out.put(obj);
+                }
+            }
+            p(c).edit().putString("chat_messages", out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
     private IPDialFeatureStore() {}
 }

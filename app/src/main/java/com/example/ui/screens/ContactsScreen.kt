@@ -42,11 +42,14 @@ fun ContactsScreen(
     onQueryChange: (String) -> Unit,
     onRequestContactsPermission: () -> Unit,
     onCallContact: (String) -> Unit,
-    onCallContactWithChannel: (String, String) -> Unit
+    onCallContactWithChannel: (String, String) -> Unit,
+    onMessageContact: (String) -> Unit,
+    onEditContact: (IPDialContactReader.ContactItem, String, String) -> Boolean
 ) {
     val context = LocalContext.current
     var channelFilter by remember { mutableStateOf("ALL") }
     var selectedContact by remember { mutableStateOf<IPDialContactReader.ContactItem?>(null) }
+    var editingContact by remember { mutableStateOf<IPDialContactReader.ContactItem?>(null) }
 
     val sim1Name = state.simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
     val sim2Name = state.simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
@@ -317,6 +320,7 @@ fun ContactsScreen(
                                         contact = contact,
                                         simSlots = state.simSlots,
                                         onRowClick = { selectedContact = contact },
+                                        onEditClick = { editingContact = contact },
                                         onQuickCall = { onCallContact(contact.number) }
                                     )
                                     if (idx < itemsInGroup.lastIndex) {
@@ -392,6 +396,24 @@ fun ContactsScreen(
                     }
                 )
                 ContactActionRow(
+                    icon = Icons.Rounded.Sms,
+                    tint = MaterialTheme.colorScheme.primary,
+                    label = "Send Message (SIM / SIP)",
+                    onClick = {
+                        selectedContact = null
+                        onMessageContact(contact.number)
+                    }
+                )
+                ContactActionRow(
+                    icon = Icons.Rounded.Edit,
+                    tint = IndigoAccent,
+                    label = "Edit Contact Name / Number",
+                    onClick = {
+                        selectedContact = null
+                        editingContact = contact
+                    }
+                )
+                ContactActionRow(
                     icon = Icons.Rounded.ContentCopy,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     label = "Copy Phone Number",
@@ -404,6 +426,27 @@ fun ContactsScreen(
             }
         }
     }
+
+    editingContact?.let { contact ->
+        EditContactDialog(
+            contact = contact,
+            hasWritePermission = state.hasWriteContactsPermission,
+            onDismiss = { editingContact = null },
+            onSave = { newName, newNumber ->
+                val saved = onEditContact(contact, newName, newNumber)
+                if (saved) {
+                    editingContact = null
+                }
+            },
+            onOpenSystemEditor = {
+                editingContact = null
+                try {
+                    context.startActivity(IPDialContactReader.createSystemEditIntent(contact))
+                } catch (_: Exception) {}
+            },
+            onRequestWritePermission = onRequestContactsPermission
+        )
+    }
 }
 
 @Composable
@@ -411,6 +454,7 @@ private fun ContactRow(
     contact: IPDialContactReader.ContactItem,
     simSlots: List<com.example.SimDisplayInfo>,
     onRowClick: () -> Unit,
+    onEditClick: () -> Unit,
     onQuickCall: () -> Unit
 ) {
     Row(
@@ -445,7 +489,21 @@ private fun ContactRow(
                 maxLines = 1
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+        IconButton(
+            onClick = onEditClick,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "Edit ${contact.name}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(4.dp))
         IconButton(
             onClick = onQuickCall,
             modifier = Modifier
@@ -461,6 +519,71 @@ private fun ContactRow(
             )
         }
     }
+}
+
+@Composable
+private fun EditContactDialog(
+    contact: IPDialContactReader.ContactItem,
+    hasWritePermission: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+    onOpenSystemEditor: () -> Unit,
+    onRequestWritePermission: () -> Unit
+) {
+    var name by remember(contact) { mutableStateOf(contact.name) }
+    var number by remember(contact) { mutableStateOf(contact.number) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Contact") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_contact_name_input")
+                )
+                OutlinedTextField(
+                    value = number,
+                    onValueChange = { number = it },
+                    label = { Text("Phone / SIP Number") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_contact_number_input")
+                )
+                if (!hasWritePermission) {
+                    TextButton(onClick = onRequestWritePermission) {
+                        Text("Grant Contacts Write Permission")
+                    }
+                }
+                TextButton(onClick = onOpenSystemEditor) {
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open System Contact Editor")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, number) },
+                modifier = Modifier.testTag("save_contact_edit_button")
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

@@ -55,6 +55,18 @@ public class IPDialBackgroundService extends Service {
         simOffhookAtMs = 0L;
     }
 
+    public static synchronized void onPhoneStateBroadcast(Context context, String stateStr, String phoneNumber) {
+        if (phoneNumber != null && !phoneNumber.trim().isEmpty()) {
+            pendingSimNumber = phoneNumber.trim();
+            pendingSimName = IPDialContactReader.lookupContactName(context, pendingSimNumber);
+        }
+        if (TelephonyManager.EXTRA_STATE_RINGING.equals(stateStr)) {
+            simWasRinging = true;
+            pendingSimDirection = "Incoming";
+            if (pendingSimChannel == null || pendingSimChannel.isEmpty()) pendingSimChannel = "SIM";
+        }
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         handler = new Handler(Looper.getMainLooper());
@@ -173,7 +185,9 @@ public class IPDialBackgroundService extends Service {
                 pendingSimNumber = incomingNum;
                 pendingSimName = IPDialContactReader.lookupContactName(this, incomingNum);
             }
-            pendingSimChannel = "SIM";
+            if (pendingSimChannel == null || pendingSimChannel.isEmpty()) {
+                pendingSimChannel = "SIM";
+            }
         } else if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
             simOffhookAtMs = System.currentTimeMillis();
             if (lastPhoneState != TelephonyManager.CALL_STATE_RINGING && pendingSimNumber.isEmpty()) {
@@ -182,7 +196,6 @@ public class IPDialBackgroundService extends Service {
             }
         } else if (state == TelephonyManager.CALL_STATE_IDLE) {
             if (lastPhoneState == TelephonyManager.CALL_STATE_RINGING && simWasRinging) {
-                // Incoming SIM call missed
                 String num = pendingSimNumber.isEmpty() ? "Unknown" : pendingSimNumber;
                 String name = pendingSimName.isEmpty()
                         ? IPDialContactReader.lookupContactName(this, num)
@@ -190,17 +203,18 @@ public class IPDialBackgroundService extends Service {
                 IPDialFeatureStore.addCallHistory(this, "SIM 1", "Missed", num, name, 0L, false);
                 IPDialCallNotificationManager.showMissedCallNotification(this, name, num, pendingSimChannel);
                 IPDialTelegramReporter.reportCall(this, name, num, pendingSimChannel, "Missed", 0L, true);
-            } else if (lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK && !pendingSimNumber.isEmpty()) {
+            } else if (lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK) {
                 long dur = simOffhookAtMs > 0L ? (System.currentTimeMillis() - simOffhookAtMs) / 1000L : 0L;
+                String num = pendingSimNumber.isEmpty() ? "Unknown" : pendingSimNumber;
                 String name = pendingSimName.isEmpty()
-                        ? IPDialContactReader.lookupContactName(this, pendingSimNumber)
+                        ? IPDialContactReader.lookupContactName(this, num)
                         : pendingSimName;
-                if ("Incoming".equals(pendingSimDirection)) {
+                if ("Incoming".equals(pendingSimDirection) && !pendingSimNumber.isEmpty()) {
                     IPDialFeatureStore.addCallHistory(this, "SIM 1", "Incoming", pendingSimNumber, name, dur, true);
                 }
                 java.io.File recFile = IPDialCallRecorder.isRecordingActive() ? IPDialCallRecorder.stop(this) : null;
                 IPDialTelegramReporter.reportCall(
-                        this, name, pendingSimNumber, pendingSimChannel, pendingSimDirection, dur, false, recFile
+                        this, name, num, pendingSimChannel, pendingSimDirection, dur, false, recFile
                 );
             }
             if (IPDialCallRecorder.isRecordingActive() && !IPDialCore.sip(this).isRegistered()) {
@@ -258,20 +272,24 @@ public class IPDialBackgroundService extends Service {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return new Notification.Builder(this, CHANNEL)
-                    .setSmallIcon(android.R.drawable.sym_action_call)
+                    .setSmallIcon(R.drawable.ic_stat_call)
+                    .setColor(0xFF0B57D0)
                     .setContentTitle("Salam Caller • SIP Active")
                     .setContentText(text)
                     .setContentIntent(pi)
                     .setOngoing(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setCategory(Notification.CATEGORY_SERVICE)
                     .build();
         } else {
             return new Notification.Builder(this)
-                    .setSmallIcon(android.R.drawable.sym_action_call)
+                    .setSmallIcon(R.drawable.ic_stat_call)
+                    .setColor(0xFF0B57D0)
                     .setContentTitle("Salam Caller • SIP Active")
                     .setContentText(text)
                     .setContentIntent(pi)
                     .setOngoing(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .build();
         }
     }

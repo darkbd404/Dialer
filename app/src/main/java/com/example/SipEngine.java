@@ -28,6 +28,11 @@ public class SipEngine {
         void onCallState(String state);
         void onIncomingCall(String number);
         void onBalance(String value);
+        default void onIncomingMessage(String sender, String body) {}
+    }
+
+    public interface MessageCallback {
+        void onResult(boolean success, String statusMessage);
     }
 
     public interface Listener {
@@ -64,11 +69,27 @@ public class SipEngine {
 
     private volatile boolean registered;
     private volatile boolean inCall;
+    private volatile boolean outgoingDialing;
+    private volatile boolean dialCancelled;
+    private volatile boolean incomingDialogActive;
     private volatile boolean muted;
     private volatile boolean speaker;
 
     private String currentTarget;
+    private String remoteContactUri;
     private String dialogTo;
+    private String inviteBranch;
+    private int inviteCseq = 1;
+    private String inviteAuthHeaderName;
+    private String inviteAuthValue;
+    private final java.util.List<String> routeSet = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    private String byePendingUri;
+    private String byePendingFrom;
+    private String byePendingTo;
+    private String byePendingCallId;
+    private int byePendingCseq;
+
     private String remoteRtpIp;
     private int remoteRtpPort = -1;
     private int localRtpPort = -1;
@@ -90,6 +111,20 @@ public class SipEngine {
     private String incomingCSeq;
     private String incomingCallerNumber = "";
     private volatile boolean isIncomingCallRing = false;
+
+    private final java.util.Map<String, PendingSipMessage> pendingMessages =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static class PendingSipMessage {
+        final String targetUri;
+        final String body;
+        final MessageCallback callback;
+        PendingSipMessage(String targetUri, String body, MessageCallback callback) {
+            this.targetUri = targetUri;
+            this.body = body;
+            this.callback = callback;
+        }
+    }
 
     private Listener listener;
     private SipListener sipListener;
@@ -330,11 +365,22 @@ public class SipEngine {
             throw new Exception("Enter destination number");
 
         currentTarget = normalizeUri(peer);
+        remoteContactUri = null;
         dialogTo = null;
+        routeSet.clear();
+        fromTag = token(12);
         callId = token(20) + "@" + localIp;
         cseq = 1;
+        inviteCseq = cseq;
+        inviteBranch = "z9hG4bK" + token(12);
         inCall = false;
+        dialCancelled = false;
+        outgoingDialing = true;
+        incomingDialogActive = false;
         isIncomingCallRing = false;
+        inviteAuthHeaderName = null;
+        inviteAuthValue = null;
+        byePendingUri = null;
         remoteRtpIp = null;
         remoteRtpPort = -1;
 
@@ -345,6 +391,7 @@ public class SipEngine {
                 try {
                     sendInvite(null, null);
                 } catch (Exception e) {
+                    outgoingDialing = false;
                     status("INVITE failed: " + safeMessage(e));
                     Log.e(TAG, "INVITE send failed", e);
                 }
@@ -352,9 +399,77 @@ public class SipEngine {
         }, "SIP-INVITE").start();
     }
 
+    public void sendSipMessage(final String peer, final String body, final MessageCallback callback) {
+        if (!registered) {
+            if (callback != null) callback.onResult(false, "SIP account is offline");
+            return;
+        }
+        if (peer == null || peer.trim().isEmpty() || body == null || body.trim().isEmpty()) {
+            if (callback != null) callback.onResult(false, "Recipient or message is empty");
+            return;
+        }
+
+        final String targetUri = normalizeUri(peer);
+        final String msgCallId = token(20) + "@" + localIp;
+        pendingMessages.put(msgCallId, new PendingSipMessage(targetUri, body, callback));
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    sendSipMessagePacket(targetUri, body, msgCallId, null, null);
+                } catch (Exception e) {
+                    pendingMessages.remove(msgCallId);
+                    if (callback != null) callback.onResult(false, "SIP send failed: " + safeMessage(e));
+                }
+            }
+        }, "SIP-MESSAGE").start();
+    }
+
+    private void sendSipMessagePacket(
+            String targetUri,
+            String body,
+            String msgCallId,
+            String authHeaderName,
+            String authValue
+    ) throws Exception {
+        String branch = "z9hG4bK" + token(12);
+        byte[] bodyBytes = body.getBytes("UTF-8");
+
+        StringBuilder b = new StringBuilder();
+        b.append("MESSAGE ").append(targetUri).append(" SIP/2.0\r\n");
+        b.append("Via: SIP/2.0/UDP ").append(localIp).append(":")
+                .append(localSipPort).append(";branch=").append(branch).append(";rport\r\n");
+        b.append("Max-Forwards: 70\r\n");
+        b.append("From: <sip:").append(username).append("@").append(server)
+                .append(">;tag=").append(token(10)).append("\r\n");
+        b.append("To: <").append(targetUri).append(">\r\n");
+        b.append("Call-ID: ").append(msgCallId).append("\r\n");
+        b.append("CSeq: ").append(++cseq).append(" MESSAGE\r\n");
+        b.append("Content-Type: text/plain; charset=UTF-8\r\n");
+        b.append("User-Agent: Salam-SIP/Pro\r\n");
+
+        if (authHeaderName != null && authValue != null) {
+            b.append(authHeaderName).append(": ").append(authValue).append("\r\n");
+        }
+
+        b.append("Content-Length: ").append(bodyBytes.length).append("\r\n\r\n");
+        b.append(body);
+
+        sendSip(b.toString());
+    }
+
     private void sendInvite(String authHeaderName, String authValue) throws Exception {
         localRtpPort = chooseRtpPort();
-        String branch = "z9hG4bK" + token(12);
+        if (authHeaderName != null && authValue != null) {
+            cseq++;
+            inviteAuthHeaderName = authHeaderName;
+            inviteAuthValue = authValue;
+        } else {
+            inviteAuthHeaderName = null;
+            inviteAuthValue = null;
+        }
+        inviteCseq = cseq;
+        inviteBranch = "z9hG4bK" + token(12);
 
         String sdp =
             "v=0\r\n" +
@@ -372,13 +487,13 @@ public class SipEngine {
         StringBuilder b = new StringBuilder();
         b.append("INVITE ").append(currentTarget).append(" SIP/2.0\r\n");
         b.append("Via: SIP/2.0/UDP ").append(localIp).append(":")
-                .append(localSipPort).append(";branch=").append(branch).append(";rport\r\n");
+                .append(localSipPort).append(";branch=").append(inviteBranch).append(";rport\r\n");
         b.append("Max-Forwards: 70\r\n");
         b.append("From: <sip:").append(username).append("@").append(server)
                 .append(">;tag=").append(fromTag).append("\r\n");
         b.append("To: <").append(currentTarget).append(">\r\n");
         b.append("Call-ID: ").append(callId).append("\r\n");
-        b.append("CSeq: ").append(cseq).append(" INVITE\r\n");
+        b.append("CSeq: ").append(inviteCseq).append(" INVITE\r\n");
         b.append("Contact: <sip:").append(username).append("@").append(localIp)
                 .append(":").append(localSipPort).append(";transport=udp>\r\n");
         b.append("Content-Type: application/sdp\r\n");
@@ -391,6 +506,9 @@ public class SipEngine {
         b.append("Content-Length: ").append(sdp.getBytes("UTF-8").length).append("\r\n\r\n");
         b.append(sdp);
 
+        if (dialCancelled || !outgoingDialing) {
+            return;
+        }
         sendSip(b.toString());
     }
 
@@ -435,7 +553,10 @@ public class SipEngine {
                     sendSip(b.toString());
 
                     IPDialCallNotificationManager.cancelIncomingCallNotification(context);
+                    remoteContactUri = extractSipUri(header(incomingCallMsg, "Contact"));
                     isIncomingCallRing = false;
+                    outgoingDialing = false;
+                    incomingDialogActive = true;
                     inCall = true;
                     status("CALL CONNECTED");
                     startAudio();
@@ -467,11 +588,14 @@ public class SipEngine {
             }).start();
             isIncomingCallRing = false;
         }
-        hangup();
+        outgoingDialing = false;
+        incomingDialogActive = false;
+        inCall = false;
+        stopAudio();
     }
 
     public void hangup() {
-        if (!inCall && !isIncomingCallRing) return;
+        if (!inCall && !isIncomingCallRing && !outgoingDialing) return;
 
         if (isIncomingCallRing) {
             reject();
@@ -479,32 +603,137 @@ public class SipEngine {
         }
 
         try {
-            String uri = currentTarget != null ? currentTarget : ("sip:" + server);
-            String toHeader = (dialogTo != null && dialogTo.length() > 0)
-                    ? dialogTo
-                    : "<" + uri + ">";
-            String msg =
-                "BYE " + uri + " SIP/2.0\r\n" +
-                "Via: SIP/2.0/UDP " + localIp + ":" + localSipPort +
-                ";branch=z9hG4bK" + token(10) + ";rport\r\n" +
-                "Max-Forwards: 70\r\n" +
-                "From: <sip:" + username + "@" + server + ">;tag=" + fromTag + "\r\n" +
-                "To: " + toHeader + "\r\n" +
-                "Call-ID: " + callId + "\r\n" +
-                "CSeq: " + (++cseq) + " BYE\r\n" +
-                "Content-Length: 0\r\n\r\n";
-            sendSip(msg);
+            if (!inCall && outgoingDialing && currentTarget != null) {
+                // Outgoing call is still dialing/ringing — must send CANCEL matching INVITE branch & CSeq
+                dialCancelled = true;
+                String branch = inviteBranch != null ? inviteBranch : ("z9hG4bK" + token(10));
+                StringBuilder c = new StringBuilder();
+                c.append("CANCEL ").append(currentTarget).append(" SIP/2.0\r\n");
+                c.append("Via: SIP/2.0/UDP ").append(localIp).append(":").append(localSipPort)
+                        .append(";branch=").append(branch).append(";rport\r\n");
+                c.append("Max-Forwards: 70\r\n");
+                c.append("From: <sip:").append(username).append("@").append(server)
+                        .append(">;tag=").append(fromTag).append("\r\n");
+                c.append("To: <").append(currentTarget).append(">\r\n");
+                c.append("Call-ID: ").append(callId).append("\r\n");
+                c.append("CSeq: ").append(inviteCseq).append(" CANCEL\r\n");
+                if (inviteAuthHeaderName != null && inviteAuthValue != null) {
+                    c.append(inviteAuthHeaderName).append(": ").append(inviteAuthValue).append("\r\n");
+                }
+                c.append("User-Agent: Salam-SIP/Pro\r\n");
+                c.append("Content-Length: 0\r\n\r\n");
+                final String cancelMsg = c.toString();
+                sendSip(cancelMsg);
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Thread.sleep(220L);
+                            if (dialCancelled && !inCall && running && sipSocket != null && !sipSocket.isClosed()) {
+                                sendSip(cancelMsg);
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }, "SIP-CANCEL-RETRY").start();
+            } else if (inCall) {
+                String uri;
+                String fromHeader;
+                String toHeader;
+                String dlgCallId;
+
+                if (incomingDialogActive && incomingCallId != null) {
+                    uri = (remoteContactUri != null && !remoteContactUri.isEmpty())
+                            ? remoteContactUri
+                            : (extractSipUri(incomingFrom) != null ? extractSipUri(incomingFrom) : ("sip:" + server));
+                    fromHeader = incomingTo != null
+                            ? (incomingTo + (incomingTo.contains("tag=") ? "" : ";tag=" + incomingToTag))
+                            : ("<sip:" + username + "@" + server + ">;tag=" + incomingToTag);
+                    toHeader = incomingFrom != null ? incomingFrom : ("<" + uri + ">");
+                    dlgCallId = incomingCallId;
+                } else {
+                    uri = (remoteContactUri != null && !remoteContactUri.isEmpty())
+                            ? remoteContactUri
+                            : (currentTarget != null ? currentTarget : ("sip:" + server));
+                    fromHeader = "<sip:" + username + "@" + server + ">;tag=" + fromTag;
+                    toHeader = (dialogTo != null && dialogTo.length() > 0)
+                            ? dialogTo
+                            : ("<" + uri + ">");
+                    dlgCallId = callId;
+                }
+
+                final int byeSeq = ++cseq;
+                byePendingUri = uri;
+                byePendingFrom = fromHeader;
+                byePendingTo = toHeader;
+                byePendingCallId = dlgCallId;
+                byePendingCseq = byeSeq;
+
+                final String byePacket = buildByePacket(uri, fromHeader, toHeader, dlgCallId, byeSeq, null, null);
+                sendSip(byePacket);
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Thread.sleep(320L);
+                            if (byePendingUri != null && byePendingCseq == byeSeq && running && sipSocket != null && !sipSocket.isClosed()) {
+                                sendSip(byePacket);
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }, "SIP-BYE-RETRY").start();
+            }
         } catch (Exception e) {
-            Log.e(TAG, "BYE", e);
+            Log.e(TAG, "hangup SIP", e);
         }
 
         stopAudio();
         inCall = false;
+        outgoingDialing = false;
+        incomingDialogActive = false;
         isIncomingCallRing = false;
         status("Call ended");
         if (sipListener != null) {
             try { sipListener.onCallState("Call ended"); } catch (Exception ignored) {}
         }
+    }
+
+    private String buildByePacket(
+            String uri,
+            String fromHeader,
+            String toHeader,
+            String dlgCallId,
+            int byeSeq,
+            String authHeaderName,
+            String authValue
+    ) {
+        StringBuilder b = new StringBuilder();
+        b.append("BYE ").append(uri).append(" SIP/2.0\r\n");
+        b.append("Via: SIP/2.0/UDP ").append(localIp).append(":").append(localSipPort)
+                .append(";branch=z9hG4bK").append(token(10)).append(";rport\r\n");
+        b.append("Max-Forwards: 70\r\n");
+        for (String route : routeSet) {
+            b.append("Route: ").append(route).append("\r\n");
+        }
+        b.append("From: ").append(fromHeader).append("\r\n");
+        b.append("To: ").append(toHeader).append("\r\n");
+        b.append("Call-ID: ").append(dlgCallId).append("\r\n");
+        b.append("CSeq: ").append(byeSeq).append(" BYE\r\n");
+        if (authHeaderName != null && authValue != null) {
+            b.append(authHeaderName).append(": ").append(authValue).append("\r\n");
+        }
+        b.append("User-Agent: Salam-SIP/Pro\r\n");
+        b.append("Content-Length: 0\r\n\r\n");
+        return b.toString();
+    }
+
+    private void sendByePacket(
+            String uri,
+            String fromHeader,
+            String toHeader,
+            String dlgCallId,
+            int byeSeq,
+            String authHeaderName,
+            String authValue
+    ) throws Exception {
+        sendSip(buildByePacket(uri, fromHeader, toHeader, dlgCallId, byeSeq, authHeaderName, authValue));
     }
 
     public void notifyBalance(String value) {
@@ -568,8 +797,9 @@ public class SipEngine {
     private void handleSip(String msg) {
         Log.d(TAG, "SIP RX:\n" + msg);
 
-        if (msg.startsWith("INVITE ") || msg.startsWith("OPTIONS ") || 
-            msg.startsWith("CANCEL ") || msg.startsWith("BYE ") || msg.startsWith("ACK ")) {
+        if (msg.startsWith("INVITE ") || msg.startsWith("OPTIONS ") ||
+            msg.startsWith("CANCEL ") || msg.startsWith("BYE ") ||
+            msg.startsWith("ACK ") || msg.startsWith("MESSAGE ")) {
             handleIncomingRequest(msg);
             return;
         }
@@ -577,17 +807,54 @@ public class SipEngine {
         int code = responseCode(msg);
         String cseqHeader = header(msg, "CSeq");
         String method = cseqHeader == null ? "" : cseqHeader.toUpperCase(Locale.US);
+        String msgCallId = header(msg, "Call-ID");
 
         if (code == 401 || code == 407) {
             String challenge = header(msg, code == 407 ? "Proxy-Authenticate" : "WWW-Authenticate");
             if (challenge == null) {
                 status("SIP " + code + ": authentication challenge missing");
+                if (method.contains("MESSAGE") && msgCallId != null) {
+                    PendingSipMessage pm = pendingMessages.remove(msgCallId);
+                    if (pm != null && pm.callback != null) {
+                        pm.callback.onResult(false, "SIP " + code + " auth missing");
+                    }
+                }
                 return;
             }
 
             parseChallenge(challenge);
 
             try {
+                if (method.contains("MESSAGE") && msgCallId != null) {
+                    PendingSipMessage pm = pendingMessages.get(msgCallId);
+                    if (pm != null) {
+                        String auth = buildDigest("MESSAGE", pm.targetUri);
+                        sendSipMessagePacket(
+                                pm.targetUri,
+                                pm.body,
+                                msgCallId,
+                                code == 407 ? "Proxy-Authorization" : "Authorization",
+                                auth
+                        );
+                    }
+                    return;
+                }
+
+                if (method.contains("BYE") && byePendingUri != null) {
+                    String auth = buildDigest("BYE", byePendingUri);
+                    sendByePacket(
+                            byePendingUri,
+                            byePendingFrom,
+                            byePendingTo,
+                            byePendingCallId,
+                            byePendingCseq + 1,
+                            code == 407 ? "Proxy-Authorization" : "Authorization",
+                            auth
+                    );
+                    byePendingUri = null;
+                    return;
+                }
+
                 String auth = buildDigest(
                     method.indexOf("REGISTER") >= 0 ? "REGISTER" : "INVITE",
                     method.indexOf("REGISTER") >= 0 ? "sip:" + server : currentTarget
@@ -597,8 +864,10 @@ public class SipEngine {
                     status("SIP " + code + ": sending authenticated REGISTER");
                     sendRegister(code == 407 ? "Proxy-Authorization" : "Authorization", auth);
                 } else if (method.indexOf("INVITE") >= 0) {
-                    status("SIP " + code + ": sending authenticated INVITE");
-                    sendInvite(code == 407 ? "Proxy-Authorization" : "Authorization", auth);
+                    if (outgoingDialing) {
+                        status("SIP " + code + ": sending authenticated INVITE");
+                        sendInvite(code == 407 ? "Proxy-Authorization" : "Authorization", auth);
+                    }
                 }
             } catch (Exception e) {
                 status("Authentication error: " + safeMessage(e));
@@ -606,10 +875,27 @@ public class SipEngine {
             return;
         }
 
+        if (method.contains("BYE") && code >= 200 && code < 300) {
+            byePendingUri = null;
+            return;
+        }
+
+        if (method.contains("MESSAGE") && msgCallId != null) {
+            PendingSipMessage pm = pendingMessages.remove(msgCallId);
+            if (pm != null && pm.callback != null) {
+                if (code >= 200 && code < 300) {
+                    pm.callback.onResult(true, "Sent via SIP");
+                } else if (code >= 300) {
+                    pm.callback.onResult(false, "SIP " + code + " " + reasonPhrase(code));
+                }
+            }
+            return;
+        }
+
         if (code == 100 || code == 180 || code == 183) {
             if (method.indexOf("REGISTER") >= 0) {
                 status("Registration in progress (" + code + ")");
-            } else if (code == 180 || code == 183) {
+            } else if ((code == 180 || code == 183) && outgoingDialing) {
                 status("Ringing...");
                 if (sipListener != null) {
                     try { sipListener.onCallState("Ringing"); } catch (Exception ignored) {}
@@ -630,9 +916,16 @@ public class SipEngine {
         }
 
         if (code >= 300 && method.indexOf("INVITE") >= 0) {
-            status("Call failed: SIP " + code + " " + reasonPhrase(code));
+            boolean wasDialing = outgoingDialing;
+            outgoingDialing = false;
             inCall = false;
             stopAudio();
+            if (wasDialing) {
+                status("Call failed: SIP " + code + " " + reasonPhrase(code));
+                if (sipListener != null) {
+                    try { sipListener.onCallState("Call failed: " + reasonPhrase(code)); } catch (Exception ignored) {}
+                }
+            }
             return;
         }
 
@@ -647,9 +940,36 @@ public class SipEngine {
         }
 
         if (code >= 200 && code < 300 && method.indexOf("INVITE") >= 0) {
+            extractRecordRoutes(msg, true);
+            if (!outgoingDialing && !inCall) {
+                // Already cancelled before 200 OK arrived — immediately ACK + BYE to terminate cleanly
+                sendAck(msg);
+                String ackTarget = extractSipUri(header(msg, "Contact"));
+                if (ackTarget == null) ackTarget = currentTarget != null ? currentTarget : ("sip:" + server);
+                String fromHdr = "<sip:" + username + "@" + server + ">;tag=" + fromTag;
+                String toHdr = header(msg, "To");
+                if (toHdr == null) toHdr = "<" + ackTarget + ">";
+                int byeSeq = ++cseq;
+                byePendingUri = ackTarget;
+                byePendingFrom = fromHdr;
+                byePendingTo = toHdr;
+                byePendingCallId = callId;
+                byePendingCseq = byeSeq;
+                try {
+                    sendByePacket(ackTarget, fromHdr, toHdr, callId, byeSeq, null, null);
+                } catch (Exception ignored) {}
+                return;
+            }
+            outgoingDialing = false;
+            dialCancelled = false;
+            incomingDialogActive = false;
             String responseTo = header(msg, "To");
             if (responseTo != null && responseTo.length() > 0) {
                 dialogTo = responseTo;
+            }
+            String contactUri = extractSipUri(header(msg, "Contact"));
+            if (contactUri != null) {
+                remoteContactUri = contactUri;
             }
             parseRemoteSdp(msg);
             sendAck(msg);
@@ -665,7 +985,7 @@ public class SipEngine {
     private void handleIncomingRequest(String msg) {
         try {
             if (msg.startsWith("OPTIONS ")) {
-                String via = header(msg, "Via");
+                String via = viaHeadersBlock(msg);
                 String from = header(msg, "From");
                 String to = header(msg, "To");
                 String callIdHeader = header(msg, "Call-ID");
@@ -686,13 +1006,14 @@ public class SipEngine {
 
             if (msg.startsWith("INVITE ")) {
                 incomingCallMsg = msg;
-                incomingVia = header(msg, "Via");
+                incomingVia = viaHeadersBlock(msg);
                 incomingFrom = header(msg, "From");
                 incomingTo = header(msg, "To");
                 incomingCallId = header(msg, "Call-ID");
                 incomingCSeq = header(msg, "CSeq");
                 incomingToTag = token(10);
                 callId = incomingCallId;
+                extractRecordRoutes(msg, false);
 
                 incomingCallerNumber = extractCallerNumber(incomingFrom);
 
@@ -721,7 +1042,7 @@ public class SipEngine {
             }
 
             if (msg.startsWith("CANCEL ")) {
-                String via = header(msg, "Via");
+                String via = viaHeadersBlock(msg);
                 String from = header(msg, "From");
                 String to = header(msg, "To");
                 String callIdHeader = header(msg, "Call-ID");
@@ -769,7 +1090,7 @@ public class SipEngine {
             }
 
             if (msg.startsWith("BYE ")) {
-                String via = header(msg, "Via");
+                String via = viaHeadersBlock(msg);
                 String from = header(msg, "From");
                 String to = header(msg, "To");
                 String callIdHeader = header(msg, "Call-ID");
@@ -792,6 +1113,48 @@ public class SipEngine {
                 status("Call ended");
                 if (sipListener != null) {
                     try { sipListener.onCallState("Call ended"); } catch (Exception ignored) {}
+                }
+                return;
+            }
+
+            if (msg.startsWith("MESSAGE ")) {
+                String via = viaHeadersBlock(msg);
+                String from = header(msg, "From");
+                String to = header(msg, "To");
+                String callIdHeader = header(msg, "Call-ID");
+                String cseqHeader = header(msg, "CSeq");
+
+                StringBuilder b = new StringBuilder();
+                b.append("SIP/2.0 200 OK\r\n");
+                b.append("Via: ").append(via).append("\r\n");
+                b.append("From: ").append(from).append("\r\n");
+                b.append("To: ").append(to).append(to != null && to.contains("tag=") ? "" : ";tag=" + token(10)).append("\r\n");
+                b.append("Call-ID: ").append(callIdHeader).append("\r\n");
+                b.append("CSeq: ").append(cseqHeader).append("\r\n");
+                b.append("User-Agent: Salam-SIP/Pro\r\n");
+                b.append("Content-Length: 0\r\n\r\n");
+                sendSip(b.toString());
+
+                String sender = extractCallerNumber(from);
+                int bodyIdx = msg.indexOf("\r\n\r\n");
+                String body = bodyIdx >= 0 ? msg.substring(bodyIdx + 4).trim() : "";
+                if (!body.isEmpty()) {
+                    String senderName = IPDialContactReader.lookupContactName(context, sender);
+                    IPDialFeatureStore.addChatMessage(
+                            context,
+                            "in_" + System.currentTimeMillis(),
+                            sender,
+                            senderName,
+                            IPDialFeatureStore.CHANNEL_SIP,
+                            "SIP",
+                            "Incoming",
+                            body,
+                            "Received"
+                    );
+                    IPDialCallNotificationManager.showIncomingMessageNotification(context, senderName, sender, body);
+                    if (sipListener != null) {
+                        try { sipListener.onIncomingMessage(sender, body); } catch (Exception ignored) {}
+                    }
                 }
                 return;
             }
@@ -863,27 +1226,69 @@ public class SipEngine {
         return a.toString();
     }
 
+    private String extractSipUri(String headerVal) {
+        if (headerVal == null) return null;
+        try {
+            Matcher m = Pattern.compile("<(sips?:[^>]+)>", Pattern.CASE_INSENSITIVE).matcher(headerVal);
+            if (m.find()) return m.group(1).trim();
+            Matcher m2 = Pattern.compile("(sips?:[^\\s;>]+)", Pattern.CASE_INSENSITIVE).matcher(headerVal);
+            if (m2.find()) return m2.group(1).trim();
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private void extractRecordRoutes(String msg, boolean reverse) {
+        routeSet.clear();
+        if (msg == null) return;
+        try {
+            java.util.List<String> parsed = new java.util.ArrayList<>();
+            Matcher lineM = Pattern.compile("(?im)^Record-Route\\s*:\\s*(.+)$").matcher(msg);
+            while (lineM.find()) {
+                String lineVal = lineM.group(1);
+                if (lineVal == null) continue;
+                Matcher entryM = Pattern.compile("<[^>]+>").matcher(lineVal);
+                boolean matchedBracket = false;
+                while (entryM.find()) {
+                    matchedBracket = true;
+                    parsed.add(entryM.group(0).trim());
+                }
+                if (!matchedBracket) {
+                    for (String part : lineVal.split(",")) {
+                        String trimmed = part.trim();
+                        if (!trimmed.isEmpty()) parsed.add("<" + trimmed + ">");
+                    }
+                }
+            }
+            if (reverse) {
+                java.util.Collections.reverse(parsed);
+            }
+            routeSet.addAll(parsed);
+        } catch (Exception ignored) {}
+    }
+
     private void sendAck(String response) {
         try {
-            String uri = header(response, "Contact");
+            String uri = extractSipUri(header(response, "Contact"));
             if (uri == null) uri = currentTarget != null ? currentTarget : ("sip:" + server);
-            uri = uri.replace("<", "").replace(">", "").trim();
 
             String to = header(response, "To");
             if (to == null) to = "<" + uri + ">";
 
-            String msg =
-                "ACK " + uri + " SIP/2.0\r\n" +
-                "Via: SIP/2.0/UDP " + localIp + ":" + localSipPort +
-                ";branch=z9hG4bK" + token(10) + ";rport\r\n" +
-                "Max-Forwards: 70\r\n" +
-                "From: <sip:" + username + "@" + server + ">;tag=" + fromTag + "\r\n" +
-                "To: " + to + "\r\n" +
-                "Call-ID: " + callId + "\r\n" +
-                "CSeq: " + cseq + " ACK\r\n" +
-                "Content-Length: 0\r\n\r\n";
+            StringBuilder b = new StringBuilder();
+            b.append("ACK ").append(uri).append(" SIP/2.0\r\n");
+            b.append("Via: SIP/2.0/UDP ").append(localIp).append(":").append(localSipPort)
+                    .append(";branch=z9hG4bK").append(token(10)).append(";rport\r\n");
+            b.append("Max-Forwards: 70\r\n");
+            for (String route : routeSet) {
+                b.append("Route: ").append(route).append("\r\n");
+            }
+            b.append("From: <sip:").append(username).append("@").append(server).append(">;tag=").append(fromTag).append("\r\n");
+            b.append("To: ").append(to).append("\r\n");
+            b.append("Call-ID: ").append(callId).append("\r\n");
+            b.append("CSeq: ").append(inviteCseq).append(" ACK\r\n");
+            b.append("Content-Length: 0\r\n\r\n");
 
-            sendSip(msg);
+            sendSip(b.toString());
         } catch (Exception e) {
             Log.e(TAG, "ACK", e);
         }
@@ -1139,6 +1544,17 @@ public class SipEngine {
         );
         Matcher m = p.matcher(msg);
         return m.find() ? m.group(1).trim() : null;
+    }
+
+    private String viaHeadersBlock(String msg) {
+        Pattern p = Pattern.compile("(?im)^Via\\s*:\\s*(.+)$");
+        Matcher m = p.matcher(msg);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            if (out.length() > 0) out.append("\r\nVia: ");
+            out.append(m.group(1).trim());
+        }
+        return out.length() > 0 ? out.toString() : "";
     }
 
     private String param(String text, String name) {

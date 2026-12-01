@@ -1,9 +1,11 @@
 package com.example
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,9 +13,12 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -21,12 +26,12 @@ import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -46,11 +51,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.AppUpdateDialog
+import com.example.ui.components.BlockingMaintenanceScreen
 import com.example.ui.components.ChannelPickerSheet
+import com.example.ui.components.MaintenanceNoticeDialog
+import com.example.ui.components.RemotePushBannersColumn
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.DialPadScreen
-import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.InCallOverlay
+import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.SalamCallerTheme
@@ -87,6 +96,27 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val useDark = when {
+                state.themePreference.equals("Dark", ignoreCase = true) -> true
+                state.themePreference.equals("Light", ignoreCase = true) -> false
+                else -> systemDark
+            }
+
+            LaunchedEffect(useDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (useDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (useDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+            }
 
             LaunchedEffect(state.pendingDriveAuthIntent) {
                 val pending = state.pendingDriveAuthIntent
@@ -136,6 +166,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissionsAndSim()
+        viewModel.checkRemoteStatusIfStale()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -210,7 +241,7 @@ private fun SalamCallerApp(
             NavTabItem(0, "Recents", Icons.Rounded.History, Icons.Outlined.History, "nav_recents"),
             NavTabItem(1, "Contacts", Icons.Rounded.Contacts, Icons.Outlined.Contacts, "nav_contacts"),
             NavTabItem(2, "Keypad", Icons.Rounded.Dialpad, Icons.Outlined.Dialpad, "nav_dialpad"),
-            NavTabItem(3, "Favorites", Icons.Rounded.Star, Icons.Outlined.StarOutline, "nav_favorites"),
+            NavTabItem(3, "Messages", Icons.Rounded.Sms, Icons.Outlined.Sms, "nav_messages"),
             NavTabItem(4, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
         )
     }
@@ -258,12 +289,25 @@ private fun SalamCallerApp(
                 }
             }
         ) { innerPadding ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                Crossfade(targetState = state.selectedTab, label = "tab_crossfade") { tabIndex ->
+                RemotePushBannersColumn(
+                    state = state,
+                    onRetryMaintenance = { viewModel.checkRemoteStatus(silent = false) },
+                    onDismissMaintenanceBanner = viewModel::dismissMaintenanceBanner,
+                    onUpdateNow = viewModel::openUpdateDownloadUrl,
+                    onDismissUpdateBanner = viewModel::dismissUpdateBanner
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    Crossfade(targetState = state.selectedTab, label = "tab_crossfade") { tabIndex ->
                     when (tabIndex) {
                         0 -> RecentsScreen(
                             state = state,
@@ -285,7 +329,9 @@ private fun SalamCallerApp(
                             onCallContactWithChannel = { num, channel ->
                                 viewModel.updateDialedNumber(num)
                                 viewModel.placeCallOnChannel(num, channel)
-                            }
+                            },
+                            onMessageContact = viewModel::openConversationWith,
+                            onEditContact = viewModel::updateContact
                         )
                         2 -> DialPadScreen(
                             state = state,
@@ -308,16 +354,20 @@ private fun SalamCallerApp(
                             onRefreshBalance = viewModel::refreshBalance,
                             onOpenSipSettings = { viewModel.selectTab(4) }
                         )
-                        3 -> FavoritesScreen(
+                        3 -> MessagesScreen(
                             state = state,
-                            onDialSpeedSlot = { slot ->
-                                if (slot.preferredChannel == IPDialFeatureStore.CHANNEL_ASK) {
-                                    viewModel.initiateCall(slot.number, forceShowPicker = true)
-                                } else {
-                                    viewModel.placeCallOnChannel(slot.number, slot.preferredChannel)
-                                }
+                            onOpenConversation = viewModel::openConversationWith,
+                            onCloseConversation = viewModel::closeConversation,
+                            onSelectMessageChannel = viewModel::setMessageChannel,
+                            onSendMessage = viewModel::sendMessage,
+                            onDeleteConversation = viewModel::deleteConversation,
+                            onCallNumber = { num ->
+                                viewModel.updateDialedNumber(num)
+                                viewModel.initiateCall(num, forceShowPicker = true)
                             },
-                            onSaveSpeedSlot = viewModel::saveSpeedDial
+                            onRefreshBalance = viewModel::refreshBalance,
+                            onOpenSipSettings = { viewModel.selectTab(4) },
+                            onRequestSmsPermission = onRequestAllPermissions
                         )
                         else -> SettingsScreen(
                             state = state,
@@ -342,9 +392,12 @@ private fun SalamCallerApp(
                             onDeleteRecording = viewModel::deleteRecording,
                             onCallDeveloperNumber = { num, label ->
                                 viewModel.initiateCall(num, forceShowPicker = true, displayLabel = label)
-                            }
+                            },
+                            onCheckForUpdates = { viewModel.checkRemoteStatus(silent = false) },
+                            onUpdateNow = viewModel::openUpdateDownloadUrl
                         )
                     }
+                }
                 }
             }
         }
@@ -377,6 +430,25 @@ private fun SalamCallerApp(
                 onToggleKeypad = viewModel::toggleInCallKeypad,
                 onSendDtmf = viewModel::sendInCallDtmf,
                 onToggleRecording = viewModel::toggleRecordingInCall
+            )
+        }
+
+        if (state.maintenanceActive && state.maintenanceBlocking && state.callScreenMode == CallScreenMode.NONE) {
+            BlockingMaintenanceScreen(
+                state = state,
+                onRetry = { viewModel.checkRemoteStatus(silent = false) }
+            )
+        } else if (state.maintenanceActive && !state.maintenanceDialogDismissed && state.callScreenMode == CallScreenMode.NONE) {
+            MaintenanceNoticeDialog(
+                state = state,
+                onRetry = { viewModel.checkRemoteStatus(silent = false) },
+                onDismiss = viewModel::dismissMaintenanceDialog
+            )
+        } else if (state.updateAvailable && (!state.updateDialogDismissed || state.updateForce) && state.callScreenMode == CallScreenMode.NONE) {
+            AppUpdateDialog(
+                state = state,
+                onUpdateNow = viewModel::openUpdateDownloadUrl,
+                onDismiss = viewModel::dismissUpdateDialog
             )
         }
     }

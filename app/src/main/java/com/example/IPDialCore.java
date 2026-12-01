@@ -192,6 +192,30 @@ public class IPDialCore {
         }
     }
 
+    public static int getSubscriptionIdForSlot(Context context, int slotIndex) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
+                    (Build.VERSION.SDK_INT < 23 ||
+                     context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED)) {
+                SubscriptionManager sm = (SubscriptionManager) context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
+                if (sm != null) {
+                    List<SubscriptionInfo> active = sm.getActiveSubscriptionInfoList();
+                    if (active != null && !active.isEmpty()) {
+                        for (SubscriptionInfo sub : active) {
+                            if (sub.getSimSlotIndex() == slotIndex) {
+                                return sub.getSubscriptionId();
+                            }
+                        }
+                        if (slotIndex >= 0 && slotIndex < active.size()) {
+                            return active.get(slotIndex).getSubscriptionId();
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return -1;
+    }
+
     public static void placeSimCall(Context context, String number, int simSlot) throws Exception {
         if (number == null || number.trim().isEmpty()) {
             throw new Exception("Phone number is empty");
@@ -212,6 +236,7 @@ public class IPDialCore {
         IPDialFeatureStore.setLastChannelForNumber(context, number, channelCode);
         IPDialFeatureStore.addCallHistory(context, "SIM " + (simSlot + 1), "Outgoing", number, contactName, 0L, true);
         IPDialBackgroundService.markOutgoingSimCall(number, contactName, channelDisplay);
+        IPDialBackgroundService.start(context);
 
         Uri uri = Uri.fromParts("tel", number.trim(), null);
         List<SimSlotInfo> slots = getSimSlots(context);

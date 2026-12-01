@@ -1,0 +1,753 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.ChatMessageRecord
+import com.example.DialerUiState
+import com.example.IPDialFeatureStore
+import com.example.formatTimestampShort
+import com.example.ui.theme.*
+import kotlin.math.absoluteValue
+
+private data class ConversationSummary(
+    val peerNumber: String,
+    val peerName: String,
+    val lastMessage: ChatMessageRecord,
+    val count: Int
+)
+
+@Composable
+fun MessagesScreen(
+    state: DialerUiState,
+    onOpenConversation: (String) -> Unit,
+    onCloseConversation: () -> Unit,
+    onSelectMessageChannel: (String) -> Unit,
+    onSendMessage: (peerNumber: String, body: String, channel: String) -> Unit,
+    onDeleteConversation: (String) -> Unit,
+    onCallNumber: (String) -> Unit,
+    onRefreshBalance: () -> Unit,
+    onOpenSipSettings: () -> Unit,
+    onRequestSmsPermission: () -> Unit
+) {
+    val activePeer = state.activeMessagePeer
+    if (activePeer != null) {
+        BackHandler { onCloseConversation() }
+        MessageThreadView(
+            state = state,
+            initialPeer = activePeer,
+            onBack = onCloseConversation,
+            onSelectChannel = onSelectMessageChannel,
+            onSend = onSendMessage,
+            onDeleteThread = onDeleteConversation,
+            onCallNumber = onCallNumber,
+            onRefreshBalance = onRefreshBalance,
+            onRequestSmsPermission = onRequestSmsPermission
+        )
+        return
+    }
+
+    var searchQuery by remember { mutableStateOf("") }
+
+    val conversations = remember(state.messages, searchQuery) {
+        val grouped = linkedMapOf<String, MutableList<ChatMessageRecord>>()
+        for (msg in state.messages) {
+            val key = msg.peerNumber.trim()
+            grouped.getOrPut(key) { mutableListOf() }.add(msg)
+        }
+        grouped.entries.mapNotNull { (peer, list) ->
+            val latest = list.maxByOrNull { it.timestamp } ?: return@mapNotNull null
+            val displayName = list.firstOrNull { it.peerName.isNotBlank() }?.peerName ?: ""
+            val q = searchQuery.trim()
+            if (q.isNotEmpty()) {
+                val match = peer.contains(q, ignoreCase = true) ||
+                    displayName.contains(q, ignoreCase = true) ||
+                    latest.body.contains(q, ignoreCase = true)
+                if (!match) return@mapNotNull null
+            }
+            ConversationSummary(
+                peerNumber = peer,
+                peerName = displayName,
+                lastMessage = latest,
+                count = list.size
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Messages",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Send via SIM 1, SIM 2, or SIP Balance",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(
+                onClick = { onOpenConversation("") },
+                shape = CircleShape,
+                modifier = Modifier.testTag("new_message_button")
+            ) {
+                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("New")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Live SIP Balance & Status Strip
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .clickable {
+                    if (state.sipUsername.isBlank()) onOpenSipSettings() else onRefreshBalance()
+                },
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (state.sipRegistered) EmeraldCall else AmberSim2)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.sipUsername.isNotBlank()) {
+                            "SIP: ${state.sipUsername}@${state.sipServer}"
+                        } else {
+                            "SIP Messaging Not Configured"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val bal = if (state.balanceText.isNotBlank()) {
+                        "Balance: ${state.balanceText} ${state.balanceCurrency}".trim()
+                    } else if (state.sipUsername.isNotBlank()) {
+                        "Tap refresh to sync SIP balance"
+                    } else {
+                        "Tap to configure SIP or use SIM 1 / SIM 2 SMS"
+                    }
+                    Text(
+                        text = bal,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = if (state.balanceText.isNotBlank()) JetBrainsMonoFontFamily else PlusJakartaFontFamily
+                        ),
+                        color = if (state.balanceText.isNotBlank()) EmeraldCall else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (state.sipUsername.isBlank()) onOpenSipSettings() else onRefreshBalance()
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (state.sipUsername.isBlank()) Icons.Rounded.Settings else Icons.Rounded.Refresh,
+                        contentDescription = "Sync SIP Balance",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Search pill
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search messages or numbers",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("messages_search_input")
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (conversations.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Sms,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = if (searchQuery.isEmpty()) "No messages yet" else "No matching conversations",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Tap New to send SMS on SIM 1 / SIM 2 or SIP message",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = { onOpenConversation(searchQuery.trim()) },
+                        shape = CircleShape
+                    ) {
+                        Icon(Icons.Rounded.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Start Chat")
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 18.dp)
+            ) {
+                items(conversations, key = { it.peerNumber }) { conv ->
+                    ConversationRowCard(
+                        summary = conv,
+                        simSlots = state.simSlots,
+                        onClick = { onOpenConversation(conv.peerNumber) },
+                        onDelete = { onDeleteConversation(conv.peerNumber) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationRowCard(
+    summary: ConversationSummary,
+    simSlots: List<com.example.SimDisplayInfo>,
+    onClick: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val displayTitle = summary.peerName.ifBlank { summary.peerNumber }
+    val palette = listOf(CobaltPrimary, EmeraldCall, CyanSip, IndigoAccent, AmberSim2, RoseAccent)
+    val avatarColor = palette[displayTitle.hashCode().absoluteValue % palette.size]
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
+            .testTag("conversation_${summary.peerNumber}"),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(avatarColor.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = displayTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "#",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = avatarColor
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = formatTimestampShort(summary.lastMessage.timestamp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ChannelChipSmall(channel = summary.lastMessage.channel, simSlots = simSlots)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = (if (summary.lastMessage.direction == "Outgoing") "You: " else "") + summary.lastMessage.body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete thread",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageThreadView(
+    state: DialerUiState,
+    initialPeer: String,
+    onBack: () -> Unit,
+    onSelectChannel: (String) -> Unit,
+    onSend: (peerNumber: String, body: String, channel: String) -> Unit,
+    onDeleteThread: (String) -> Unit,
+    onCallNumber: (String) -> Unit,
+    onRefreshBalance: () -> Unit,
+    onRequestSmsPermission: () -> Unit
+) {
+    var recipient by remember(initialPeer) { mutableStateOf(initialPeer) }
+    var messageBody by remember { mutableStateOf("") }
+    var showContactPicker by remember { mutableStateOf(false) }
+
+    val cleanPeer = recipient.trim()
+    val peerName = remember(cleanPeer, state.contacts) {
+        state.contacts.firstOrNull {
+            it.number.replace(" ", "") == cleanPeer.replace(" ", "")
+        }?.name ?: ""
+    }
+
+    val threadMessages = remember(state.messages, cleanPeer) {
+        if (cleanPeer.isEmpty()) emptyList()
+        else state.messages
+            .filter {
+                it.peerNumber.equals(cleanPeer, ignoreCase = true) ||
+                    it.peerNumber.replace("[^0-9]".toRegex(), "")
+                        .takeLast(10) == cleanPeer.replace("[^0-9]".toRegex(), "").takeLast(10) &&
+                    cleanPeer.replace("[^0-9]".toRegex(), "").length >= 6
+            }
+            .sortedBy { it.timestamp }
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(threadMessages.size) {
+        if (threadMessages.isNotEmpty()) {
+            listState.animateScrollToItem(threadMessages.lastIndex)
+        }
+    }
+
+    val sim1 = state.simSlots.getOrNull(0)
+    val sim2 = state.simSlots.getOrNull(1)
+    val sim1Label = sim1?.displayTitle ?: "SIM 1"
+    val sim2Label = sim2?.displayTitle ?: "SIM 2"
+    val sipLabel = if (state.balanceText.isNotBlank()) {
+        "SIP (${state.balanceText} ${state.balanceCurrency})".trim()
+    } else if (state.sipRegistered) {
+        "SIP Online"
+    } else {
+        "SIP Offline"
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Thread Top Bar
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("message_back_button")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Messages")
+                }
+
+                if (initialPeer.isBlank()) {
+                    OutlinedTextField(
+                        value = recipient,
+                        onValueChange = { recipient = it },
+                        placeholder = { Text("Enter number or SIP ID") },
+                        singleLine = true,
+                        shape = CircleShape,
+                        trailingIcon = {
+                            IconButton(onClick = { showContactPicker = true }) {
+                                Icon(Icons.Rounded.Contacts, contentDescription = "Pick Contact")
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("message_recipient_input")
+                    )
+                } else {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = peerName.ifBlank { cleanPeer },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (peerName.isNotBlank()) {
+                            Text(
+                                text = cleanPeer,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    IconButton(onClick = { onCallNumber(cleanPeer) }) {
+                        Icon(Icons.Rounded.Call, contentDescription = "Call $cleanPeer", tint = EmeraldCall)
+                    }
+                    IconButton(onClick = { onDeleteThread(cleanPeer) }) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete conversation", tint = CrimsonAlert)
+                    }
+                }
+            }
+        }
+
+        // Messages List
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 12.dp)
+        ) {
+            if (threadMessages.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (cleanPeer.isEmpty()) "Choose a contact or enter a number above"
+                            else "Send a message via $sim1Label, $sim2Label, or SIP",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                items(threadMessages, key = { it.id }) { msg ->
+                    val isOutgoing = msg.direction.equals("Outgoing", ignoreCase = true)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(
+                                topStart = 20.dp,
+                                topEnd = 20.dp,
+                                bottomStart = if (isOutgoing) 20.dp else 4.dp,
+                                bottomEnd = if (isOutgoing) 4.dp else 20.dp
+                            ),
+                            color = if (isOutgoing) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.widthIn(max = 300.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = msg.body,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isOutgoing) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "${msg.channelLabel} • ${formatTimestampShort(msg.timestamp)} • ${msg.status}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isOutgoing) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Composer + SIM 1 / SIM 2 / SIP Selector
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Channel strip (SIM 1 / SIM 2 / SIP with live balance)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        FilterChip(
+                            selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIM1,
+                            onClick = { onSelectChannel(IPDialFeatureStore.CHANNEL_SIM1) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(sim1Label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("msg_channel_sim1")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIM2,
+                            onClick = { onSelectChannel(IPDialFeatureStore.CHANNEL_SIM2) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(sim2Label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("msg_channel_sim2")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIP,
+                            onClick = {
+                                onSelectChannel(IPDialFeatureStore.CHANNEL_SIP)
+                                onRefreshBalance()
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(sipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("msg_channel_sip")
+                        )
+                    }
+                }
+
+                if (state.messageChannel != IPDialFeatureStore.CHANNEL_SIP && !state.hasSmsPermission) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AmberSim2.copy(alpha = 0.14f))
+                            .clickable(onClick = onRequestSmsPermission)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Grant SMS permission for direct SIM sending",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Allow",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = messageBody,
+                        onValueChange = { messageBody = it },
+                        placeholder = {
+                            val chName = when (state.messageChannel) {
+                                IPDialFeatureStore.CHANNEL_SIM1 -> sim1Label
+                                IPDialFeatureStore.CHANNEL_SIM2 -> sim2Label
+                                else -> "SIP"
+                            }
+                            Text("Message via $chName...")
+                        },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("message_body_input")
+                    )
+
+                    FilledIconButton(
+                        onClick = {
+                            val text = messageBody.trim()
+                            if (cleanPeer.isNotEmpty() && text.isNotEmpty()) {
+                                onSend(cleanPeer, text, state.messageChannel)
+                                messageBody = ""
+                            }
+                        },
+                        enabled = cleanPeer.isNotEmpty() && messageBody.isNotBlank() && !state.isSendingMessage,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .testTag("send_message_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send Message")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showContactPicker) {
+        AlertDialog(
+            onDismissRequest = { showContactPicker = false },
+            title = { Text("Select Contact") },
+            text = {
+                if (state.contacts.isEmpty()) {
+                    Text("No contacts available.")
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(state.contacts) { contact ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        recipient = contact.number
+                                        showContactPicker = false
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(contact.name, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        contact.number,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.5.dp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showContactPicker = false }) { Text("Close") }
+            }
+        )
+    }
+}
