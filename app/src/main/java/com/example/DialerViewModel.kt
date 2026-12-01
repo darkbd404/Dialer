@@ -181,6 +181,12 @@ data class DialerUiState(
     val updateDialogDismissed: Boolean = false,
     val updateBannerDismissed: Boolean = false,
     val isCheckingRemoteStatus: Boolean = false,
+    val adminNotifActive: Boolean = false,
+    val adminNotifId: Int = 0,
+    val adminNotifTitle: String = "",
+    val adminNotifMessage: String = "",
+    val adminNotifUrl: String = "",
+    val adminNotifDismissed: Boolean = false,
 
     val statusBannerMessage: String? = null
 )
@@ -215,6 +221,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
         autoLoginIfSaved()
         startBalancePolling()
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
         checkRemoteStatus(silent = true)
     }
 
@@ -370,6 +377,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                             showInCallKeypad = false
                         )
                     }
+                    IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, true, caller, "SIP")
                 }
             }
 
@@ -447,6 +455,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     activeCallLogged = true
                     refreshHistory()
                 }
+                IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
                 _uiState.update {
                     it.copy(
                         callScreenMode = CallScreenMode.NONE,
@@ -643,6 +652,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
             IPDialCore.placeSipCall(ctx, number)
             refreshContacts()
+            IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, true, number, "SIP")
 
             _uiState.update {
                 it.copy(
@@ -689,6 +699,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
         startCallTimer()
         IPDialCore.sip(ctx).answer()
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, true, num, "SIP")
     }
 
     fun rejectIncomingSipCall() {
@@ -704,6 +715,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             refreshHistory()
         }
         IPDialCore.sip(ctx).reject()
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
         resetVoiceAudio()
         _uiState.update {
             it.copy(
@@ -749,6 +761,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try { IPDialCore.sip(ctx).hangup() } catch (_: Exception) {}
         }
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
         _uiState.update {
             it.copy(
                 callScreenMode = CallScreenMode.NONE,
@@ -1409,7 +1422,27 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         return IPDialCallRecorder.createExportShareIntent(ctx, entry.file)
     }
 
-    // Remote Maintenance & Update Control
+    // Remote Maintenance, Update & Admin Notification Control
+    fun onAppForeground() {
+        val snap = _uiState.value
+        val callRunning = snap.callScreenMode != CallScreenMode.NONE
+        IPDialRemoteConfigManager.sendHeartbeatAsync(
+            ctx,
+            true,
+            callRunning,
+            if (callRunning) snap.activeCallNumber else "",
+            if (callRunning) "SIP" else ""
+        )
+        checkRemoteStatusIfStale()
+    }
+
+    fun onAppBackground() {
+        val snap = _uiState.value
+        if (!snap.backgroundServiceEnabled && snap.callScreenMode == CallScreenMode.NONE) {
+            IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, false, false, "", "")
+        }
+    }
+
     fun checkRemoteStatusIfStale() {
         val now = System.currentTimeMillis()
         if (now - lastRemoteCheckAtMs > 20_000L) {
@@ -1440,9 +1473,18 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
             val m = result.maintenance
             val u = result.update
+            val n = result.notification
+            if (n.enabled && n.id > IPDialFeatureStore.getLastSeenAdminNotifId(ctx)) {
+                IPDialFeatureStore.setLastSeenAdminNotifId(ctx, n.id)
+                IPDialCallNotificationManager.showAdminPushNotification(
+                    ctx, n.id, n.title, n.message, n.actionUrl
+                )
+            }
+
             _uiState.update { prev ->
                 val maintTurnedOn = m.enabled && !prev.maintenanceActive
                 val updateTurnedOn = u.updateAvailable && (!prev.updateAvailable || u.latestVersionName != prev.updateVersionName)
+                val notifChanged = n.enabled && n.id != prev.adminNotifId
                 prev.copy(
                     isCheckingRemoteStatus = false,
                     maintenanceActive = m.enabled,
@@ -1459,7 +1501,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     updateMessage = u.message,
                     updateDownloadUrl = u.downloadUrl,
                     updateDialogDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateDialogDismissed,
-                    updateBannerDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateBannerDismissed
+                    updateBannerDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateBannerDismissed,
+                    adminNotifActive = n.enabled,
+                    adminNotifId = n.id,
+                    adminNotifTitle = n.title,
+                    adminNotifMessage = n.message,
+                    adminNotifUrl = n.actionUrl,
+                    adminNotifDismissed = if (!n.enabled) false else if (!silent || notifChanged) false else prev.adminNotifDismissed
                 )
             }
 
@@ -1485,6 +1533,23 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissUpdateBanner() {
         if (_uiState.value.updateForce) return
         _uiState.update { it.copy(updateBannerDismissed = true) }
+    }
+
+    fun dismissAdminNotification() {
+        _uiState.update { it.copy(adminNotifDismissed = true) }
+    }
+
+    fun openAdminNotificationUrl() {
+        val safeUrl = IPDialRemoteConfigManager.sanitizeHttpUrl(_uiState.value.adminNotifUrl)
+        if (safeUrl.isBlank()) return
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        } catch (e: Exception) {
+            showStatusMessage("Unable to open link: ${e.message}")
+        }
     }
 
     fun openUpdateDownloadUrl() {

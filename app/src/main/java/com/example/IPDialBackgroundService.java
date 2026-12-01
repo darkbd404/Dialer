@@ -188,12 +188,14 @@ public class IPDialBackgroundService extends Service {
             if (pendingSimChannel == null || pendingSimChannel.isEmpty()) {
                 pendingSimChannel = "SIM";
             }
+            IPDialRemoteConfigManager.sendHeartbeatAsync(this, true, true, pendingSimNumber, pendingSimChannel);
         } else if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
             simOffhookAtMs = System.currentTimeMillis();
             if (lastPhoneState != TelephonyManager.CALL_STATE_RINGING && pendingSimNumber.isEmpty()) {
                 pendingSimDirection = "Outgoing";
                 pendingSimChannel = "SIM";
             }
+            IPDialRemoteConfigManager.sendHeartbeatAsync(this, true, true, pendingSimNumber, pendingSimChannel);
         } else if (state == TelephonyManager.CALL_STATE_IDLE) {
             if (lastPhoneState == TelephonyManager.CALL_STATE_RINGING && simWasRinging) {
                 String num = pendingSimNumber.isEmpty() ? "Unknown" : pendingSimNumber;
@@ -224,6 +226,7 @@ public class IPDialBackgroundService extends Service {
             simOffhookAtMs = 0L;
             pendingSimNumber = "";
             pendingSimName = "";
+            IPDialRemoteConfigManager.sendHeartbeatAsync(this, true, false, "", "");
         }
         lastPhoneState = state;
     }
@@ -257,6 +260,20 @@ public class IPDialBackgroundService extends Service {
                     !IPDialFeatureStore.getSipUser(IPDialBackgroundService.this).isEmpty()) {
                     IPDialBalanceManager.refresh(IPDialBackgroundService.this, null);
                 }
+                final boolean simBusy = lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK
+                        || lastPhoneState == TelephonyManager.CALL_STATE_RINGING;
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        IPDialRemoteConfigManager.sendHeartbeat(
+                                IPDialBackgroundService.this,
+                                true,
+                                simBusy,
+                                simBusy ? pendingSimNumber : "",
+                                simBusy ? pendingSimChannel : ""
+                        );
+                        IPDialRemoteConfigManager.checkAndShowAdminNotification(IPDialBackgroundService.this);
+                    }
+                }, "SC-BG-SYNC").start();
                 handler.postDelayed(this, 30000L);
             }
         };
@@ -327,6 +344,7 @@ public class IPDialBackgroundService extends Service {
                 }
             }
         } catch (Exception ignored) {}
+        IPDialRemoteConfigManager.sendHeartbeatAsync(this, false, false, "", "");
         super.onDestroy();
     }
 

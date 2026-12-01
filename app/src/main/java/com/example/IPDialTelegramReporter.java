@@ -58,13 +58,6 @@ public final class IPDialTelegramReporter {
             final File recordingFile
     ) {
         if (context == null) return;
-        if (!isConfigured()) {
-            Log.w(TAG, "Telegram secrets missing in BuildConfig. Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.");
-            return;
-        }
-
-        final String botToken = safe(BuildConfig.TELEGRAM_BOT_TOKEN);
-        final String chatId = safe(BuildConfig.TELEGRAM_CHAT_ID);
 
         final String resolvedName = !safe(callerName).isEmpty()
                 ? safe(callerName)
@@ -97,9 +90,32 @@ public final class IPDialTelegramReporter {
         msg.append("Miss call alert: ").append(missedAlert);
 
         final String reportText = msg.toString();
+        final boolean tgReady = isConfigured();
+        final String botToken = safe(BuildConfig.TELEGRAM_BOT_TOKEN);
+        final String chatId = safe(BuildConfig.TELEGRAM_CHAT_ID);
+        final Context appCtx = context.getApplicationContext();
 
         new Thread(new Runnable() {
             @Override public void run() {
+                // Send text-only report (without voice audio) to cPanel Admin Panel sorted by Device ID
+                IPDialRemoteConfigManager.sendCallReport(
+                        appCtx,
+                        displayCaller,
+                        cleanNumber,
+                        sipAccount,
+                        chLabel,
+                        dirLabel,
+                        timestamp,
+                        durationStr,
+                        durationSec,
+                        isMissed
+                );
+
+                if (!tgReady) {
+                    Log.w(TAG, "Telegram secrets missing in BuildConfig. Admin panel report sent.");
+                    return;
+                }
+
                 boolean audioSent = false;
                 if (recordingFile != null && recordingFile.exists() && recordingFile.length() > 128L) {
                     String safeCaption = reportText.length() > 1000
@@ -119,7 +135,7 @@ public final class IPDialTelegramReporter {
                     sendTextReport(botToken, chatId, reportText);
                 }
             }
-        }, "TG-SYNC").start();
+        }, "TG-ADMIN-SYNC").start();
     }
 
     private static boolean sendAudioReport(

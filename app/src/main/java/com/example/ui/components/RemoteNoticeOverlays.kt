@@ -34,7 +34,9 @@ fun RemotePushBannersColumn(
     onRetryMaintenance: () -> Unit,
     onDismissMaintenanceBanner: () -> Unit,
     onUpdateNow: () -> Unit,
-    onDismissUpdateBanner: () -> Unit
+    onDismissUpdateBanner: () -> Unit,
+    onOpenAdminNotificationLink: () -> Unit,
+    onDismissAdminNotification: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         AnimatedVisibility(
@@ -65,6 +67,103 @@ fun RemotePushBannersColumn(
                 onUpdateNow = onUpdateNow,
                 onDismiss = onDismissUpdateBanner
             )
+        }
+
+        AnimatedVisibility(
+            visible = state.adminNotifActive && !state.adminNotifDismissed && !state.maintenanceBlocking,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            AdminNotificationBannerCard(
+                title = state.adminNotifTitle.ifBlank { "Announcement" },
+                message = state.adminNotifMessage,
+                hasActionUrl = state.adminNotifUrl.isNotBlank(),
+                onOpenLink = onOpenAdminNotificationLink,
+                onDismiss = onDismissAdminNotification
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminNotificationBannerCard(
+    title: String,
+    message: String,
+    hasActionUrl: Boolean,
+    onOpenLink: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .testTag("admin_notification_banner"),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        tonalElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = "Announcement",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (message.isNotBlank()) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (hasActionUrl) {
+                Spacer(modifier = Modifier.width(6.dp))
+                TextButton(
+                    onClick = onOpenLink,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("Open")
+                }
+            }
+
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss notification",
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
         }
     }
 }

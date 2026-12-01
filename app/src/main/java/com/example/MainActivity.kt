@@ -166,7 +166,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissionsAndSim()
-        viewModel.checkRemoteStatusIfStale()
+        viewModel.onAppForeground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppBackground()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -299,7 +304,9 @@ private fun SalamCallerApp(
                     onRetryMaintenance = { viewModel.checkRemoteStatus(silent = false) },
                     onDismissMaintenanceBanner = viewModel::dismissMaintenanceBanner,
                     onUpdateNow = viewModel::openUpdateDownloadUrl,
-                    onDismissUpdateBanner = viewModel::dismissUpdateBanner
+                    onDismissUpdateBanner = viewModel::dismissUpdateBanner,
+                    onOpenAdminNotificationLink = viewModel::openAdminNotificationUrl,
+                    onDismissAdminNotification = viewModel::dismissAdminNotification
                 )
 
                 Box(

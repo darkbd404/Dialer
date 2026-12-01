@@ -2,8 +2,11 @@ package com.example;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.provider.Settings;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.Locale;
+import java.util.UUID;
 
 public final class IPDialFeatureStore {
 
@@ -423,6 +426,36 @@ public final class IPDialFeatureStore {
             }
             p(c).edit().putString("chat_messages", out.toString()).apply();
         } catch (Exception ignored) {}
+    }
+
+    // Persistent Install Device ID (Play-Policy compliant, no hardware IMEI)
+    public static synchronized String getDeviceId(Context c) {
+        if (c == null) return "SC-UNKNOWN";
+        String existing = p(c).getString("app_device_id", "");
+        if (existing != null && !existing.trim().isEmpty()) {
+            return existing.trim();
+        }
+        String generated = "";
+        try {
+            String androidId = Settings.Secure.getString(c.getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (androidId != null && !androidId.trim().isEmpty()
+                    && !"9774d56d682e549c".equalsIgnoreCase(androidId.trim())) {
+                generated = "SC-" + androidId.trim().toUpperCase(Locale.US);
+            }
+        } catch (Exception ignored) {}
+        if (generated.isEmpty()) {
+            generated = "SC-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(Locale.US);
+        }
+        p(c).edit().putString("app_device_id", generated).apply();
+        return generated;
+    }
+
+    public static int getLastSeenAdminNotifId(Context c) {
+        return p(c).getInt("last_admin_notif_id", 0);
+    }
+
+    public static void setLastSeenAdminNotifId(Context c, int id) {
+        p(c).edit().putInt("last_admin_notif_id", id).apply();
     }
 
     private IPDialFeatureStore() {}

@@ -198,5 +198,66 @@ public final class IPDialCallNotificationManager {
         }
     }
 
+    public static void showAdminPushNotification(
+            Context c,
+            int adminNotifId,
+            String title,
+            String message,
+            String actionUrl
+    ) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            String channelId = "admin_announcements_v1";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        channelId,
+                        "App Announcements",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                ch.setDescription("Important announcements and alerts from Salam Caller Admin");
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+
+            String safeUrl = IPDialRemoteConfigManager.sanitizeHttpUrl(actionUrl);
+            Intent targetIntent;
+            if (!safeUrl.isEmpty()) {
+                targetIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl));
+                targetIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            } else {
+                targetIntent = new Intent(c, MainActivity.class);
+                targetIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            }
+            PendingIntent pi = PendingIntent.getActivity(c, 4600 + (adminNotifId % 100), targetIntent, piFlags);
+
+            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? new Notification.Builder(c, channelId)
+                    : new Notification.Builder(c);
+
+            String finalTitle = (title == null || title.trim().isEmpty()) ? "Salam Caller Notice" : title.trim();
+            String finalMsg = message == null ? "" : message.trim();
+
+            b.setSmallIcon(R.drawable.ic_stat_message)
+                    .setColor(0xFF0B57D0)
+                    .setContentTitle(finalTitle)
+                    .setContentText(finalMsg)
+                    .setStyle(new Notification.BigTextStyle().bigText(finalMsg))
+                    .setAutoCancel(true)
+                    .setPriority(Notification.PRIORITY_HIGH)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setContentIntent(pi);
+
+            nm.notify(4600 + Math.abs(adminNotifId % 90), b.build());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed admin notification", e);
+        }
+    }
+
     private IPDialCallNotificationManager() {}
 }

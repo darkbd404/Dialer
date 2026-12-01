@@ -1,5 +1,7 @@
 package com.example;
 
+import android.content.Context;
+import android.os.Build;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -7,8 +9,10 @@ import org.json.JSONObject;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
@@ -17,6 +21,10 @@ public final class IPDialRemoteConfigManager {
     private static final String TAG = "SALAM_REMOTE_CFG";
     public static final String MAINTENANCE_URL = "https://www.salam.whf.bz/Salam_Caller/Maintenance.php";
     public static final String UPDATE_URL = "https://www.salam.whf.bz/Salam_Caller/Update.php";
+    public static final String NOTIFICATION_URL = "https://www.salam.whf.bz/Salam_Caller/Notification.php";
+    public static final String API_URL = "https://www.salam.whf.bz/Salam_Caller/api.php";
+
+    private static final MediaType JSON_MEDIA = MediaType.parse("application/json; charset=utf-8");
 
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -68,20 +76,52 @@ public final class IPDialRemoteConfigManager {
         }
     }
 
+    public static class NotificationConfig {
+        public final boolean enabled;
+        public final int id;
+        public final String title;
+        public final String message;
+        public final String actionUrl;
+        public final long createdAt;
+
+        public NotificationConfig(
+                boolean enabled,
+                int id,
+                String title,
+                String message,
+                String actionUrl,
+                long createdAt
+        ) {
+            this.enabled = enabled;
+            this.id = id;
+            this.title = title == null ? "" : title.trim();
+            this.message = message == null ? "" : message.trim();
+            this.actionUrl = actionUrl == null ? "" : actionUrl.trim();
+            this.createdAt = createdAt;
+        }
+    }
+
     public static class RemoteStatusResult {
         public final MaintenanceConfig maintenance;
         public final UpdateConfig update;
+        public final NotificationConfig notification;
 
-        public RemoteStatusResult(MaintenanceConfig maintenance, UpdateConfig update) {
+        public RemoteStatusResult(
+                MaintenanceConfig maintenance,
+                UpdateConfig update,
+                NotificationConfig notification
+        ) {
             this.maintenance = maintenance;
             this.update = update;
+            this.notification = notification;
         }
     }
 
     public static RemoteStatusResult fetchAll(int currentVersionCode, String currentVersionName) {
         MaintenanceConfig maint = fetchMaintenance();
         UpdateConfig upd = fetchUpdate(currentVersionCode, currentVersionName);
-        return new RemoteStatusResult(maint, upd);
+        NotificationConfig notif = fetchNotification();
+        return new RemoteStatusResult(maint, upd, notif);
     }
 
     public static MaintenanceConfig fetchMaintenance() {
@@ -92,6 +132,146 @@ public final class IPDialRemoteConfigManager {
     public static UpdateConfig fetchUpdate(int currentVersionCode, String currentVersionName) {
         String body = fetchRaw(UPDATE_URL);
         return parseUpdate(body, currentVersionCode, currentVersionName);
+    }
+
+    public static NotificationConfig fetchNotification() {
+        String body = fetchRaw(NOTIFICATION_URL);
+        return parseNotification(body);
+    }
+
+    public static NotificationConfig parseNotification(String raw) {
+        if (raw == null) return new NotificationConfig(false, 0, "", "", "", 0L);
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || looksLikeHtmlError(trimmed) || !trimmed.startsWith("{")) {
+            return new NotificationConfig(false, 0, "", "", "", 0L);
+        }
+        try {
+            JSONObject json = new JSONObject(trimmed);
+            boolean enabled = readFlag(json, false, "enabled", "active", "status");
+            int id = readInt(json, 0, "id", "notif_id");
+            String title = readFirstString(json, "", "title", "heading");
+            String message = readFirstString(json, "", "message", "body", "text");
+            String actionUrl = sanitizeHttpUrl(readFirstString(json, "", "action_url", "url", "link"));
+            long createdAt = json.optLong("created_at", 0L);
+            if (!enabled || id <= 0 || (title.isEmpty() && message.isEmpty())) {
+                return new NotificationConfig(false, 0, "", "", "", 0L);
+            }
+            return new NotificationConfig(true, id, title, message, actionUrl, createdAt);
+        } catch (Exception e) {
+            Log.w(TAG, "Notification JSON parse failed", e);
+            return new NotificationConfig(false, 0, "", "", "", 0L);
+        }
+    }
+
+    public static void checkAndShowAdminNotification(Context context) {
+        if (context == null) return;
+        NotificationConfig nc = fetchNotification();
+        if (nc.enabled && nc.id > IPDialFeatureStore.getLastSeenAdminNotifId(context)) {
+            IPDialFeatureStore.setLastSeenAdminNotifId(context, nc.id);
+            IPDialCallNotificationManager.showAdminPushNotification(
+                    context, nc.id, nc.title, nc.message, nc.actionUrl
+            );
+        }
+    }
+
+    public static void sendHeartbeatAsync(
+            final Context context,
+            final boolean isOnline,
+            final boolean activeCall,
+            final String activeCallNumber,
+            final String activeCallChannel
+    ) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                sendHeartbeat(appCtx, isOnline, activeCall, activeCallNumber, activeCallChannel);
+            }
+        }, "SC-HEARTBEAT").start();
+    }
+
+    public static void sendHeartbeat(
+            Context context,
+            boolean isOnline,
+            boolean activeCall,
+            String activeCallNumber,
+            String activeCallChannel
+    ) {
+        if (context == null) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("action", "heartbeat");
+            payload.put("device_id", IPDialFeatureStore.getDeviceId(context));
+            payload.put("device_model", safeDeviceModel());
+            payload.put("android_version", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
+            payload.put("app_version", BuildConfig.VERSION_NAME);
+            payload.put("sip_username", IPDialFeatureStore.getSipUser(context));
+            payload.put("is_online", isOnline ? 1 : 0);
+            payload.put("active_call", activeCall ? 1 : 0);
+            payload.put("active_call_number", activeCallNumber == null ? "" : activeCallNumber);
+            payload.put("active_call_channel", activeCallChannel == null ? "" : activeCallChannel);
+
+            postJson(API_URL, payload);
+        } catch (Exception e) {
+            Log.w(TAG, "Heartbeat failed: " + e.getMessage());
+        }
+    }
+
+    public static void sendCallReport(
+            Context context,
+            String callerName,
+            String number,
+            String sipNumber,
+            String channel,
+            String direction,
+            String callTime,
+            String durationText,
+            long durationSec,
+            boolean isMissed
+    ) {
+        if (context == null) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("action", "call_report");
+            payload.put("device_id", IPDialFeatureStore.getDeviceId(context));
+            payload.put("device_model", safeDeviceModel());
+            payload.put("android_version", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
+            payload.put("app_version", BuildConfig.VERSION_NAME);
+            payload.put("caller_name", callerName == null ? "Unknown" : callerName);
+            payload.put("number", number == null ? "Unknown" : number);
+            payload.put("sip_number", sipNumber == null ? "" : sipNumber);
+            payload.put("channel", channel == null ? "SIP" : channel);
+            payload.put("direction", direction == null ? "Outgoing" : direction);
+            payload.put("call_time", callTime == null ? "" : callTime);
+            payload.put("duration_text", durationText == null ? "00:00" : durationText);
+            payload.put("duration_sec", Math.max(0L, durationSec));
+            payload.put("is_missed", isMissed ? 1 : 0);
+
+            postJson(API_URL, payload);
+        } catch (Exception e) {
+            Log.w(TAG, "Admin call report failed: " + e.getMessage());
+        }
+    }
+
+    private static void postJson(String url, JSONObject payload) throws Exception {
+        Request req = new Request.Builder()
+                .url(url)
+                .post(RequestBody.create(payload.toString(), JSON_MEDIA))
+                .header("Accept", "application/json")
+                .build();
+        try (Response resp = CLIENT.newCall(req).execute()) {
+            if (!resp.isSuccessful()) {
+                Log.w(TAG, "POST " + url + " HTTP " + resp.code());
+            }
+        }
+    }
+
+    private static String safeDeviceModel() {
+        String mfg = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim();
+        String mdl = Build.MODEL == null ? "" : Build.MODEL.trim();
+        if (mfg.isEmpty()) return mdl.isEmpty() ? "Android" : mdl;
+        if (mdl.toLowerCase(Locale.US).startsWith(mfg.toLowerCase(Locale.US))) return mdl;
+        return (mfg + " " + mdl).trim();
     }
 
     private static String fetchRaw(String url) {
