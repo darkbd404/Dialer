@@ -1,0 +1,247 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallMade
+import androidx.compose.material.icons.automirrored.rounded.CallMissed
+import androidx.compose.material.icons.automirrored.rounded.CallReceived
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.CallHistoryRecord
+import com.example.DialerUiState
+import com.example.formatDurationTimer
+import com.example.formatTimestampShort
+import com.example.ui.theme.*
+
+@Composable
+fun RecentsScreen(
+    state: DialerUiState,
+    onSelectFilter: (String) -> Unit,
+    onCallNumber: (String) -> Unit,
+    onClearHistory: () -> Unit
+) {
+    val filters = listOf("ALL" to "All", "SIM 1" to "SIM 1", "SIM 2" to "SIM 2", "SIP" to "SIP", "MISSED" to "Missed")
+    val filtered = state.history.filter { rec ->
+        when (state.historyFilter) {
+            "SIM 1" -> rec.channel.equals("SIM 1", ignoreCase = true)
+            "SIM 2" -> rec.channel.equals("SIM 2", ignoreCase = true)
+            "SIP" -> rec.channel.equals("SIP", ignoreCase = true)
+            "MISSED" -> rec.direction.equals("Missed", ignoreCase = true)
+            else -> true
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(
+                    text = "Recents",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "${state.history.size} call records",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (state.history.isNotEmpty()) {
+                TextButton(
+                    onClick = onClearHistory,
+                    modifier = Modifier.testTag("clear_history_button")
+                ) {
+                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Clear")
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filters) { (key, label) ->
+                FilterChip(
+                    selected = state.historyFilter == key,
+                    onClick = { onSelectFilter(key) },
+                    label = { Text(label) },
+                    shape = CircleShape
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (filtered.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.size(56.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "No Calls Yet",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Calls placed via SIM 1, SIM 2, or SIP appear here.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 18.dp)
+            ) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp
+                    ) {
+                        Column {
+                            filtered.forEachIndexed { idx, item ->
+                                RecentsRow(record = item, onCallClick = { onCallNumber(item.number) })
+                                if (idx < filtered.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 66.dp),
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentsRow(
+    record: CallHistoryRecord,
+    onCallClick: () -> Unit
+) {
+    val isMissed = record.direction.equals("Missed", ignoreCase = true)
+    val isIncoming = record.direction.equals("Incoming", ignoreCase = true)
+    val dirColor = when {
+        isMissed -> CrimsonAlert
+        isIncoming -> CyanSip
+        else -> EmeraldCall
+    }
+    val dirIcon = when {
+        isMissed -> Icons.AutoMirrored.Rounded.CallMissed
+        isIncoming -> Icons.AutoMirrored.Rounded.CallReceived
+        else -> Icons.AutoMirrored.Rounded.CallMade
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onCallClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(dirColor.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = dirIcon,
+                contentDescription = record.direction,
+                tint = dirColor,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = record.contactName.ifBlank { record.number },
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = if (record.contactName.isBlank()) JetBrainsMonoFontFamily else PlusJakartaFontFamily
+                    ),
+                    color = if (isMissed) CrimsonAlert else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                ChannelChipSmall(channel = record.channel)
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            val dur = if (record.durationSec > 0) " • ${formatDurationTimer(record.durationSec)}" else ""
+            Text(
+                text = "${record.direction} • ${formatTimestampShort(record.timestamp)}$dur",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        IconButton(
+            onClick = onCallClick,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(EmeraldCall.copy(alpha = 0.14f))
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Call,
+                contentDescription = "Call ${record.number}",
+                tint = EmeraldCall,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}

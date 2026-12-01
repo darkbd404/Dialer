@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-files-path name="recordings" path="SIPRecordings/" />
+    <external-files-path name="recordings_legacy" path="SIP_Recordings/" />
+</paths>

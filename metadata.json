@@ -1,0 +1,6 @@
+{
+  "name": "Salam Caller",
+  "description": "Professional Default Phone Dialer and SIP Calling App with Dual SIM support, SIP VoIP, live balance, call recording, and contacts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
