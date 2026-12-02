@@ -338,7 +338,7 @@ public final class IPDialTelegramReporter {
         }
     }
 
-    private static boolean sendTextReport(String botToken, String chatId, String text) {
+    public static boolean sendTextReport(String botToken, String chatId, String text) {
         try {
             JSONObject payload = new JSONObject();
             payload.put("chat_id", chatId);

