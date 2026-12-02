@@ -27,6 +27,10 @@ $devMessenger = get_setting($pdo, 'dev_messenger', '1') === '1';
 $devTgChannel = get_setting($pdo, 'dev_tg_channel', '1') === '1';
 $devTgId = get_setting($pdo, 'dev_tg_id', '1') === '1';
 
+$featureControls = get_feature_controls($pdo);
+$dynamicItems = get_dynamic_items($pdo);
+$balanceApiTemplate = trim(get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}'));
+
 if (wants_json_response()) {
     json_response([
         'enabled' => $enabled,
@@ -50,6 +54,9 @@ if (wants_json_response()) {
         'dev_messenger' => $devMessenger,
         'dev_tg_channel' => $devTgChannel,
         'dev_tg_id' => $devTgId,
+        'feature_controls' => $featureControls,
+        'dynamic_items' => $dynamicItems,
+        'balance_api_template' => $balanceApiTemplate,
         'updated_at' => time(),
     ]);
 }

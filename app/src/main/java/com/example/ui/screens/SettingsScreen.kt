@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Image
@@ -36,13 +39,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.DialerUiState
+import com.example.DynamicAppItem
 import com.example.IPDialFeatureStore
 import com.example.R
 import com.example.RecordingEntry
+import com.example.RemoteFeatureControl
 import com.example.SimDisplayInfo
 import com.example.SipAccountEntry
 import com.example.formatTimestampShort
 import com.example.ui.theme.*
+
+private data class ToolTileSpec(
+    val key: String,
+    val icon: ImageVector,
+    val badgeColor: Color,
+    val defaultTitle: String,
+    val defaultSubtitle: String,
+    val pillText: String,
+    val pillColor: Color,
+    val testTag: String,
+    val onOpen: () -> Unit
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,7 +101,18 @@ fun SettingsScreen(
     onCallDeveloperNumber: (String, String) -> Unit,
     onCheckForUpdates: () -> Unit,
     onUpdateNow: () -> Unit,
-    onTransferSipBalance: (String, String, String) -> Unit
+    onTransferSipBalance: (String, String, String) -> Unit,
+    onRechargeSipBalance: (String, String, String, String) -> Unit,
+    onAddBlacklist: (String, String) -> Unit,
+    onToggleBlacklist: (String, Boolean) -> Unit,
+    onRemoveBlacklist: (String) -> Unit,
+    onSaveCallForwarding: (Boolean, String, String, String) -> Unit,
+    onClearStatement: () -> Unit,
+    onTestBalanceApi: (String, String) -> Unit,
+    onSaveBalanceApi: (String, String) -> Unit,
+    onCallNumber: (String) -> Unit,
+    onOpenDynamicUrl: (String) -> Unit,
+    onShowStatusMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     var showSipAccountSheet by remember { mutableStateOf(false) }
@@ -94,6 +122,33 @@ fun SettingsScreen(
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showInstallGuideDialog by remember { mutableStateOf(false) }
     var showBalanceTransferDialog by remember { mutableStateOf(false) }
+    var showSipProfileSheet by remember { mutableStateOf(false) }
+    var showBalanceRechargeDialog by remember { mutableStateOf(false) }
+    var showBalanceApiDialog by remember { mutableStateOf(false) }
+    var showBlacklistSheet by remember { mutableStateOf(false) }
+    var showCallForwardingDialog by remember { mutableStateOf(false) }
+    var showStatementSheet by remember { mutableStateOf(false) }
+    var noticeDialogData by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+
+    fun featureCtrl(key: String): RemoteFeatureControl? = state.featureControls[key]
+    fun isFeatureEnabled(key: String): Boolean = featureCtrl(key)?.enabled ?: true
+    fun isFeatureMaint(key: String): Boolean = featureCtrl(key)?.maintenance ?: false
+    fun resolveTitle(key: String, fallback: String): String =
+        featureCtrl(key)?.customTitle?.ifBlank { fallback } ?: fallback
+    fun resolveSubtitle(key: String, fallback: String): String =
+        featureCtrl(key)?.customSubtitle?.ifBlank { fallback } ?: fallback
+    fun launchFeature(key: String, fallbackTitle: String, action: () -> Unit) {
+        val ctrl = featureCtrl(key)
+        if (ctrl?.maintenance == true) {
+            noticeDialogData = Triple(
+                resolveTitle(key, fallbackTitle),
+                ctrl.maintenanceMessage.ifBlank { "This feature is temporarily under maintenance. Please check back soon." },
+                true
+            )
+        } else {
+            action()
+        }
+    }
 
     val sim1 = state.simSlots.getOrNull(0) ?: SimDisplayInfo(0, "SIM 1", "", "Ready", "", false)
     val sim2 = state.simSlots.getOrNull(1) ?: SimDisplayInfo(1, "SIM 2", "", "Ready", "", false)
@@ -308,44 +363,242 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .clickable { showBalanceTransferDialog = true }
-                .testTag("open_balance_transfer_button"),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Row(
+        if (isFeatureEnabled("balance_transfer")) {
+            val transferMaint = isFeatureMaint("balance_transfer")
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable {
+                        launchFeature("balance_transfer", "SIP Balance Transfer") {
+                            showBalanceTransferDialog = true
+                        }
+                    }
+                    .testTag("open_balance_transfer_button"),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface
             ) {
-                SquircleBadge(icon = Icons.Rounded.CurrencyExchange, color = EmeraldCall)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "SIP Balance Transfer",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SquircleBadge(
+                        icon = Icons.Rounded.CurrencyExchange,
+                        color = if (transferMaint) AmberSim2 else EmeraldCall
                     )
-                    Text(
-                        text = if (state.balanceText.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = resolveTitle("balance_transfer", "SIP Balance Transfer"),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val defaultTransferSub = if (state.balanceText.isNotBlank()) {
                             "Available: ${state.balanceText} ${state.balanceCurrency}".trim()
                         } else {
                             "Send SIP credit to another user account"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        }
+                        Text(
+                            text = resolveSubtitle("balance_transfer", defaultTransferSub),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    StatusPill(
+                        text = if (transferMaint) "Maint" else "Transfer",
+                        color = if (transferMaint) AmberSim2 else EmeraldCall
                     )
                 }
-                StatusPill(text = "Transfer", color = EmeraldCall)
+            }
+        }
+
+        // SIP Tools & Services Grid (2 Columns - All Admin Controlled)
+        val sipTools = remember(
+            state.featureControls,
+            state.sipUsername,
+            state.sipRegistered,
+            state.balanceText,
+            state.balanceCurrency,
+            state.blacklist.size,
+            state.callForwardingEnabled,
+            state.callForwardingTarget,
+            state.accountStatement.size
+        ) {
+            listOf(
+                ToolTileSpec(
+                    key = "sip_profile",
+                    icon = Icons.Rounded.Badge,
+                    badgeColor = GoogleBlue,
+                    defaultTitle = "SIP Profile",
+                    defaultSubtitle = if (state.sipUsername.isNotBlank()) "${state.sipUsername}@${state.sipServer}" else "View VoIP account details",
+                    pillText = if (state.sipRegistered) "Online" else "Inspect",
+                    pillColor = if (state.sipRegistered) EmeraldCall else GoogleBlue,
+                    testTag = "open_sip_profile_tile",
+                    onOpen = { showSipProfileSheet = true }
+                ),
+                ToolTileSpec(
+                    key = "balance_show",
+                    icon = Icons.Rounded.Api,
+                    badgeColor = CyanSip,
+                    defaultTitle = "API to Balance Show",
+                    defaultSubtitle = if (state.balanceText.isNotBlank()) "Live: ${state.balanceText} ${state.balanceCurrency}".trim() else "Check live SIP balance API",
+                    pillText = if (state.isTestingBalanceApi) "Testing" else "Check",
+                    pillColor = CyanSip,
+                    testTag = "open_balance_api_tile",
+                    onOpen = { showBalanceApiDialog = true }
+                ),
+                ToolTileSpec(
+                    key = "balance_recharge",
+                    icon = Icons.Rounded.AddCard,
+                    badgeColor = EmeraldCall,
+                    defaultTitle = "Balance Recharge",
+                    defaultSubtitle = "Top-up via voucher PIN or Ref ID",
+                    pillText = "Top-Up",
+                    pillColor = EmeraldCall,
+                    testTag = "open_balance_recharge_tile",
+                    onOpen = { showBalanceRechargeDialog = true }
+                ),
+                ToolTileSpec(
+                    key = "account_statement",
+                    icon = Icons.Rounded.ReceiptLong,
+                    badgeColor = IndigoAccent,
+                    defaultTitle = "Account Statement",
+                    defaultSubtitle = "Calls, recharges & transfers",
+                    pillText = "${state.accountStatement.size} logs",
+                    pillColor = IndigoAccent,
+                    testTag = "open_account_statement_tile",
+                    onOpen = { showStatementSheet = true }
+                ),
+                ToolTileSpec(
+                    key = "blacklist",
+                    icon = Icons.Rounded.Block,
+                    badgeColor = CrimsonAlert,
+                    defaultTitle = "Blacklist",
+                    defaultSubtitle = "Block spam or unwanted numbers",
+                    pillText = "${state.blacklist.count { it.enabled }} blocked",
+                    pillColor = if (state.blacklist.any { it.enabled }) CrimsonAlert else CobaltPrimary,
+                    testTag = "open_blacklist_tile",
+                    onOpen = { showBlacklistSheet = true }
+                ),
+                ToolTileSpec(
+                    key = "call_forwarding",
+                    icon = Icons.Rounded.PhoneForwarded,
+                    badgeColor = AmberSim2,
+                    defaultTitle = "Call Forwarding",
+                    defaultSubtitle = if (state.callForwardingEnabled && state.callForwardingTarget.isNotBlank()) {
+                        "-> ${state.callForwardingTarget}"
+                    } else {
+                        "Redirect calls automatically"
+                    },
+                    pillText = if (state.callForwardingEnabled) "Active" else "Off",
+                    pillColor = if (state.callForwardingEnabled) EmeraldCall else AmberSim2,
+                    testTag = "open_call_forwarding_tile",
+                    onOpen = { showCallForwardingDialog = true }
+                )
+            ).filter { isFeatureEnabled(it.key) }
+        }
+
+        if (sipTools.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(20.dp))
+            SettingsGroupTitle("SIP Tools & Account Services")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                sipTools.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { spec ->
+                            val maint = isFeatureMaint(spec.key)
+                            val title = resolveTitle(spec.key, spec.defaultTitle)
+                            SettingsGridTile(
+                                icon = spec.icon,
+                                badgeColor = if (maint) AmberSim2 else spec.badgeColor,
+                                title = title,
+                                subtitle = resolveSubtitle(spec.key, spec.defaultSubtitle),
+                                pillText = if (maint) "Maint" else spec.pillText,
+                                pillColor = if (maint) AmberSim2 else spec.pillColor,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag(spec.testTag),
+                                onClick = { launchFeature(spec.key, spec.defaultTitle, spec.onOpen) }
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dynamic Admin-Added Tools / System Items Grid (OTA editable/deletable without app reinstall)
+        val enabledDynamic = remember(state.dynamicItems) {
+            state.dynamicItems.filter { it.enabled }
+        }
+        if (enabledDynamic.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(20.dp))
+            SettingsGroupTitle("Services & Custom Tools")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                enabledDynamic.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { item ->
+                            val tint = if (item.inMaintenance) AmberSim2
+                            else parseDynamicColorHex(item.colorHex, GoogleBlue)
+                            SettingsGridTile(
+                                icon = resolveDynamicIcon(item.iconName),
+                                badgeColor = tint,
+                                title = item.title,
+                                subtitle = item.subtitle.ifBlank { item.actionType.replace('_', ' ') },
+                                pillText = if (item.inMaintenance) "Maint" else "Open",
+                                pillColor = tint,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dynamic_item_${item.id}"),
+                                onClick = {
+                                    if (item.inMaintenance) {
+                                        noticeDialogData = Triple(
+                                            item.title,
+                                            item.maintenanceMessage.ifBlank { "This tool is temporarily under maintenance." },
+                                            true
+                                        )
+                                    } else {
+                                        when (item.actionType.lowercase()) {
+                                            "open_url" -> onOpenDynamicUrl(item.actionValue)
+                                            "dial" -> {
+                                                if (item.actionValue.isNotBlank()) onCallNumber(item.actionValue)
+                                            }
+                                            "balance_api" -> showBalanceApiDialog = true
+                                            "sip_profile" -> showSipProfileSheet = true
+                                            "balance_recharge" -> showBalanceRechargeDialog = true
+                                            "blacklist" -> showBlacklistSheet = true
+                                            "call_forwarding" -> showCallForwardingDialog = true
+                                            "statement" -> showStatementSheet = true
+                                            else -> {
+                                                noticeDialogData = Triple(
+                                                    item.title,
+                                                    item.actionValue.ifBlank { item.subtitle.ifBlank { "Active service" } },
+                                                    false
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         }
 
@@ -449,16 +702,21 @@ fun SettingsScreen(
                     onCheckedChange = onToggleAutoRecord,
                     modifier = Modifier.weight(1f)
                 )
-                SettingsGridTile(
-                    icon = Icons.Rounded.GraphicEq,
-                    badgeColor = EmeraldCall,
-                    title = "Recordings Vault",
-                    subtitle = "Play, Share & Drive",
-                    pillText = "${state.recordings.size} files",
-                    pillColor = EmeraldCall,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showRecordingsSheet = true }
-                )
+                if (isFeatureEnabled("recordings_vault")) {
+                    val recMaint = isFeatureMaint("recordings_vault")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.GraphicEq,
+                        badgeColor = if (recMaint) AmberSim2 else EmeraldCall,
+                        title = resolveTitle("recordings_vault", "Recordings Vault"),
+                        subtitle = resolveSubtitle("recordings_vault", "Play, Share & Drive"),
+                        pillText = if (recMaint) "Maint" else "${state.recordings.size} files",
+                        pillColor = if (recMaint) AmberSim2 else EmeraldCall,
+                        modifier = Modifier.weight(1f),
+                        onClick = { launchFeature("recordings_vault", "Recordings Vault") { showRecordingsSheet = true } }
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
             }
 
             Row(
@@ -497,31 +755,51 @@ fun SettingsScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SettingsGridTile(
-                    icon = Icons.Rounded.NetworkCheck,
-                    badgeColor = CyanSip,
-                    title = "VoIP Diagnostics",
-                    subtitle = "Test SIP connection & ping",
-                    pillText = "Run Test",
-                    pillColor = CyanSip,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showDiagnosticsDialog = true }
-                )
-                SettingsGridTile(
-                    icon = Icons.Rounded.Security,
-                    badgeColor = EmeraldCall,
-                    title = "Safe Install Guide",
-                    subtitle = "Bypass Play Protect warning",
-                    pillText = "Guide",
-                    pillColor = EmeraldCall,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showInstallGuideDialog = true }
-                )
+            if (isFeatureEnabled("voip_diagnostics") || isFeatureEnabled("install_guide")) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (isFeatureEnabled("voip_diagnostics")) {
+                        val diagMaint = isFeatureMaint("voip_diagnostics")
+                        SettingsGridTile(
+                            icon = Icons.Rounded.NetworkCheck,
+                            badgeColor = if (diagMaint) AmberSim2 else CyanSip,
+                            title = resolveTitle("voip_diagnostics", "VoIP Diagnostics"),
+                            subtitle = resolveSubtitle("voip_diagnostics", "Test SIP connection & ping"),
+                            pillText = if (diagMaint) "Maint" else "Run Test",
+                            pillColor = if (diagMaint) AmberSim2 else CyanSip,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                launchFeature("voip_diagnostics", "VoIP Diagnostics") {
+                                    showDiagnosticsDialog = true
+                                }
+                            }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    if (isFeatureEnabled("install_guide")) {
+                        val guideMaint = isFeatureMaint("install_guide")
+                        SettingsGridTile(
+                            icon = Icons.Rounded.Security,
+                            badgeColor = if (guideMaint) AmberSim2 else EmeraldCall,
+                            title = resolveTitle("install_guide", "Safe Install Guide"),
+                            subtitle = resolveSubtitle("install_guide", "Bypass Play Protect warning"),
+                            pillText = if (guideMaint) "Maint" else "Guide",
+                            pillColor = if (guideMaint) AmberSim2 else EmeraldCall,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                launchFeature("install_guide", "Safe Install Guide") {
+                                    showInstallGuideDialog = true
+                                }
+                            }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
 
@@ -860,6 +1138,85 @@ fun SettingsScreen(
             onExport = onExportRecording,
             onDelete = onDeleteRecording,
             onDismiss = { showRecordingsSheet = false }
+        )
+    }
+
+    if (showSipProfileSheet) {
+        SipProfileSheet(
+            state = state,
+            onCopyUri = { uri ->
+                try {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("SIP URI", uri))
+                    onShowStatusMessage("Copied SIP URI to clipboard")
+                } catch (_: Exception) {}
+            },
+            onRefreshBalance = onRefreshBalance,
+            onOpenSipEditor = {
+                showSipProfileSheet = false
+                showSipAccountSheet = true
+            },
+            onSwitchAccount = { acctId ->
+                onSwitchSipAccount(acctId)
+            },
+            onDismiss = { showSipProfileSheet = false }
+        )
+    }
+
+    if (showBalanceRechargeDialog) {
+        BalanceRechargeDialog(
+            state = state,
+            onRecharge = onRechargeSipBalance,
+            onDismiss = { showBalanceRechargeDialog = false }
+        )
+    }
+
+    if (showBalanceApiDialog) {
+        BalanceApiTesterDialog(
+            state = state,
+            onTestApi = onTestBalanceApi,
+            onSaveApi = onSaveBalanceApi,
+            onDismiss = { showBalanceApiDialog = false }
+        )
+    }
+
+    if (showBlacklistSheet) {
+        BlacklistSheet(
+            blacklist = state.blacklist,
+            onAdd = onAddBlacklist,
+            onToggle = onToggleBlacklist,
+            onRemove = onRemoveBlacklist,
+            onDismiss = { showBlacklistSheet = false }
+        )
+    }
+
+    if (showCallForwardingDialog) {
+        CallForwardingDialog(
+            enabled = state.callForwardingEnabled,
+            mode = state.callForwardingMode,
+            target = state.callForwardingTarget,
+            channel = state.callForwardingChannel,
+            sim1Title = sim1.displayTitle,
+            sim2Title = sim2.displayTitle,
+            onSave = onSaveCallForwarding,
+            onDismiss = { showCallForwardingDialog = false }
+        )
+    }
+
+    if (showStatementSheet) {
+        AccountStatementSheet(
+            entries = state.accountStatement,
+            onClear = onClearStatement,
+            onDismiss = { showStatementSheet = false }
+        )
+    }
+
+    noticeDialogData?.let { (title, body, isMaint) ->
+        DynamicToolNoticeDialog(
+            title = title,
+            body = body,
+            isMaintenance = isMaint,
+            onDismiss = { noticeDialogData = null }
         )
     }
 }

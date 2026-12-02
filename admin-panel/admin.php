@@ -153,6 +153,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_setting($pdo, 'feature_messaging_enabled', $msgOk);
             set_setting($pdo, 'feature_force_record', $forceRec);
 
+            $balTpl = trim((string)($_POST['balance_api_template'] ?? ''));
+            if ($balTpl !== '') {
+                set_setting($pdo, 'balance_api_template', $balTpl);
+            }
+
+            $fcPostedEnabled = is_array($_POST['fc_enabled'] ?? null) ? $_POST['fc_enabled'] : [];
+            $fcPostedMaint = is_array($_POST['fc_maint'] ?? null) ? $_POST['fc_maint'] : [];
+            $fcPostedTitle = is_array($_POST['fc_title'] ?? null) ? $_POST['fc_title'] : [];
+            $fcPostedSub = is_array($_POST['fc_subtitle'] ?? null) ? $_POST['fc_subtitle'] : [];
+            $fcPostedMaintMsg = is_array($_POST['fc_maint_msg'] ?? null) ? $_POST['fc_maint_msg'] : [];
+            $newFc = [];
+            foreach (default_feature_controls() as $key => $def) {
+                $newFc[$key] = [
+                    'label' => (string)$def['label'],
+                    'enabled' => !empty($fcPostedEnabled[$key]),
+                    'maintenance' => !empty($fcPostedMaint[$key]),
+                    'title' => substr(trim((string)($fcPostedTitle[$key] ?? '')), 0, 80),
+                    'subtitle' => substr(trim((string)($fcPostedSub[$key] ?? '')), 0, 140),
+                    'maintenance_msg' => substr(trim((string)($fcPostedMaintMsg[$key] ?? '')), 0, 260),
+                ];
+            }
+            set_setting($pdo, 'feature_controls_json', json_encode($newFc, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}');
+
             $devKeys = [
                 'dev_about_enabled', 'dev_mobile_call', 'dev_ip_call_1', 'dev_ip_call_2',
                 'dev_mail', 'dev_gmail', 'dev_facebook', 'dev_messenger', 'dev_tg_channel', 'dev_tg_id'
@@ -160,7 +183,80 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             foreach ($devKeys as $dk) {
                 set_setting($pdo, $dk, !empty($_POST[$dk]) ? '1' : '0');
             }
-            $flash = 'App features and Developer About controls saved and synced.';
+            $flash = 'All app item controls, maintenance modes, balance API template & Developer icons saved and synced!';
+        } elseif ($act === 'save_dynamic_item') {
+            $itemId = max(0, (int)($_POST['item_id'] ?? 0));
+            $dTitle = substr(trim((string)($_POST['dyn_title'] ?? '')), 0, 80);
+            $dSub = substr(trim((string)($_POST['dyn_subtitle'] ?? '')), 0, 160);
+            $dIcon = preg_replace('/[^a-zA-Z0-9_-]/', '', trim((string)($_POST['dyn_icon'] ?? 'star'))) ?: 'star';
+            $dColor = trim((string)($_POST['dyn_color'] ?? '#0B57D0'));
+            if (!preg_match('/^#[0-9A-Fa-f]{6}$/', $dColor)) {
+                $dColor = '#0B57D0';
+            }
+            $dActionType = preg_replace('/[^a-zA-Z0-9_]/', '', trim((string)($_POST['dyn_action_type'] ?? 'notice'))) ?: 'notice';
+            $dActionVal = substr(trim((string)($_POST['dyn_action_value'] ?? '')), 0, 500);
+            $dMaintMsg = substr(trim((string)($_POST['dyn_maint_msg'] ?? '')), 0, 260);
+            $dSort = (int)($_POST['dyn_sort'] ?? 100);
+            $dEnabled = !empty($_POST['dyn_enabled']) ? 1 : 0;
+            $dMaint = !empty($_POST['dyn_maint']) ? 1 : 0;
+
+            if ($dTitle === '') {
+                $flash = 'Dynamic tool title is required.';
+                $flashType = 'err';
+            } elseif ($dActionType === 'open_url' && sanitize_http_url($dActionVal) === '') {
+                $flash = 'Please enter a valid http:// or https:// URL for Open URL action.';
+                $flashType = 'err';
+            } else {
+                $nowTs = time();
+                if ($itemId > 0) {
+                    $stmt = $pdo->prepare('
+                        UPDATE app_dynamic_items SET
+                            title = ?, subtitle = ?, icon_name = ?, color_hex = ?,
+                            action_type = ?, action_value = ?, maintenance_msg = ?,
+                            is_enabled = ?, in_maintenance = ?, sort_order = ?, updated_at = ?
+                        WHERE id = ?
+                    ');
+                    $stmt->execute([
+                        $dTitle, $dSub, $dIcon, $dColor,
+                        $dActionType, $dActionVal, $dMaintMsg,
+                        $dEnabled, $dMaint, $dSort, $nowTs, $itemId
+                    ]);
+                    $flash = "Updated app item \"{$dTitle}\" (live on all devices).";
+                } else {
+                    $stmt = $pdo->prepare('
+                        INSERT INTO app_dynamic_items (
+                            title, subtitle, icon_name, color_hex,
+                            action_type, action_value, maintenance_msg,
+                            is_enabled, in_maintenance, sort_order, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ');
+                    $stmt->execute([
+                        $dTitle, $dSub, $dIcon, $dColor,
+                        $dActionType, $dActionVal, $dMaintMsg,
+                        $dEnabled, $dMaint, $dSort, $nowTs, $nowTs
+                    ]);
+                    $flash = "Added new app item \"{$dTitle}\" (live on all devices without app reinstall).";
+                }
+            }
+        } elseif ($act === 'toggle_dynamic_item') {
+            $itemId = max(0, (int)($_POST['item_id'] ?? 0));
+            $field = (string)($_POST['field'] ?? 'enabled');
+            $val = !empty($_POST['val']) ? 1 : 0;
+            if ($itemId > 0) {
+                if ($field === 'maintenance') {
+                    $pdo->prepare('UPDATE app_dynamic_items SET in_maintenance = ?, updated_at = ? WHERE id = ?')->execute([$val, time(), $itemId]);
+                    $flash = $val ? 'Dynamic item put into Maintenance Mode.' : 'Dynamic item Maintenance Mode cleared.';
+                } else {
+                    $pdo->prepare('UPDATE app_dynamic_items SET is_enabled = ?, updated_at = ? WHERE id = ?')->execute([$val, time(), $itemId]);
+                    $flash = $val ? 'Dynamic item turned ON.' : 'Dynamic item turned OFF.';
+                }
+            }
+        } elseif ($act === 'delete_dynamic_item') {
+            $itemId = max(0, (int)($_POST['item_id'] ?? 0));
+            if ($itemId > 0) {
+                $pdo->prepare('DELETE FROM app_dynamic_items WHERE id = ?')->execute([$itemId]);
+                $flash = 'Dynamic app item deleted.';
+            }
         } elseif ($act === 'toggle_device_block') {
             $targetDev = trim((string)($_POST['target_device_id'] ?? ''));
             $blockVal = !empty($_POST['block_state']) ? 1 : 0;
@@ -847,6 +943,10 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $devTgChannel = get_setting($pdo, 'dev_tg_channel', '1') === '1';
         $devTgId = get_setting($pdo, 'dev_tg_id', '1') === '1';
 
+        $featureControls = get_feature_controls($pdo);
+        $dynamicItemsList = get_dynamic_items($pdo);
+        $balanceApiTemplate = get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}');
+
         $tgBotToken = get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE');
         $tgChatId = get_setting($pdo, 'tg_chat_id', '5916486983');
         $tgRelayConfigured = ($tgBotToken !== '' && $tgChatId !== '');
@@ -1493,6 +1593,51 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     </div>
 
                     <div style="border-top:1px solid var(--border); padding-top:14px; margin:14px 0;">
+                        <div style="font-size:13px; font-weight:800; color:var(--cyan); margin-bottom:8px; display:flex; align-items:center; gap:8px;">
+                            <?= icon_svg('wallet', 16) ?>
+                            <span>Remote Live Balance API Template (Used by API to Balance Show &amp; Auto Sync)</span>
+                        </div>
+                        <input type="text" name="balance_api_template" value="<?= h($balanceApiTemplate) ?>" placeholder="https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}" class="mono">
+                        <div style="font-size:11.5px; color:var(--muted); margin-top:-6px; margin-bottom:10px;">
+                            Supported placeholders: <span class="mono">{domain}</span>, <span class="mono">{user}</span>, <span class="mono">{port}</span>, <span class="mono">{pass}</span> — updated over-the-air without reinstalling the app.
+                        </div>
+                    </div>
+
+                    <div style="border-top:1px solid var(--border); padding-top:14px; margin:14px 0;">
+                        <div style="font-size:13px; font-weight:800; color:var(--indigo); margin-bottom:10px; display:flex; align-items:center; gap:8px;">
+                            <?= icon_svg('sliders', 16) ?>
+                            <span>Per-Item Function Switch, Maintenance Mode &amp; Title Editor (All App Items)</span>
+                        </div>
+                        <div class="grid-2">
+                            <?php foreach ($featureControls as $fKey => $fCfg): ?>
+                                <div style="background:var(--surface-soft); border:1px solid var(--border); border-radius:16px; padding:12px;">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+                                        <div>
+                                            <strong style="font-size:13.5px;"><?= h((string)$fCfg['label']) ?></strong>
+                                            <div class="mono" style="font-size:11px; color:var(--muted);"><?= h($fKey) ?></div>
+                                        </div>
+                                        <div style="display:flex; gap:10px; align-items:center;">
+                                            <label style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:12px; color:var(--emerald); cursor:pointer;">
+                                                <input type="checkbox" name="fc_enabled[<?= h($fKey) ?>]" value="1" <?= !empty($fCfg['enabled']) ? 'checked' : '' ?> style="width:auto; margin:0;">
+                                                <span>ON</span>
+                                            </label>
+                                            <label style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:12px; color:var(--amber); cursor:pointer;">
+                                                <input type="checkbox" name="fc_maint[<?= h($fKey) ?>]" value="1" <?= !empty($fCfg['maintenance']) ? 'checked' : '' ?> style="width:auto; margin:0;">
+                                                <span>Maint</span>
+                                            </label>
+                                        </div>
+                                    </div>
+                                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                                        <input type="text" name="fc_title[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['title'] ?? '')) ?>" placeholder="Custom Title (optional)" style="margin-bottom:0; font-size:12px; padding:7px 9px;">
+                                        <input type="text" name="fc_subtitle[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['subtitle'] ?? '')) ?>" placeholder="Custom Subtitle (optional)" style="margin-bottom:0; font-size:12px; padding:7px 9px;">
+                                    </div>
+                                    <input type="text" name="fc_maint_msg[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['maintenance_msg'] ?? '')) ?>" placeholder="Maintenance message when locked..." style="margin-top:8px; margin-bottom:0; font-size:12px; padding:7px 9px;">
+                                </div>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+
+                    <div style="border-top:1px solid var(--border); padding-top:14px; margin:14px 0;">
                         <div style="font-size:13px; font-weight:800; color:var(--blue); margin-bottom:10px; display:flex; align-items:center; gap:8px;">
                             <?= icon_svg('user', 16) ?>
                             <span>Developer &amp; About Icons Control (Toggle ON / OFF inside App Settings)</span>
@@ -1571,8 +1716,185 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         </div>
                     </div>
 
-                    <button class="btn" type="submit"><?= icon_svg('sliders', 15) ?> Apply Feature &amp; Developer Controls</button>
+                    <button class="btn" type="submit"><?= icon_svg('sliders', 15) ?> Apply All Feature, Item &amp; Developer Controls</button>
                 </form>
+            </div>
+
+            <!-- Dynamic OTA App Tools & System Items Builder (Add / Edit / Delete without Reinstalling App) -->
+            <div class="grid-2" style="margin-top:16px;">
+                <div class="card" id="dynItemFormCard">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('grid', 20) ?></span>
+                            <div>
+                                <h2 id="dynFormHeading">Add / Edit App Function Item</h2>
+                                <small>Push new tools or buttons directly to user app without APK reinstall</small>
+                            </div>
+                        </div>
+                        <button type="button" class="btn btn-soft btn-sm" onclick="resetDynamicForm()">+ New Item</button>
+                    </div>
+                    <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="save_dynamic_item">
+                        <input type="hidden" name="item_id" id="dynItemId" value="0">
+
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                            <div>
+                                <label>Function Title *</label>
+                                <input type="text" name="dyn_title" id="dynTitle" placeholder="e.g. Support Portal" required>
+                            </div>
+                            <div>
+                                <label>Subtitle</label>
+                                <input type="text" name="dyn_subtitle" id="dynSubtitle" placeholder="e.g. 24/7 Reseller Desk">
+                            </div>
+                        </div>
+
+                        <div style="display:grid; grid-template-columns:1fr 1fr 90px; gap:10px;">
+                            <div>
+                                <label>Icon</label>
+                                <select name="dyn_icon" id="dynIcon">
+                                    <option value="star">Star</option>
+                                    <option value="globe">Globe / Web</option>
+                                    <option value="phone">Phone</option>
+                                    <option value="wallet">Wallet / Balance</option>
+                                    <option value="card">Recharge Card</option>
+                                    <option value="shield">Shield</option>
+                                    <option value="settings">Tools / Gear</option>
+                                    <option value="info">Info Notice</option>
+                                    <option value="bell">Bell / Alert</option>
+                                    <option value="download">Download</option>
+                                    <option value="link">Link / URL</option>
+                                    <option value="statement">Statement</option>
+                                    <option value="forward">Call Forward</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Color</label>
+                                <select name="dyn_color" id="dynColor">
+                                    <option value="#0B57D0">Google Blue</option>
+                                    <option value="#1E8E3E">Emerald Green</option>
+                                    <option value="#00838F">Cyan</option>
+                                    <option value="#E37400">Amber Orange</option>
+                                    <option value="#D93025">Crimson Red</option>
+                                    <option value="#5E5CE6">Indigo</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Order</label>
+                                <input type="number" name="dyn_sort" id="dynSort" value="100">
+                            </div>
+                        </div>
+
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                            <div>
+                                <label>Action Type</label>
+                                <select name="dyn_action_type" id="dynActionType">
+                                    <option value="open_url">Open URL in Browser</option>
+                                    <option value="dial">Dial Phone / SIP Number</option>
+                                    <option value="notice">Show Notice Popup</option>
+                                    <option value="balance_api">Open Balance API Show</option>
+                                    <option value="sip_profile">Open SIP Profile</option>
+                                    <option value="balance_recharge">Open Balance Recharge</option>
+                                    <option value="blacklist">Open Blacklist</option>
+                                    <option value="call_forwarding">Open Call Forwarding</option>
+                                    <option value="statement">Open Account Statement</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Action Value (URL / Number / Message)</label>
+                                <input type="text" name="dyn_action_value" id="dynActionValue" placeholder="https://... or 096... or message">
+                            </div>
+                        </div>
+
+                        <label>Maintenance Message (Shown if Maintenance ON)</label>
+                        <input type="text" name="dyn_maint_msg" id="dynMaintMsg" placeholder="Optional maintenance notice text">
+
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span>Enabled (Visible)</span>
+                                <input type="checkbox" name="dyn_enabled" id="dynEnabled" value="1" checked>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span>Maintenance Mode</span>
+                                <input type="checkbox" name="dyn_maint" id="dynMaint" value="1">
+                            </label>
+                        </div>
+
+                        <button class="btn btn-green" type="submit" style="width:100%;" id="dynSubmitBtn"><?= icon_svg('grid', 15) ?> Save Dynamic App Item</button>
+                    </form>
+                </div>
+
+                <div class="card">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--blue);"><?= icon_svg('list', 20) ?></span>
+                            <div>
+                                <h2>Live Dynamic App Items</h2>
+                                <small>Edit, toggle ON/OFF, Maintenance, or Delete any custom item</small>
+                            </div>
+                        </div>
+                        <span class="pill pill-blue"><?= count($dynamicItemsList) ?> Items</span>
+                    </div>
+
+                    <?php if (empty($dynamicItemsList)): ?>
+                        <div style="text-align:center; padding:28px 14px; color:var(--muted); background:var(--surface-soft); border-radius:16px;">
+                            No custom app items created yet. Use the form on the left to add new tools, portals, or services over the air.
+                        </div>
+                    <?php else: ?>
+                        <div style="display:flex; flex-direction:column; gap:10px; max-height:540px; overflow-y:auto;">
+                            <?php foreach ($dynamicItemsList as $dItem):
+                                $dOn = !empty($dItem['is_enabled']);
+                                $dM = !empty($dItem['in_maintenance']);
+                            ?>
+                                <div style="background:var(--surface-soft); border:1px solid var(--border); border-radius:16px; padding:12px;">
+                                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                                        <div style="min-width:0;">
+                                            <div style="font-weight:800; font-size:14px; display:flex; align-items:center; gap:6px;">
+                                                <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:<?= h((string)$dItem['color_hex']) ?>;"></span>
+                                                <span><?= h((string)$dItem['title']) ?></span>
+                                            </div>
+                                            <div style="font-size:12px; color:var(--muted); margin-top:2px;">
+                                                <?= h((string)($dItem['subtitle'] ?: $dItem['action_type'])) ?>
+                                                <?php if ((string)$dItem['action_value'] !== ''): ?>
+                                                    • <span class="mono"><?= h((string)$dItem['action_value']) ?></span>
+                                                <?php endif; ?>
+                                            </div>
+                                        </div>
+                                        <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+                                            <span class="pill <?= $dOn ? 'pill-green' : 'pill-gray' ?>"><?= $dOn ? 'ON' : 'OFF' ?></span>
+                                            <?php if ($dM): ?><span class="pill pill-amber">MAINT</span><?php endif; ?>
+                                        </div>
+                                    </div>
+                                    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">
+                                        <button type="button" class="btn btn-soft btn-sm" onclick="editDynamicItem(<?= (int)$dItem['id'] ?>)">Edit</button>
+                                        <form method="post" style="margin:0;">
+                                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                            <input type="hidden" name="act" value="toggle_dynamic_item">
+                                            <input type="hidden" name="item_id" value="<?= (int)$dItem['id'] ?>">
+                                            <input type="hidden" name="field" value="enabled">
+                                            <input type="hidden" name="val" value="<?= $dOn ? '0' : '1' ?>">
+                                            <button type="submit" class="btn btn-outline btn-sm"><?= $dOn ? 'Turn OFF' : 'Turn ON' ?></button>
+                                        </form>
+                                        <form method="post" style="margin:0;">
+                                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                            <input type="hidden" name="act" value="toggle_dynamic_item">
+                                            <input type="hidden" name="item_id" value="<?= (int)$dItem['id'] ?>">
+                                            <input type="hidden" name="field" value="maintenance">
+                                            <input type="hidden" name="val" value="<?= $dM ? '0' : '1' ?>">
+                                            <button type="submit" class="btn btn-amber btn-sm"><?= $dM ? 'End Maint' : 'Maint ON' ?></button>
+                                        </form>
+                                        <form method="post" style="margin:0;" onsubmit="return confirm('Delete this custom app item?');">
+                                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                            <input type="hidden" name="act" value="delete_dynamic_item">
+                                            <input type="hidden" name="item_id" value="<?= (int)$dItem['id'] ?>">
+                                            <button type="submit" class="btn btn-red btn-sm"><?= icon_svg('trash', 13) ?> Delete</button>
+                                        </form>
+                                    </div>
+                                </div>
+                            <?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
+                </div>
             </div>
         </section>
 
@@ -2177,6 +2499,42 @@ setTimeout(function () {
         window.location.reload();
     }
 }, 20000);
+
+var DYNAMIC_ITEMS_LIST = <?= json_encode($dynamicItemsList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?: '[]' ?>;
+function editDynamicItem(id) {
+    var item = DYNAMIC_ITEMS_LIST.find(function (x) { return Number(x.id) === Number(id); });
+    if (!item) return;
+    document.getElementById('dynItemId').value = item.id;
+    document.getElementById('dynTitle').value = item.title || '';
+    document.getElementById('dynSubtitle').value = item.subtitle || '';
+    document.getElementById('dynIcon').value = item.icon_name || 'star';
+    document.getElementById('dynColor').value = item.color_hex || '#0B57D0';
+    document.getElementById('dynSort').value = item.sort_order || 100;
+    document.getElementById('dynActionType').value = item.action_type || 'notice';
+    document.getElementById('dynActionValue').value = item.action_value || '';
+    document.getElementById('dynMaintMsg').value = item.maintenance_msg || '';
+    document.getElementById('dynEnabled').checked = Number(item.is_enabled) === 1;
+    document.getElementById('dynMaint').checked = Number(item.in_maintenance) === 1;
+    document.getElementById('dynFormHeading').textContent = 'Edit Item #' + item.id;
+    document.getElementById('dynSubmitBtn').textContent = 'Update Dynamic Item #' + item.id;
+    var card = document.getElementById('dynItemFormCard');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function resetDynamicForm() {
+    document.getElementById('dynItemId').value = '0';
+    document.getElementById('dynTitle').value = '';
+    document.getElementById('dynSubtitle').value = '';
+    document.getElementById('dynIcon').value = 'star';
+    document.getElementById('dynColor').value = '#0B57D0';
+    document.getElementById('dynSort').value = '100';
+    document.getElementById('dynActionType').value = 'open_url';
+    document.getElementById('dynActionValue').value = '';
+    document.getElementById('dynMaintMsg').value = '';
+    document.getElementById('dynEnabled').checked = true;
+    document.getElementById('dynMaint').checked = false;
+    document.getElementById('dynFormHeading').textContent = 'Add / Edit App Function Item';
+    document.getElementById('dynSubmitBtn').textContent = 'Save Dynamic App Item';
+}
 </script>
 <?php endif; ?>
 </body>

@@ -172,10 +172,29 @@ function init_schema(PDO $pdo): void
         );
     ");
 
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS app_dynamic_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            subtitle TEXT NOT NULL DEFAULT '',
+            icon_name TEXT NOT NULL DEFAULT 'star',
+            color_hex TEXT NOT NULL DEFAULT '#0B57D0',
+            action_type TEXT NOT NULL DEFAULT 'notice',
+            action_value TEXT NOT NULL DEFAULT '',
+            maintenance_msg TEXT NOT NULL DEFAULT '',
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            in_maintenance INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 100,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+    ");
+
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_reports_device ON call_reports(device_serial, id DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen_at DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_contacts_device ON device_contacts(device_id, contact_name);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sip_accounts_device ON device_sip_accounts(device_id, is_active DESC, id DESC);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_dynamic_items_sort ON app_dynamic_items(sort_order ASC, id ASC);');
 
     $defaults = [
         'maintenance_enabled' => '0',
@@ -196,6 +215,8 @@ function init_schema(PDO $pdo): void
         'feature_sim_enabled' => '1',
         'feature_messaging_enabled' => '1',
         'feature_force_record' => '0',
+        'balance_api_template' => 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
+        'feature_controls_json' => json_encode(default_feature_controls(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}',
         'dev_about_enabled' => '1',
         'dev_mobile_call' => '1',
         'dev_ip_call_1' => '1',
@@ -214,6 +235,81 @@ function init_schema(PDO $pdo): void
     foreach ($defaults as $k => $v) {
         $stmt->execute([$k, $v]);
     }
+}
+
+function default_feature_controls(): array
+{
+    $defs = [
+        'sip_profile' => 'SIP Profile',
+        'balance_show' => 'API to Balance Show',
+        'balance_recharge' => 'Balance Recharge',
+        'balance_transfer' => 'SIP Balance Transfer',
+        'account_statement' => 'Account Statement',
+        'blacklist' => 'Blacklist',
+        'call_forwarding' => 'Call Forwarding',
+        'recordings_vault' => 'Recordings Vault',
+        'voip_diagnostics' => 'VoIP Diagnostics',
+        'install_guide' => 'Safe Install Guide',
+    ];
+    $out = [];
+    foreach ($defs as $key => $label) {
+        $out[$key] = [
+            'label' => $label,
+            'enabled' => true,
+            'maintenance' => false,
+            'title' => '',
+            'subtitle' => '',
+            'maintenance_msg' => '',
+        ];
+    }
+    return $out;
+}
+
+function get_feature_controls(PDO $pdo): array
+{
+    $defaults = default_feature_controls();
+    $raw = get_setting($pdo, 'feature_controls_json', '{}');
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) {
+        $decoded = [];
+    }
+    $result = [];
+    foreach ($defaults as $key => $def) {
+        $cur = is_array($decoded[$key] ?? null) ? $decoded[$key] : [];
+        $result[$key] = [
+            'label' => (string)$def['label'],
+            'enabled' => array_key_exists('enabled', $cur) ? (bool)$cur['enabled'] : true,
+            'maintenance' => array_key_exists('maintenance', $cur) ? (bool)$cur['maintenance'] : false,
+            'title' => trim((string)($cur['title'] ?? '')),
+            'subtitle' => trim((string)($cur['subtitle'] ?? '')),
+            'maintenance_msg' => trim((string)($cur['maintenance_msg'] ?? '')),
+        ];
+    }
+    return $result;
+}
+
+function get_dynamic_items(PDO $pdo): array
+{
+    $rows = $pdo->query('SELECT id, title, subtitle, icon_name, color_hex, action_type, action_value, maintenance_msg, is_enabled, in_maintenance, sort_order, created_at, updated_at FROM app_dynamic_items ORDER BY sort_order ASC, id ASC')->fetchAll();
+    $out = [];
+    foreach ($rows as $row) {
+        $out[] = [
+            'id' => (int)$row['id'],
+            'title' => (string)$row['title'],
+            'subtitle' => (string)$row['subtitle'],
+            'icon_name' => (string)$row['icon_name'],
+            'color_hex' => (string)$row['color_hex'],
+            'action_type' => (string)$row['action_type'],
+            'action_value' => (string)$row['action_value'],
+            'maintenance_msg' => (string)$row['maintenance_msg'],
+            'is_enabled' => ((int)$row['is_enabled']) === 1 ? 1 : 0,
+            'in_maintenance' => ((int)$row['in_maintenance']) === 1 ? 1 : 0,
+            'sort_order' => (int)$row['sort_order'],
+            'created_at' => (int)$row['created_at'],
+            'updated_at' => (int)$row['updated_at'],
+        ];
+    }
+    return $out;
 }
 
 function get_setting(PDO $pdo, string $key, string $default = ''): string

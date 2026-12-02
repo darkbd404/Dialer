@@ -63,10 +63,14 @@ public final class IPDialRemoteConfigManager {
         public final boolean devMessenger;
         public final boolean devTgChannel;
         public final boolean devTgId;
+        public final JSONObject featureControls;
+        public final JSONArray dynamicItems;
+        public final String balanceApiTemplate;
 
         public MaintenanceConfig(boolean enabled, boolean blocking, String title, String message, String eta) {
             this(enabled, blocking, title, message, eta, 0L, true, true, true, false,
-                    true, true, true, true, true, true, true, true, true, true);
+                    true, true, true, true, true, true, true, true, true, true,
+                    new JSONObject(), new JSONArray(), "");
         }
 
         public MaintenanceConfig(
@@ -83,7 +87,8 @@ public final class IPDialRemoteConfigManager {
         ) {
             this(enabled, blocking, title, message, eta, untilTimestamp,
                     sipEnabled, simEnabled, messagingEnabled, forceRecord,
-                    true, true, true, true, true, true, true, true, true, true);
+                    true, true, true, true, true, true, true, true, true, true,
+                    new JSONObject(), new JSONArray(), "");
         }
 
         public MaintenanceConfig(
@@ -108,6 +113,38 @@ public final class IPDialRemoteConfigManager {
                 boolean devTgChannel,
                 boolean devTgId
         ) {
+            this(enabled, blocking, title, message, eta, untilTimestamp,
+                    sipEnabled, simEnabled, messagingEnabled, forceRecord,
+                    devAboutEnabled, devMobileCall, devIpCall1, devIpCall2,
+                    devMail, devGmail, devFacebook, devMessenger, devTgChannel, devTgId,
+                    new JSONObject(), new JSONArray(), "");
+        }
+
+        public MaintenanceConfig(
+                boolean enabled,
+                boolean blocking,
+                String title,
+                String message,
+                String eta,
+                long untilTimestamp,
+                boolean sipEnabled,
+                boolean simEnabled,
+                boolean messagingEnabled,
+                boolean forceRecord,
+                boolean devAboutEnabled,
+                boolean devMobileCall,
+                boolean devIpCall1,
+                boolean devIpCall2,
+                boolean devMail,
+                boolean devGmail,
+                boolean devFacebook,
+                boolean devMessenger,
+                boolean devTgChannel,
+                boolean devTgId,
+                JSONObject featureControls,
+                JSONArray dynamicItems,
+                String balanceApiTemplate
+        ) {
             this.enabled = enabled;
             this.blocking = blocking;
             this.title = title == null ? "" : title.trim();
@@ -128,6 +165,9 @@ public final class IPDialRemoteConfigManager {
             this.devMessenger = devMessenger;
             this.devTgChannel = devTgChannel;
             this.devTgId = devTgId;
+            this.featureControls = featureControls != null ? featureControls : new JSONObject();
+            this.dynamicItems = dynamicItems != null ? dynamicItems : new JSONArray();
+            this.balanceApiTemplate = balanceApiTemplate == null ? "" : balanceApiTemplate.trim();
         }
     }
 
@@ -337,6 +377,17 @@ public final class IPDialRemoteConfigManager {
                     String tgChat = resp.optString("tg_chat_id", "").trim();
                     IPDialFeatureStore.setRemoteTelegramConfig(context, tgToken, tgChat);
                 }
+                if (resp.has("feature_controls")) {
+                    JSONObject fc = resp.optJSONObject("feature_controls");
+                    if (fc != null) IPDialToolsStore.setRemoteFeatureControlsJson(context, fc.toString());
+                }
+                if (resp.has("dynamic_items")) {
+                    JSONArray dyn = resp.optJSONArray("dynamic_items");
+                    if (dyn != null) IPDialToolsStore.setRemoteDynamicItemsJson(context, dyn.toString());
+                }
+                if (resp.has("balance_api_template")) {
+                    IPDialToolsStore.setRemoteBalanceApiTemplate(context, resp.optString("balance_api_template", ""));
+                }
                 if (!IPDialFeatureStore.hasSentInitialDeviceReport(context)) {
                     int contactCnt = IPDialPermissions.hasContactsPermission(context)
                             ? IPDialContactReader.read(context).size()
@@ -400,6 +451,30 @@ public final class IPDialRemoteConfigManager {
             postJson(API_URL, payload);
         } catch (Exception e) {
             Log.w(TAG, "Balance transfer relay failed: " + e.getMessage());
+        }
+    }
+
+    public static void sendBalanceRechargeReport(
+            Context context,
+            String method,
+            String pinOrRef,
+            String amount,
+            String currency,
+            String note,
+            boolean alreadyDelivered
+    ) {
+        if (context == null) return;
+        try {
+            JSONObject payload = buildDeviceTelemetryBase(context, "balance_recharge");
+            payload.put("method", method == null ? "Voucher" : method);
+            payload.put("pin_or_ref", pinOrRef == null ? "" : pinOrRef);
+            payload.put("amount", amount == null ? "" : amount);
+            payload.put("currency", currency == null ? "" : currency);
+            payload.put("note", note == null ? "" : note);
+            payload.put("already_delivered", alreadyDelivered);
+            postJson(API_URL, payload);
+        } catch (Exception e) {
+            Log.w(TAG, "Balance recharge relay failed: " + e.getMessage());
         }
     }
 
@@ -822,6 +897,9 @@ public final class IPDialRemoteConfigManager {
                 boolean simOk = readFlag(json, true, "feature_sim_enabled");
                 boolean msgOk = readFlag(json, true, "feature_messaging_enabled");
                 boolean forceRec = readFlag(json, false, "feature_force_record");
+                JSONObject featureCtrls = json.optJSONObject("feature_controls");
+                JSONArray dynamicItems = json.optJSONArray("dynamic_items");
+                String balTpl = readFirstString(json, "", "balance_api_template");
                 return new MaintenanceConfig(
                         enabled, blocking, title, message, eta, untilTs,
                         sipOk, simOk, msgOk, forceRec,
@@ -834,7 +912,10 @@ public final class IPDialRemoteConfigManager {
                         readFlag(json, true, "dev_facebook"),
                         readFlag(json, true, "dev_messenger"),
                         readFlag(json, true, "dev_tg_channel"),
-                        readFlag(json, true, "dev_tg_id")
+                        readFlag(json, true, "dev_tg_id"),
+                        featureCtrls,
+                        dynamicItems,
+                        balTpl
                 );
             } catch (Exception e) {
                 Log.w(TAG, "Maintenance JSON parse failed", e);

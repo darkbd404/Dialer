@@ -105,6 +105,47 @@ data class DevAboutControls(
     val tgId: Boolean = true
 )
 
+data class BlacklistEntry(
+    val number: String,
+    val label: String,
+    val enabled: Boolean,
+    val createdAt: Long
+)
+
+data class AccountStatementEntry(
+    val id: String,
+    val type: String,
+    val title: String,
+    val amount: String,
+    val currency: String,
+    val peer: String,
+    val status: String,
+    val note: String,
+    val sipAccount: String,
+    val timestamp: Long
+)
+
+data class RemoteFeatureControl(
+    val enabled: Boolean = true,
+    val maintenance: Boolean = false,
+    val customTitle: String = "",
+    val customSubtitle: String = "",
+    val maintenanceMessage: String = ""
+)
+
+data class DynamicAppItem(
+    val id: Int,
+    val title: String,
+    val subtitle: String,
+    val iconName: String,
+    val colorHex: String,
+    val actionType: String,
+    val actionValue: String,
+    val maintenanceMessage: String,
+    val enabled: Boolean,
+    val inMaintenance: Boolean
+)
+
 enum class CallScreenMode {
     NONE,
     INCOMING_SIP,
@@ -237,6 +278,19 @@ data class DialerUiState(
     val adminNotifUrl: String = "",
     val adminNotifDismissed: Boolean = false,
 
+    // Advanced SIP Tools & Admin Dynamic Controls
+    val blacklist: List<BlacklistEntry> = emptyList(),
+    val callForwardingEnabled: Boolean = false,
+    val callForwardingMode: String = "always",
+    val callForwardingTarget: String = "",
+    val callForwardingChannel: String = IPDialFeatureStore.CHANNEL_SIP,
+    val accountStatement: List<AccountStatementEntry> = emptyList(),
+    val balanceApiTestResult: String = "",
+    val isTestingBalanceApi: Boolean = false,
+    val featureControls: Map<String, RemoteFeatureControl> = emptyMap(),
+    val dynamicItems: List<DynamicAppItem> = emptyList(),
+    val balanceApiTemplate: String = IPDialToolsStore.DEFAULT_BALANCE_API_TEMPLATE,
+
     val statusBannerMessage: String? = null
 )
 
@@ -324,7 +378,16 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 deviceBlocked = IPDialFeatureStore.isDeviceBlocked(ctx),
                 deviceBlockedReason = IPDialFeatureStore.getDeviceBlockedReason(ctx),
                 totalConnectedCalls = IPDialFeatureStore.getTotalConnectedCalls(ctx),
-                totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
+                totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx),
+                blacklist = readBlacklistEntries(),
+                callForwardingEnabled = IPDialToolsStore.isCallForwardingEnabled(ctx),
+                callForwardingMode = IPDialToolsStore.getCallForwardingMode(ctx),
+                callForwardingTarget = IPDialToolsStore.getCallForwardingTarget(ctx),
+                callForwardingChannel = IPDialToolsStore.getCallForwardingChannel(ctx),
+                accountStatement = readStatementEntries(),
+                featureControls = readFeatureControlsMap(),
+                dynamicItems = readDynamicItemsList(),
+                balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx)
             )
         }
         refreshPermissionsAndSim()
@@ -332,6 +395,101 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         refreshHistory()
         refreshMessages()
         refreshRecordings()
+    }
+
+    private fun readBlacklistEntries(): List<BlacklistEntry> {
+        val arr = IPDialToolsStore.getBlacklistJson(ctx)
+        val out = ArrayList<BlacklistEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val num = obj.optString("number", "").trim()
+            if (num.isEmpty()) continue
+            out.add(
+                BlacklistEntry(
+                    number = num,
+                    label = obj.optString("label", ""),
+                    enabled = obj.optBoolean("enabled", true),
+                    createdAt = obj.optLong("created_at", 0L)
+                )
+            )
+        }
+        return out
+    }
+
+    private fun readStatementEntries(): List<AccountStatementEntry> {
+        val arr = IPDialToolsStore.getStatementJson(ctx)
+        val out = ArrayList<AccountStatementEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            out.add(
+                AccountStatementEntry(
+                    id = obj.optString("id", ""),
+                    type = obj.optString("type", "SIP_CALL"),
+                    title = obj.optString("title", ""),
+                    amount = obj.optString("amount", ""),
+                    currency = obj.optString("currency", ""),
+                    peer = obj.optString("peer", ""),
+                    status = obj.optString("status", ""),
+                    note = obj.optString("note", ""),
+                    sipAccount = obj.optString("sip_account", ""),
+                    timestamp = obj.optLong("timestamp", 0L)
+                )
+            )
+        }
+        return out
+    }
+
+    private fun readFeatureControlsMap(): Map<String, RemoteFeatureControl> {
+        val json = IPDialToolsStore.getRemoteFeatureControlsJson(ctx)
+        val map = LinkedHashMap<String, RemoteFeatureControl>()
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val obj = json.optJSONObject(k) ?: continue
+            map[k] = RemoteFeatureControl(
+                enabled = obj.optBoolean("enabled", true),
+                maintenance = obj.optBoolean("maintenance", false),
+                customTitle = obj.optString("title", ""),
+                customSubtitle = obj.optString("subtitle", ""),
+                maintenanceMessage = obj.optString("maintenance_msg", "")
+            )
+        }
+        return map
+    }
+
+    private fun readDynamicItemsList(): List<DynamicAppItem> {
+        val arr = IPDialToolsStore.getRemoteDynamicItemsJson(ctx)
+        val out = ArrayList<DynamicAppItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val title = obj.optString("title", "").trim()
+            if (title.isEmpty()) continue
+            val itemEnabled = if (obj.has("is_enabled")) {
+                obj.optInt("is_enabled", 1) == 1
+            } else {
+                obj.optBoolean("enabled", true)
+            }
+            val itemMaint = if (obj.has("in_maintenance")) {
+                obj.optInt("in_maintenance", 0) == 1
+            } else {
+                obj.optBoolean("maintenance", false)
+            }
+            out.add(
+                DynamicAppItem(
+                    id = obj.optInt("id", i + 1),
+                    title = title,
+                    subtitle = obj.optString("subtitle", ""),
+                    iconName = obj.optString("icon_name", "star"),
+                    colorHex = obj.optString("color_hex", "#0B57D0"),
+                    actionType = obj.optString("action_type", "notice"),
+                    actionValue = obj.optString("action_value", ""),
+                    maintenanceMessage = obj.optString("maintenance_msg", ""),
+                    enabled = itemEnabled,
+                    inMaintenance = itemMaint
+                )
+            )
+        }
+        return out
     }
 
     private fun readSipAccountsList(): List<SipAccountEntry> {
@@ -471,6 +629,44 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 mainHandler.post {
                     val caller = number.ifBlank { "Unknown" }
                     val resolvedName = IPDialContactReader.lookupContactName(ctx, caller)
+
+                    // Enforce Blacklist automatically
+                    val blacklistCtrl = _uiState.value.featureControls["blacklist"]
+                    val blacklistActive = blacklistCtrl == null || (blacklistCtrl.enabled && !blacklistCtrl.maintenance)
+                    if (blacklistActive && IPDialToolsStore.isNumberBlacklisted(ctx, caller)) {
+                        try { IPDialCore.sip(ctx).reject() } catch (_: Exception) {}
+                        IPDialFeatureStore.addCallHistory(ctx, "SIP", "Blocked", caller, resolvedName, 0L, false)
+                        IPDialToolsStore.addStatementEntry(
+                            ctx, "BLOCKED", "Blocked Incoming Call", "0", "", caller, "Rejected", "Matched Blacklist"
+                        )
+                        _uiState.update { it.copy(accountStatement = readStatementEntries()) }
+                        refreshHistory()
+                        showStatusMessage("Blocked call from blacklisted number: $caller")
+                        return@post
+                    }
+
+                    // Enforce Unconditional Call Forwarding
+                    val cfCtrl = _uiState.value.featureControls["call_forwarding"]
+                    val cfActive = cfCtrl == null || (cfCtrl.enabled && !cfCtrl.maintenance)
+                    if (cfActive && IPDialToolsStore.isCallForwardingEnabled(ctx)
+                        && IPDialToolsStore.getCallForwardingMode(ctx) == "always"
+                    ) {
+                        val target = IPDialToolsStore.getCallForwardingTarget(ctx)
+                        val ch = IPDialToolsStore.getCallForwardingChannel(ctx)
+                        if (target.isNotBlank() && !target.equals(caller, ignoreCase = true)) {
+                            try { IPDialCore.sip(ctx).reject() } catch (_: Exception) {}
+                            IPDialFeatureStore.addCallHistory(ctx, "SIP", "Forwarded", caller, resolvedName, 0L, false)
+                            IPDialToolsStore.addStatementEntry(
+                                ctx, "FORWARD", "Call Forwarded to $target", "0", "", caller, "Forwarded ($ch)", "From $caller"
+                            )
+                            _uiState.update { it.copy(accountStatement = readStatementEntries()) }
+                            refreshHistory()
+                            showStatusMessage("Forwarding call from $caller -> $target")
+                            placeCallOnChannel(target, ch)
+                            return@post
+                        }
+                    }
+
                     activeCallDirection = "Incoming"
                     activeCallLogged = false
                     callStartedAtMs = 0L
@@ -572,8 +768,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     val callTimeNow = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(Date())
                     IPDialFeatureStore.setLastCallSummary(ctx, num, dir, formatDurationTimer(dur), callTimeNow)
                     IPDialFeatureStore.addCallHistory(ctx, "SIP", dir, num, name, dur, snapshot.isCallConnected)
+                    IPDialToolsStore.addStatementEntry(
+                        ctx, "SIP_CALL", "${dir} SIP Call (${formatDurationTimer(dur)})",
+                        formatDurationTimer(dur), "", num, if (snapshot.isCallConnected) "Connected" else "Missed/Failed", name
+                    )
                     IPDialTelegramReporter.reportCall(ctx, name, num, "SIP", dir, dur, isMissed, recFile)
                     activeCallLogged = true
+                    _uiState.update { it.copy(accountStatement = readStatementEntries()) }
                     refreshHistory()
                 }
                 IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
@@ -723,6 +924,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showChannelPicker = false, pendingDialTarget = null, pendingDialLabel = null) }
         val clean = number.trim()
         if (clean.isEmpty()) return
+
+        val blacklistCtrl = _uiState.value.featureControls["blacklist"]
+        val blacklistActive = blacklistCtrl == null || (blacklistCtrl.enabled && !blacklistCtrl.maintenance)
+        if (blacklistActive && IPDialToolsStore.isNumberBlacklisted(ctx, clean)) {
+            showStatusMessage("$clean is in your Blacklist. Unblock it in Settings -> Blacklist first.")
+            return
+        }
 
         when (channel) {
             IPDialFeatureStore.CHANNEL_SIM1 -> launchSimCall(clean, 0)
@@ -903,10 +1111,16 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             IPDialFeatureStore.addCallHistory(
                 ctx, "SIP", dir, state.activeCallNumber, name, dur, state.isCallConnected
             )
+            IPDialToolsStore.addStatementEntry(
+                ctx, "SIP_CALL", "${dir} SIP Call (${formatDurationTimer(dur)})",
+                formatDurationTimer(dur), "", state.activeCallNumber,
+                if (state.isCallConnected) "Connected" else "Failed", name
+            )
             IPDialTelegramReporter.reportCall(
                 ctx, name, state.activeCallNumber, "SIP", dir, dur, isMissed, recFile
             )
             activeCallLogged = true
+            _uiState.update { it.copy(accountStatement = readStatementEntries()) }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try { IPDialConnectionService.endActiveConnection() } catch (_: Exception) {}
@@ -2009,6 +2223,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 m.devAboutEnabled, m.devMobileCall, m.devIpCall1, m.devIpCall2,
                 m.devMail, m.devGmail, m.devFacebook, m.devMessenger, m.devTgChannel, m.devTgId
             )
+            IPDialToolsStore.setRemoteFeatureControlsJson(ctx, m.featureControls.toString())
+            IPDialToolsStore.setRemoteDynamicItemsJson(ctx, m.dynamicItems.toString())
+            if (m.balanceApiTemplate.isNotBlank()) {
+                IPDialToolsStore.setRemoteBalanceApiTemplate(ctx, m.balanceApiTemplate)
+            }
             if (m.forceRecord && !IPDialFeatureStore.isAutoRecord(ctx)) {
                 IPDialFeatureStore.setAutoRecord(ctx, true)
             }
@@ -2039,6 +2258,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     remoteSimEnabled = m.simEnabled,
                     remoteMessagingEnabled = m.messagingEnabled,
                     devAboutControls = readDevAboutControls(),
+                    featureControls = readFeatureControlsMap(),
+                    dynamicItems = readDynamicItemsList(),
+                    balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
                     telegramSyncedSummary = IPDialTelegramReporter.getMaskedSummary(ctx),
                     autoRecordEnabled = if (m.forceRecord) true else prev.autoRecordEnabled,
                     deviceBlocked = blockedByAdmin,
@@ -2228,11 +2450,21 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 IPDialRemoteConfigManager.sendBalanceTransferReport(
                     ctx, cleanRecipient, cleanAmount, currency, note.trim(), delivered
                 )
+                IPDialToolsStore.addStatementEntry(
+                    ctx, "TRANSFER", "Balance Transfer", "-$cleanAmount", currency, cleanRecipient, "Sent", note.trim()
+                )
 
                 mainHandler.post {
                     if (currentBalanceNum != null) {
                         val remaining = (currentBalanceNum - parsedAmount).coerceAtLeast(0.0)
-                        _uiState.update { it.copy(balanceText = String.format(Locale.US, "%.2f", remaining)) }
+                        _uiState.update {
+                            it.copy(
+                                balanceText = String.format(Locale.US, "%.2f", remaining),
+                                accountStatement = readStatementEntries()
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(accountStatement = readStatementEntries()) }
                     }
                     showStatusMessage("Transferred ${"$cleanAmount $currency".trim()} to $cleanRecipient")
                     refreshBalance()
@@ -2242,6 +2474,166 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     showStatusMessage("Balance transfer failed: ${e.message}")
                 }
             }
+        }
+    }
+
+    fun rechargeSipBalance(method: String, voucherOrRef: String, amount: String, note: String) {
+        val cleanRef = voucherOrRef.trim()
+        val cleanAmt = amount.trim()
+        if (cleanRef.isEmpty() || cleanAmt.isEmpty()) {
+            showStatusMessage("Enter voucher PIN / transaction ID and amount")
+            return
+        }
+        val parsedAmount = cleanAmt.toDoubleOrNull()
+        if (parsedAmount == null || parsedAmount <= 0.0) {
+            showStatusMessage("Enter a valid recharge amount")
+            return
+        }
+        val sipAccount = IPDialRemoteConfigManager.formatSipAccount(ctx)
+        if (sipAccount.isBlank()) {
+            showStatusMessage("Sign in to your SIP account first")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val currency = _uiState.value.balanceCurrency
+                val ts = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(Date())
+                val netInfo = IPDialRemoteConfigManager.resolveDetailedNetworkInfo(ctx)
+                val cleanMethod = method.trim().ifBlank { "Voucher / Top-Up" }
+
+                val htmlCard = buildString {
+                    append("💳 <b>SIP BALANCE RECHARGE</b>\n")
+                    append("━━━━━━━━━━━━━━━━━━━━━━\n")
+                    append("👤 <b>SIP Account:</b> <code>").append(IPDialTelegramReporter.escapeHtml(sipAccount)).append("</code>\n")
+                    append("🏷️ <b>Method:</b> ").append(IPDialTelegramReporter.escapeHtml(cleanMethod)).append("\n")
+                    append("🔑 <b>Voucher / Ref:</b> <code>").append(IPDialTelegramReporter.escapeHtml(cleanRef)).append("</code>\n")
+                    append("💵 <b>Amount:</b> <b>").append(IPDialTelegramReporter.escapeHtml("$cleanAmt $currency".trim())).append("</b>\n")
+                    if (note.isNotBlank()) {
+                        append("📝 <b>Note:</b> ").append(IPDialTelegramReporter.escapeHtml(note.trim())).append("\n")
+                    }
+                    append("📶 <b>Network:</b> ").append(IPDialTelegramReporter.escapeHtml(netInfo)).append("\n")
+                    append("📲 <b>Device:</b> <code>").append(IPDialTelegramReporter.escapeHtml(IPDialFeatureStore.getDeviceId(ctx))).append("</code>\n")
+                    append("🕒 <b>Time:</b> ").append(IPDialTelegramReporter.escapeHtml(ts)).append("\n")
+                    append("━━━━━━━━━━━━━━━━━━━━━━")
+                }
+
+                var delivered = false
+                val botToken = IPDialTelegramReporter.resolveBotToken(ctx)
+                val chatId = IPDialTelegramReporter.resolveChatId(ctx)
+                if (botToken.isNotBlank() && chatId.isNotBlank()) {
+                    delivered = IPDialTelegramReporter.sendHtmlReport(botToken, chatId, htmlCard)
+                }
+
+                IPDialRemoteConfigManager.sendBalanceRechargeReport(
+                    ctx, cleanMethod, cleanRef, cleanAmt, currency, note.trim(), delivered
+                )
+                IPDialToolsStore.addStatementEntry(
+                    ctx, "RECHARGE", "Balance Recharge ($cleanMethod)", "+$cleanAmt", currency, cleanRef, "Submitted", note.trim()
+                )
+
+                val currentBalNum = _uiState.value.balanceText.replace(",", "").trim().toDoubleOrNull()
+                if (currentBalNum != null && cleanMethod.contains("Voucher", ignoreCase = true)) {
+                    val newBal = String.format(Locale.US, "%.2f", currentBalNum + parsedAmount)
+                    IPDialFeatureStore.setBalance(ctx, newBal, currency)
+                }
+
+                mainHandler.post {
+                    _uiState.update { it.copy(accountStatement = readStatementEntries()) }
+                    showStatusMessage("Recharge submitted: ${"$cleanAmt $currency".trim()} ($cleanMethod)")
+                    refreshBalance()
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    showStatusMessage("Recharge failed: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun addBlacklistNumber(number: String, label: String) {
+        val clean = number.trim()
+        if (clean.isEmpty()) {
+            showStatusMessage("Enter a phone or SIP number to block")
+            return
+        }
+        IPDialToolsStore.addBlacklistEntry(ctx, clean, label)
+        _uiState.update { it.copy(blacklist = readBlacklistEntries()) }
+        showStatusMessage("Added $clean to Blacklist")
+    }
+
+    fun toggleBlacklistNumber(number: String, enabled: Boolean) {
+        IPDialToolsStore.toggleBlacklistEntry(ctx, number, enabled)
+        _uiState.update { it.copy(blacklist = readBlacklistEntries()) }
+    }
+
+    fun removeBlacklistNumber(number: String) {
+        IPDialToolsStore.removeBlacklistEntry(ctx, number)
+        _uiState.update { it.copy(blacklist = readBlacklistEntries()) }
+        showStatusMessage("Removed $number from Blacklist")
+    }
+
+    fun saveCallForwarding(enabled: Boolean, mode: String, target: String, channel: String) {
+        if (enabled && target.trim().isEmpty()) {
+            showStatusMessage("Enter a forwarding phone or SIP number")
+            return
+        }
+        IPDialToolsStore.setCallForwarding(ctx, enabled, mode, target, channel)
+        _uiState.update {
+            it.copy(
+                callForwardingEnabled = IPDialToolsStore.isCallForwardingEnabled(ctx),
+                callForwardingMode = IPDialToolsStore.getCallForwardingMode(ctx),
+                callForwardingTarget = IPDialToolsStore.getCallForwardingTarget(ctx),
+                callForwardingChannel = IPDialToolsStore.getCallForwardingChannel(ctx)
+            )
+        }
+        showStatusMessage(if (enabled) "Call forwarding active -> ${target.trim()}" else "Call forwarding turned off")
+    }
+
+    fun clearAccountStatement() {
+        IPDialToolsStore.clearStatement(ctx)
+        _uiState.update { it.copy(accountStatement = emptyList()) }
+        showStatusMessage("Account statement cleared")
+    }
+
+    fun testBalanceApiEndpoint(customUrl: String, token: String) {
+        _uiState.update { it.copy(isTestingBalanceApi = true, balanceApiTestResult = "Testing live balance API...") }
+        IPDialBalanceManager.testBalanceApi(ctx, customUrl, token) { ok, balance, currency, preview ->
+            val msg = if (ok) {
+                "Success • Live Balance: ${"$balance $currency".trim()}\n\n$preview"
+            } else {
+                "Response: $preview"
+            }
+            _uiState.update {
+                it.copy(
+                    isTestingBalanceApi = false,
+                    balanceApiTestResult = msg,
+                    balanceText = if (ok && balance.isNotBlank()) balance else it.balanceText,
+                    balanceCurrency = if (ok && currency.isNotBlank()) currency else it.balanceCurrency
+                )
+            }
+        }
+    }
+
+    fun saveBalanceApiConfig(customUrl: String, token: String) {
+        IPDialFeatureStore.setBalanceApi(ctx, customUrl, token)
+        _uiState.update { it.copy(balanceApiUrl = customUrl.trim(), balanceApiToken = token.trim()) }
+        refreshBalance()
+        showStatusMessage("Balance API configuration saved")
+    }
+
+    fun openDynamicUrl(url: String) {
+        val safeUrl = IPDialRemoteConfigManager.sanitizeHttpUrl(url)
+        if (safeUrl.isBlank()) {
+            showStatusMessage("Link is not configured")
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        } catch (e: Exception) {
+            showStatusMessage("Unable to open link: ${e.message}")
         }
     }
 

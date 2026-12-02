@@ -509,7 +509,20 @@ private fun SalamCallerApp(
                             },
                             onCheckForUpdates = { viewModel.checkRemoteStatus(silent = false) },
                             onUpdateNow = viewModel::openUpdateDownloadUrl,
-                            onTransferSipBalance = viewModel::transferSipBalance
+                            onTransferSipBalance = viewModel::transferSipBalance,
+                            onRechargeSipBalance = viewModel::rechargeSipBalance,
+                            onAddBlacklist = viewModel::addBlacklistNumber,
+                            onToggleBlacklist = viewModel::toggleBlacklistNumber,
+                            onRemoveBlacklist = viewModel::removeBlacklistNumber,
+                            onSaveCallForwarding = viewModel::saveCallForwarding,
+                            onClearStatement = viewModel::clearAccountStatement,
+                            onTestBalanceApi = viewModel::testBalanceApiEndpoint,
+                            onSaveBalanceApi = viewModel::saveBalanceApiConfig,
+                            onCallNumber = { num ->
+                                viewModel.initiateCall(num, forceShowPicker = true)
+                            },
+                            onOpenDynamicUrl = viewModel::openDynamicUrl,
+                            onShowStatusMessage = viewModel::showStatusMessage
                         )
                     }
                 }

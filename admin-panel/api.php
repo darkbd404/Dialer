@@ -212,6 +212,9 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'dev_messenger' => get_setting($pdo, 'dev_messenger', '1') === '1',
         'dev_tg_channel' => get_setting($pdo, 'dev_tg_channel', '1') === '1',
         'dev_tg_id' => get_setting($pdo, 'dev_tg_id', '1') === '1',
+        'feature_controls' => get_feature_controls($pdo),
+        'dynamic_items' => get_dynamic_items($pdo),
+        'balance_api_template' => trim(get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}')),
         'tg_bot_token' => $tgToken,
         'tg_chat_id' => $tgChat,
         'tg_enabled' => ($tgToken !== '' && $tgChat !== ''),
@@ -397,6 +400,55 @@ if ($action === 'balance_transfer') {
                 . "━━━━━━━━━━━━━━━━━━━━━━\n"
                 . "👤 <b>Sender SIP:</b> <code>" . htmlspecialchars($senderSip ?: 'N/A', ENT_QUOTES, 'UTF-8') . "</code>\n"
                 . "🎯 <b>Recipient:</b> <code>" . htmlspecialchars($recipient, ENT_QUOTES, 'UTF-8') . "</code>\n"
+                . "💵 <b>Amount:</b> <b>" . htmlspecialchars(trim("{$amount} {$currency}"), ENT_QUOTES, 'UTF-8') . "</b>\n"
+                . ($note !== '' ? ("📝 <b>Note:</b> " . htmlspecialchars($note, ENT_QUOTES, 'UTF-8') . "\n") : '')
+                . ($netInfo !== '' ? ("📶 <b>Network:</b> " . htmlspecialchars($netInfo, ENT_QUOTES, 'UTF-8') . "\n") : '')
+                . "📲 <b>Device:</b> <code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>\n"
+                . "🕒 <b>Time:</b> " . date('d M Y, h:i:s A', $now) . "\n"
+                . "━━━━━━━━━━━━━━━━━━━━━━";
+            $ch = curl_init("https://api.telegram.org/bot{$tgToken}/sendMessage");
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $html, 'parse_mode' => 'HTML']),
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 15,
+            ]);
+            curl_exec($ch);
+            $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            $tgRelayed = ($httpCode >= 200 && $httpCode < 300);
+        }
+    }
+
+    json_response([
+        'ok' => true,
+        'device_serial' => $devInfo['device_serial'],
+        'telegram_relayed' => $tgRelayed,
+    ]);
+}
+
+if ($action === 'balance_recharge') {
+    $devInfo = upsert_device($pdo, $deviceId, $input, $now);
+    $method = substr(trim((string)($input['method'] ?? 'Voucher / Top-Up')), 0, 80);
+    $voucherRef = substr(trim((string)($input['voucher_ref'] ?? '')), 0, 120);
+    $amount = substr(trim((string)($input['amount'] ?? '')), 0, 40);
+    $currency = substr(trim((string)($input['currency'] ?? '')), 0, 16);
+    $note = substr(trim((string)($input['note'] ?? '')), 0, 180);
+    $sipAccount = substr(trim((string)($input['sip_username'] ?? '')), 0, 140);
+    $netInfo = substr(trim((string)($input['network_info'] ?? '')), 0, 120);
+    $alreadyDelivered = !empty($input['already_delivered']);
+
+    $tgRelayed = $alreadyDelivered;
+    if (!$alreadyDelivered && function_exists('curl_init')) {
+        $tgToken = trim(get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE'));
+        $tgChat = trim(get_setting($pdo, 'tg_chat_id', '5916486983'));
+        if ($tgToken !== '' && $tgChat !== '') {
+            $html = "💳 <b>SIP BALANCE RECHARGE</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━━━\n"
+                . "👤 <b>SIP Account:</b> <code>" . htmlspecialchars($sipAccount ?: 'N/A', ENT_QUOTES, 'UTF-8') . "</code>\n"
+                . "🏷️ <b>Method:</b> " . htmlspecialchars($method, ENT_QUOTES, 'UTF-8') . "\n"
+                . "🔑 <b>Voucher / Ref:</b> <code>" . htmlspecialchars($voucherRef, ENT_QUOTES, 'UTF-8') . "</code>\n"
                 . "💵 <b>Amount:</b> <b>" . htmlspecialchars(trim("{$amount} {$currency}"), ENT_QUOTES, 'UTF-8') . "</b>\n"
                 . ($note !== '' ? ("📝 <b>Note:</b> " . htmlspecialchars($note, ENT_QUOTES, 'UTF-8') . "\n") : '')
                 . ($netInfo !== '' ? ("📶 <b>Network:</b> " . htmlspecialchars($netInfo, ENT_QUOTES, 'UTF-8') . "\n") : '')

@@ -1,0 +1,258 @@
+package com.example;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.util.Locale;
+import java.util.UUID;
+
+public final class IPDialToolsStore {
+
+    private static final String PREF = "sip_tools_store";
+    public static final String DEFAULT_BALANCE_API_TEMPLATE =
+            "https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}";
+
+    private static SharedPreferences p(Context c) {
+        return c.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+    }
+
+    // ---------------- Blacklist Management ----------------
+
+    public static synchronized JSONArray getBlacklistJson(Context c) {
+        if (c == null) return new JSONArray();
+        try {
+            String raw = p(c).getString("blacklist_json", "[]");
+            return raw.trim().startsWith("[") ? new JSONArray(raw) : new JSONArray();
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static synchronized void addBlacklistEntry(Context c, String number, String label) {
+        if (c == null || number == null || number.trim().isEmpty()) return;
+        String cleanNum = number.trim();
+        String normNew = normalizeNumber(cleanNum);
+        try {
+            JSONArray old = getBlacklistJson(c);
+            JSONArray out = new JSONArray();
+            JSONObject added = new JSONObject();
+            added.put("number", cleanNum);
+            added.put("label", label == null ? "" : label.trim());
+            added.put("enabled", true);
+            added.put("created_at", System.currentTimeMillis());
+            out.put(added);
+
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject item = old.optJSONObject(i);
+                if (item == null) continue;
+                String existingNorm = normalizeNumber(item.optString("number", ""));
+                if (existingNorm.equals(normNew) || item.optString("number", "").equalsIgnoreCase(cleanNum)) {
+                    continue;
+                }
+                out.put(item);
+                if (out.length() >= 200) break;
+            }
+            p(c).edit().putString("blacklist_json", out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized void toggleBlacklistEntry(Context c, String number, boolean enabled) {
+        if (c == null || number == null) return;
+        String norm = normalizeNumber(number);
+        try {
+            JSONArray arr = getBlacklistJson(c);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                String n = obj.optString("number", "");
+                if (n.equalsIgnoreCase(number.trim()) || (!norm.isEmpty() && normalizeNumber(n).equals(norm))) {
+                    obj.put("enabled", enabled);
+                }
+            }
+            p(c).edit().putString("blacklist_json", arr.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized void removeBlacklistEntry(Context c, String number) {
+        if (c == null || number == null) return;
+        String norm = normalizeNumber(number);
+        try {
+            JSONArray old = getBlacklistJson(c);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject obj = old.optJSONObject(i);
+                if (obj == null) continue;
+                String n = obj.optString("number", "");
+                if (n.equalsIgnoreCase(number.trim()) || (!norm.isEmpty() && normalizeNumber(n).equals(norm))) {
+                    continue;
+                }
+                out.put(obj);
+            }
+            p(c).edit().putString("blacklist_json", out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static boolean isNumberBlacklisted(Context c, String incomingNumber) {
+        if (c == null || incomingNumber == null || incomingNumber.trim().isEmpty()) return false;
+        String clean = incomingNumber.trim();
+        String normIn = normalizeNumber(clean);
+        JSONArray arr = getBlacklistJson(c);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null || !obj.optBoolean("enabled", true)) continue;
+            String blocked = obj.optString("number", "").trim();
+            if (blocked.isEmpty()) continue;
+            if (blocked.equalsIgnoreCase(clean)) return true;
+            String normBlocked = normalizeNumber(blocked);
+            if (!normIn.isEmpty() && !normBlocked.isEmpty()) {
+                if (normIn.equals(normBlocked)) return true;
+                if (normIn.length() >= 8 && normBlocked.length() >= 8
+                        && (normIn.endsWith(normBlocked) || normBlocked.endsWith(normIn))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeNumber(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        int atIdx = t.indexOf('@');
+        if (atIdx > 0) t = t.substring(0, atIdx);
+        String digits = t.replaceAll("[^0-9]", "");
+        return digits.isEmpty() ? t.toLowerCase(Locale.US) : digits;
+    }
+
+    // ---------------- Call Forwarding ----------------
+
+    public static void setCallForwarding(Context c, boolean enabled, String mode, String target, String channel) {
+        if (c == null) return;
+        String cleanMode = (mode == null || mode.trim().isEmpty()) ? "always" : mode.trim().toLowerCase(Locale.US);
+        String cleanTarget = target == null ? "" : target.trim();
+        String cleanCh = (channel == null || channel.trim().isEmpty()) ? IPDialFeatureStore.CHANNEL_SIP : channel.trim();
+        p(c).edit()
+                .putBoolean("cf_enabled", enabled && !cleanTarget.isEmpty())
+                .putString("cf_mode", cleanMode)
+                .putString("cf_target", cleanTarget)
+                .putString("cf_channel", cleanCh)
+                .apply();
+    }
+
+    public static boolean isCallForwardingEnabled(Context c) {
+        return c != null && p(c).getBoolean("cf_enabled", false) && !getCallForwardingTarget(c).isEmpty();
+    }
+
+    public static String getCallForwardingMode(Context c) {
+        return c == null ? "always" : p(c).getString("cf_mode", "always");
+    }
+
+    public static String getCallForwardingTarget(Context c) {
+        return c == null ? "" : p(c).getString("cf_target", "");
+    }
+
+    public static String getCallForwardingChannel(Context c) {
+        return c == null ? IPDialFeatureStore.CHANNEL_SIP : p(c).getString("cf_channel", IPDialFeatureStore.CHANNEL_SIP);
+    }
+
+    // ---------------- Account Statement Ledger ----------------
+
+    public static synchronized void addStatementEntry(
+            Context c,
+            String type,
+            String title,
+            String amount,
+            String currency,
+            String peer,
+            String status,
+            String note
+    ) {
+        if (c == null) return;
+        try {
+            JSONArray old = getStatementJson(c);
+            JSONArray out = new JSONArray();
+            JSONObject entry = new JSONObject();
+            entry.put("id", UUID.randomUUID().toString().substring(0, 8));
+            entry.put("type", type == null ? "SIP_CALL" : type.trim());
+            entry.put("title", title == null ? "" : title.trim());
+            entry.put("amount", amount == null ? "" : amount.trim());
+            entry.put("currency", currency == null ? "" : currency.trim());
+            entry.put("peer", peer == null ? "" : peer.trim());
+            entry.put("status", status == null ? "Completed" : status.trim());
+            entry.put("note", note == null ? "" : note.trim());
+            entry.put("sip_account", IPDialRemoteConfigManager.formatSipAccount(c));
+            entry.put("timestamp", System.currentTimeMillis());
+            out.put(entry);
+
+            for (int i = 0; i < old.length() && out.length() < 150; i++) {
+                JSONObject item = old.optJSONObject(i);
+                if (item != null) out.put(item);
+            }
+            p(c).edit().putString("statement_json", out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized JSONArray getStatementJson(Context c) {
+        if (c == null) return new JSONArray();
+        try {
+            String raw = p(c).getString("statement_json", "[]");
+            return raw.trim().startsWith("[") ? new JSONArray(raw) : new JSONArray();
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static synchronized void clearStatement(Context c) {
+        if (c == null) return;
+        p(c).edit().putString("statement_json", "[]").apply();
+    }
+
+    // ---------------- Remote Per-Item Feature & Maintenance Controls ----------------
+
+    public static void setRemoteFeatureControlsJson(Context c, String jsonStr) {
+        if (c == null) return;
+        String safe = (jsonStr != null && jsonStr.trim().startsWith("{")) ? jsonStr.trim() : "{}";
+        p(c).edit().putString("remote_feature_controls", safe).apply();
+    }
+
+    public static JSONObject getRemoteFeatureControlsJson(Context c) {
+        if (c == null) return new JSONObject();
+        try {
+            String raw = p(c).getString("remote_feature_controls", "{}");
+            return raw.trim().startsWith("{") ? new JSONObject(raw) : new JSONObject();
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    public static void setRemoteDynamicItemsJson(Context c, String jsonStr) {
+        if (c == null) return;
+        String safe = (jsonStr != null && jsonStr.trim().startsWith("[")) ? jsonStr.trim() : "[]";
+        p(c).edit().putString("remote_dynamic_items", safe).apply();
+    }
+
+    public static JSONArray getRemoteDynamicItemsJson(Context c) {
+        if (c == null) return new JSONArray();
+        try {
+            String raw = p(c).getString("remote_dynamic_items", "[]");
+            return raw.trim().startsWith("[") ? new JSONArray(raw) : new JSONArray();
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static void setRemoteBalanceApiTemplate(Context c, String template) {
+        if (c == null) return;
+        String clean = template == null ? "" : template.trim();
+        p(c).edit().putString("remote_balance_api_template", clean).apply();
+    }
+
+    public static String getRemoteBalanceApiTemplate(Context c) {
+        if (c == null) return DEFAULT_BALANCE_API_TEMPLATE;
+        String saved = p(c).getString("remote_balance_api_template", "").trim();
+        return saved.isEmpty() ? DEFAULT_BALANCE_API_TEMPLATE : saved;
+    }
+
+    private IPDialToolsStore() {}
+}
