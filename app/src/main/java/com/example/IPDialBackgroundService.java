@@ -249,6 +249,14 @@ public class IPDialBackgroundService extends Service {
                 String name = pendingSimName.isEmpty()
                         ? IPDialContactReader.lookupContactName(this, num)
                         : pendingSimName;
+                IPDialFeatureStore.incrementTotalFailedCalls(this);
+                IPDialFeatureStore.setLastCallSummary(
+                        this,
+                        num,
+                        "Missed",
+                        "00:00",
+                        new java.text.SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", java.util.Locale.US).format(new java.util.Date())
+                );
                 IPDialFeatureStore.addCallHistory(this, "SIM 1", "Missed", num, name, 0L, false);
                 IPDialCallNotificationManager.showMissedCallNotification(this, name, num, pendingSimChannel);
                 IPDialTelegramReporter.reportCall(this, name, num, pendingSimChannel, "Missed", 0L, true);
@@ -258,6 +266,18 @@ public class IPDialBackgroundService extends Service {
                 String name = pendingSimName.isEmpty()
                         ? IPDialContactReader.lookupContactName(this, num)
                         : pendingSimName;
+                if (dur > 0L) {
+                    IPDialFeatureStore.incrementTotalConnectedCalls(this);
+                } else {
+                    IPDialFeatureStore.incrementTotalFailedCalls(this);
+                }
+                IPDialFeatureStore.setLastCallSummary(
+                        this,
+                        num,
+                        pendingSimDirection,
+                        String.format(java.util.Locale.US, "%02d:%02d", dur / 60L, dur % 60L),
+                        new java.text.SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", java.util.Locale.US).format(new java.util.Date())
+                );
                 if ("Incoming".equals(pendingSimDirection) && !pendingSimNumber.isEmpty()) {
                     IPDialFeatureStore.addCallHistory(this, "SIM 1", "Incoming", pendingSimNumber, name, dur, true);
                 }

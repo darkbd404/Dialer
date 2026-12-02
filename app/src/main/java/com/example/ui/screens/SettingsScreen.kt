@@ -14,8 +14,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -84,9 +82,16 @@ fun SettingsScreen(
     var showSipAccountSheet by remember { mutableStateOf(false) }
     var showRecordingsSheet by remember { mutableStateOf(false) }
     var showSimNamesDialog by remember { mutableStateOf(false) }
+    var showDefaultChannelDialog by remember { mutableStateOf(false) }
 
     val sim1 = state.simSlots.getOrNull(0) ?: SimDisplayInfo(0, "SIM 1", "", "Ready", "", false)
     val sim2 = state.simSlots.getOrNull(1) ?: SimDisplayInfo(1, "SIM 2", "", "Ready", "", false)
+    val defaultChannelLabel = when (state.defaultChannel) {
+        IPDialFeatureStore.CHANNEL_SIM1 -> sim1.displayTitle
+        IPDialFeatureStore.CHANNEL_SIM2 -> sim2.displayTitle
+        IPDialFeatureStore.CHANNEL_SIP -> "SIP"
+        else -> "Ask Every Call"
+    }
 
     Column(
         modifier = Modifier
@@ -102,434 +107,383 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            text = "Manage SIM slots, SIP account, Google Drive backup & developer info",
+            text = "Manage SIP, SIM routing, Google Drive backup, permissions & developer info",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // SIP Profile & Balance Card
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .clickable { showSipAccountSheet = true }
-                .testTag("open_sip_account_sheet"),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
+        // Account & Cloud Backup Grid (2 Columns)
+        SettingsGroupTitle("Accounts & Cloud Backup")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
+            // SIP Account Tile
+            Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 166.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable { showSipAccountSheet = true }
+                    .testTag("open_sip_account_sheet"),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface
             ) {
-                Box(
+                Column(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (state.sipRegistered) EmeraldCall.copy(alpha = 0.16f)
-                            else MaterialTheme.colorScheme.primaryContainer
-                        ),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Public,
-                        contentDescription = null,
-                        tint = if (state.sipRegistered) EmeraldCall else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    val accountLabel = if (state.sipUsername.isNotBlank() && state.sipServer.isNotBlank())
-                        "${state.sipUsername}@${state.sipServer}"
-                    else
-                        "Configure SIP / VoIP Account"
-                    Text(
-                        text = accountLabel,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    val bal = if (state.balanceText.isNotBlank())
-                        " • Bal: ${state.balanceText} ${state.balanceCurrency}".trim()
-                    else ""
-                    Text(
-                        text = "${if (state.sipRegistered) "Online" else state.sipStatusText} (${state.sipTransport})$bal",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (state.sipRegistered) EmeraldCall else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (state.sipUsername.isNotBlank()) {
-                    IconButton(onClick = onRefreshBalance) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Sync Balance",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "Edit SIP",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Optional Google Account & Drive Backup Card
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SquircleBadge(Icons.Rounded.CloudUpload, GoogleBlue)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (state.googleSignedIn) (state.googleName.ifBlank { "Google Drive Connected" })
-                            else "Google Drive Backup (Optional)",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (state.googleSignedIn) state.googleEmail
-                            else "Sign in optionally to back up call recordings to Drive",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.googleSignedIn) {
-                        Button(
-                            onClick = onBackupAllRecordingsToDrive,
-                            enabled = !state.isBackingUpToDrive && state.recordings.isNotEmpty(),
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(if (state.isBackingUpToDrive) "Backing up..." else "Backup All (${state.recordings.size})")
-                        }
-                        OutlinedButton(
-                            onClick = onSignOutGoogleDrive,
-                            shape = CircleShape
-                        ) {
-                            Text("Sign Out")
-                        }
-                    } else {
-                        Button(
-                            onClick = onConnectGoogleDrive,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("google_drive_signin_button")
-                        ) {
-                            Icon(Icons.Rounded.CloudQueue, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Sign in with Google for Drive Backup")
-                        }
-                    }
-                }
-                if (state.recordings.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { onSaveRecordingViaDrivePicker(state.recordings.first()) },
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("save_via_drive_picker_button")
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Save Latest to Google Drive (Picker)")
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // SIM Slots & Custom Names
-        SettingsGroupTitle("SIM Slots & Routing")
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column {
-                SettingsRowItem(
-                    icon = Icons.Rounded.SimCard,
-                    badgeColor = CobaltPrimary,
-                    title = "SIM Slot Names & Numbers",
-                    subtitle = "${sim1.displayTitle} (${sim1.displaySubtitle}) • ${sim2.displayTitle} (${sim2.displaySubtitle})",
-                    pillText = "Edit",
-                    pillColor = MaterialTheme.colorScheme.primary,
-                    onClick = { showSimNamesDialog = true }
-                )
-
-                SettingsHairline()
-
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SquircleBadge(Icons.Rounded.SwapCalls, CobaltPrimary)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text("Default Call Channel", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Channel used when tapping Call",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf(
-                            IPDialFeatureStore.CHANNEL_ASK to "Ask",
-                            IPDialFeatureStore.CHANNEL_SIM1 to sim1.displayTitle,
-                            IPDialFeatureStore.CHANNEL_SIM2 to sim2.displayTitle,
-                            IPDialFeatureStore.CHANNEL_SIP to "SIP"
-                        ).forEach { (code, label) ->
-                            val selected = state.defaultChannel == code
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onSelectDefaultChannel(code) },
-                                shape = CircleShape,
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant
+                        SquircleBadge(
+                            icon = Icons.Rounded.Public,
+                            color = if (state.sipRegistered) EmeraldCall else GoogleBlue
+                        )
+                        if (state.sipUsername.isNotBlank()) {
+                            IconButton(
+                                onClick = onRefreshBalance,
+                                modifier = Modifier.size(32.dp)
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 6.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Sync Balance",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
+                    Text(
+                        text = if (state.sipUsername.isNotBlank()) state.sipUsername else "SIP Account",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (state.sipServer.isNotBlank()) state.sipServer else "Tap to setup VoIP",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val balChip = if (state.balanceText.isNotBlank()) {
+                        "Bal: ${state.balanceText} ${state.balanceCurrency}".trim()
+                    } else if (state.sipRegistered) "Online (${state.sipTransport})" else state.sipStatusText
+                    StatusPill(
+                        text = balChip,
+                        color = if (state.sipRegistered) EmeraldCall else AmberSim2
+                    )
                 }
+            }
 
-                SettingsHairline()
+            // Google Drive Backup Tile
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 166.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable {
+                        if (state.googleSignedIn) onBackupAllRecordingsToDrive()
+                        else onConnectGoogleDrive()
+                    }
+                    .testTag("google_drive_signin_button"),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SquircleBadge(Icons.Rounded.CloudUpload, GoogleBlue)
+                        if (state.googleSignedIn) {
+                            IconButton(
+                                onClick = onSignOutGoogleDrive,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Logout,
+                                    contentDescription = "Sign out Google Drive",
+                                    tint = CrimsonAlert,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (state.googleSignedIn) "Drive Linked" else "Google Drive",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (state.googleSignedIn) state.googleEmail else "Sign in for cloud backup",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    StatusPill(
+                        text = when {
+                            state.isBackingUpToDrive -> "Backing up..."
+                            state.googleSignedIn -> "Backup (${state.recordings.size})"
+                            else -> "Tap to Link"
+                        },
+                        color = if (state.googleSignedIn) EmeraldCall else GoogleBlue
+                    )
+                }
+            }
+        }
 
-                SettingsRowItem(
+        if (state.recordings.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { onSaveRecordingViaDrivePicker(state.recordings.first()) },
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("save_via_drive_picker_button")
+            ) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Save Latest Recording to Google Drive (Picker)")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // SIM, Routing & System Grid (2 Columns)
+        SettingsGroupTitle("SIM Routing & Calling Grid")
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SettingsGridTile(
+                    icon = Icons.Rounded.SimCard,
+                    badgeColor = CobaltPrimary,
+                    title = "SIM Slot Names",
+                    subtitle = "${sim1.displayTitle} • ${sim2.displayTitle}",
+                    pillText = "Edit",
+                    pillColor = CobaltPrimary,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showSimNamesDialog = true }
+                )
+                SettingsGridTile(
+                    icon = Icons.Rounded.SwapCalls,
+                    badgeColor = CyanSip,
+                    title = "Default Channel",
+                    subtitle = defaultChannelLabel,
+                    pillText = "Change",
+                    pillColor = CyanSip,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showDefaultChannelDialog = true }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SettingsGridTile(
                     icon = Icons.Rounded.PhoneAndroid,
                     badgeColor = IndigoAccent,
-                    title = "Default Phone App",
-                    subtitle = if (state.isDefaultDialer) "Active default dialer" else "Tap to set as default dialer",
-                    pillText = if (state.isDefaultDialer) "Active" else "Set",
-                    pillColor = if (state.isDefaultDialer) EmeraldCall else MaterialTheme.colorScheme.primary,
+                    title = "Default Dialer",
+                    subtitle = if (state.isDefaultDialer) "Active Phone App" else "Set as default dialer",
+                    pillText = if (state.isDefaultDialer) "Active" else "Set Now",
+                    pillColor = if (state.isDefaultDialer) EmeraldCall else IndigoAccent,
+                    modifier = Modifier.weight(1f),
                     onClick = onRequestDefaultDialer
                 )
-
-                SettingsHairline()
-
-                SettingsRowItem(
+                SettingsGridTile(
                     icon = Icons.Rounded.BatteryChargingFull,
                     badgeColor = AmberSim2,
-                    title = "Battery Optimization",
-                    subtitle = if (state.isIgnoringBatteryOpt) "Unrestricted background SIP" else "Exempt app to keep SIP alive",
+                    title = "Battery Saver",
+                    subtitle = if (state.isIgnoringBatteryOpt) "Unrestricted SIP" else "Allow background run",
                     pillText = if (state.isIgnoringBatteryOpt) "Allowed" else "Fix",
                     pillColor = if (state.isIgnoringBatteryOpt) EmeraldCall else AmberSim2,
+                    modifier = Modifier.weight(1f),
                     onClick = onRequestBatteryOptimization
                 )
+            }
 
-                SettingsHairline()
-
-                SettingsSwitchItem(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SettingsSwitchGridTile(
                     icon = Icons.Rounded.Sync,
                     badgeColor = CyanSip,
-                    title = "Background SIP Service",
-                    subtitle = "Keeps incoming SIP call alerts & reconnect active",
+                    title = "Background SIP",
+                    subtitle = "Incoming SIP alerts",
                     checked = state.backgroundServiceEnabled,
-                    onCheckedChange = onToggleBackgroundService
+                    onCheckedChange = onToggleBackgroundService,
+                    modifier = Modifier.weight(1f)
                 )
-
-                SettingsHairline()
-
-                SettingsSwitchItem(
+                SettingsSwitchGridTile(
                     icon = Icons.Rounded.Dialpad,
                     badgeColor = IndigoAccent,
-                    title = "Dialpad Touch Tones",
-                    subtitle = "Play DTMF keypad tone when dialing",
+                    title = "Dialpad Tones",
+                    subtitle = "Keypad DTMF sound",
                     checked = state.dialpadTonesEnabled,
-                    onCheckedChange = onToggleDialpadTones
+                    onCheckedChange = onToggleDialpadTones,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Call Recording
-        SettingsGroupTitle("Call Recording")
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column {
-                SettingsSwitchItem(
+        // Call Recording & Updates Grid (2 Columns)
+        SettingsGroupTitle("Recording, Diagnostics & Updates")
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SettingsSwitchGridTile(
                     icon = Icons.Rounded.FiberManualRecord,
                     badgeColor = CrimsonAlert,
-                    title = "Auto Call Recording",
-                    subtitle = "Record calls silently in local storage",
+                    title = "Auto Recording",
+                    subtitle = "Save call voice",
                     checked = state.autoRecordEnabled,
-                    onCheckedChange = onToggleAutoRecord
+                    onCheckedChange = onToggleAutoRecord,
+                    modifier = Modifier.weight(1f)
                 )
-
-                SettingsHairline()
-
-                SettingsRowItem(
+                SettingsGridTile(
                     icon = Icons.Rounded.GraphicEq,
                     badgeColor = EmeraldCall,
-                    title = "Call Recordings Vault",
-                    subtitle = "Listen, upload to Google Drive, export, or delete",
+                    title = "Recordings Vault",
+                    subtitle = "Play, Share & Drive",
                     pillText = "${state.recordings.size} files",
-                    pillColor = MaterialTheme.colorScheme.primary,
+                    pillColor = EmeraldCall,
+                    modifier = Modifier.weight(1f),
                     onClick = { showRecordingsSheet = true }
                 )
             }
-        }
 
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Permissions Compact Grid
-        SettingsGroupTitle("Permissions")
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PermissionPillCard("Phone & SIM", state.hasPhonePermission, onRequestAllPermissions, Modifier.weight(1f))
-                    PermissionPillCard("Contacts", state.hasContactsPermission && state.hasWriteContactsPermission, onRequestAllPermissions, Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PermissionPillCard("SIM SMS", state.hasSmsPermission, onRequestAllPermissions, Modifier.weight(1f))
-                    PermissionPillCard("Microphone", state.hasAudioPermission, onRequestAllPermissions, Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PermissionPillCard("Notifications", state.hasNotificationPermission, onRequestAllPermissions, Modifier.weight(1f))
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Appearance
-        SettingsGroupTitle("Appearance")
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                listOf("System", "Dark", "Light").forEach { mode ->
-                    val selected = state.themePreference.equals(mode, ignoreCase = true)
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(CircleShape)
-                            .clickable { onSelectTheme(mode) },
-                        shape = CircleShape,
-                        color = if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = mode,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // App Version & Remote Update Check
-        SettingsGroupTitle("App Updates")
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column {
-                SettingsRowItem(
+                SettingsGridTile(
                     icon = Icons.Rounded.SystemUpdate,
                     badgeColor = if (state.updateAvailable) EmeraldCall else GoogleBlue,
-                    title = if (state.updateAvailable) {
-                        "Update Available (${if (state.updateVersionName.isNotBlank()) "v${state.updateVersionName}" else "New"})"
+                    title = if (state.updateAvailable) "Update Ready" else "App Version",
+                    subtitle = if (state.updateAvailable && state.updateVersionName.isNotBlank()) {
+                        "v${state.updateVersionName} available"
                     } else {
-                        "Salam Caller v${com.example.BuildConfig.VERSION_NAME}"
-                    },
-                    subtitle = when {
-                        state.isCheckingRemoteStatus -> "Checking for maintenance & updates..."
-                        state.updateAvailable -> state.updateMessage.ifBlank { "Tap Update Now to download the latest version" }
-                        state.maintenanceActive -> state.maintenanceTitle.ifBlank { "Maintenance notice active" }
-                        else -> "Tap to check for new versions"
+                        "v${com.example.BuildConfig.VERSION_NAME}"
                     },
                     pillText = when {
                         state.isCheckingRemoteStatus -> "Checking"
                         state.updateAvailable -> "Update Now"
                         else -> "Check"
                     },
-                    pillColor = if (state.updateAvailable) EmeraldCall else MaterialTheme.colorScheme.primary,
+                    pillColor = if (state.updateAvailable) EmeraldCall else GoogleBlue,
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         if (state.updateAvailable) onUpdateNow() else onCheckForUpdates()
                     }
+                )
+                SettingsGridTile(
+                    icon = Icons.Rounded.Analytics,
+                    badgeColor = CobaltPrimary,
+                    title = "Call Summary",
+                    subtitle = "Connected: ${state.totalConnectedCalls} • Failed: ${state.totalFailedCalls}",
+                    pillText = if (state.networkOnline) "Online" else "Offline",
+                    pillColor = if (state.networkOnline) EmeraldCall else CrimsonAlert,
+                    modifier = Modifier.weight(1f),
+                    onClick = onCheckForUpdates
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Developer & About Section
+        // Appearance Theme Grid (3 Columns)
+        SettingsGroupTitle("Theme Appearance")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            listOf(
+                Triple("System", Icons.Rounded.BrightnessAuto, IndigoAccent),
+                Triple("Dark", Icons.Rounded.DarkMode, CobaltPrimary),
+                Triple("Light", Icons.Rounded.LightMode, AmberSim2)
+            ).forEach { (mode, icon, accent) ->
+                val selected = state.themePreference.equals(mode, ignoreCase = true)
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 92.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .then(
+                            if (selected) Modifier.border(2.dp, accent, RoundedCornerShape(18.dp))
+                            else Modifier
+                        )
+                        .clickable { onSelectTheme(mode) },
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        SquircleBadge(icon = icon, color = accent)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = mode,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (selected) accent else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // Permissions Grid (3 Columns)
+        SettingsGroupTitle("App Permissions Grid")
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PermissionGridTile(Icons.Rounded.Phone, "Phone & SIM", state.hasPhonePermission, onRequestAllPermissions, Modifier.weight(1f))
+                PermissionGridTile(Icons.Rounded.Contacts, "Contacts", state.hasContactsPermission && state.hasWriteContactsPermission, onRequestAllPermissions, Modifier.weight(1f))
+                PermissionGridTile(Icons.Rounded.Sms, "SIM SMS", state.hasSmsPermission, onRequestAllPermissions, Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PermissionGridTile(Icons.Rounded.Mic, "Microphone", state.hasAudioPermission, onRequestAllPermissions, Modifier.weight(1f))
+                PermissionGridTile(Icons.Rounded.Notifications, "Alerts", state.hasNotificationPermission, onRequestAllPermissions, Modifier.weight(1f))
+                PermissionGridTile(Icons.Rounded.LocationOn, "Location", state.hasLocationPermission, onRequestAllPermissions, Modifier.weight(1f))
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // Developer & About Section (3x3 Icon Grid)
         SettingsGroupTitle("Developer & About")
         Surface(
             modifier = Modifier
@@ -539,7 +493,6 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Developer Header with Photo
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -622,9 +575,7 @@ fun SettingsScreen(
                             label = "Mail",
                             testTag = "dev_mail_official",
                             modifier = Modifier.weight(1f),
-                            onClick = {
-                                openMailTo(context, "ict.division@salam.whf.bz")
-                            }
+                            onClick = { openMailTo(context, "ict.division@salam.whf.bz") }
                         )
                         DeveloperActionTile(
                             icon = Icons.Rounded.MarkEmailRead,
@@ -632,9 +583,7 @@ fun SettingsScreen(
                             label = "Gmail",
                             testTag = "dev_mail_gmail",
                             modifier = Modifier.weight(1f),
-                            onClick = {
-                                openMailTo(context, "salam230864@gmail.com")
-                            }
+                            onClick = { openMailTo(context, "salam230864@gmail.com") }
                         )
                         DeveloperActionTile(
                             icon = Icons.Rounded.Facebook,
@@ -680,6 +629,19 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(28.dp))
+    }
+
+    if (showDefaultChannelDialog) {
+        DefaultChannelGridDialog(
+            current = state.defaultChannel,
+            sim1Title = sim1.displayTitle,
+            sim2Title = sim2.displayTitle,
+            onSelect = {
+                onSelectDefaultChannel(it)
+                showDefaultChannelDialog = false
+            },
+            onDismiss = { showDefaultChannelDialog = false }
+        )
     }
 
     if (showSimNamesDialog) {
@@ -739,6 +701,233 @@ private fun openMailTo(context: android.content.Context, email: String) {
         val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$email"))
         context.startActivity(intent)
     } catch (_: Exception) {}
+}
+
+@Composable
+private fun SettingsGridTile(
+    icon: ImageVector,
+    badgeColor: Color,
+    title: String,
+    subtitle: String,
+    pillText: String,
+    pillColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = 132.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SquircleBadge(icon, badgeColor)
+                StatusPill(text = pillText, color = pillColor)
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchGridTile(
+    icon: ImageVector,
+    badgeColor: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = 132.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable { onCheckedChange(!checked) },
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SquircleBadge(icon, badgeColor)
+                Switch(checked = checked, onCheckedChange = onCheckedChange)
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionGridTile(
+    icon: ImageVector,
+    title: String,
+    granted: Boolean,
+    onGrant: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = if (granted) EmeraldCall else AmberSim2
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = 98.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(enabled = !granted, onClick = onGrant),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            SquircleBadge(icon = icon, color = accent)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            StatusPill(
+                text = if (granted) "Allowed" else "Allow",
+                color = accent
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, color: Color) {
+    Surface(
+        shape = CircleShape,
+        color = color.copy(alpha = 0.14f)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun DefaultChannelGridDialog(
+    current: String,
+    sim1Title: String,
+    sim2Title: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf(
+        Triple(IPDialFeatureStore.CHANNEL_ASK, "Ask Always", Icons.Rounded.HelpOutline),
+        Triple(IPDialFeatureStore.CHANNEL_SIM1, sim1Title, Icons.Rounded.SimCard),
+        Triple(IPDialFeatureStore.CHANNEL_SIM2, sim2Title, Icons.Rounded.SimCard),
+        Triple(IPDialFeatureStore.CHANNEL_SIP, "SIP / VoIP", Icons.Rounded.Public)
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select Default Call Channel") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                options.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { (code, label, icon) ->
+                            val selected = current == code
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onSelect(code) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = if (selected) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable
@@ -1151,135 +1340,14 @@ private fun SettingsGroupTitle(text: String) {
 }
 
 @Composable
-private fun SettingsHairline() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 60.dp),
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-    )
-}
-
-@Composable
 private fun SquircleBadge(icon: ImageVector, color: Color) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(38.dp)
             .clip(CircleShape)
             .background(color.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
-    }
-}
-
-@Composable
-private fun SettingsRowItem(
-    icon: ImageVector,
-    badgeColor: Color,
-    title: String,
-    subtitle: String,
-    pillText: String,
-    pillColor: Color,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        SquircleBadge(icon, badgeColor)
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Surface(
-            shape = CircleShape,
-            color = pillColor.copy(alpha = 0.14f)
-        ) {
-            Text(
-                text = pillText,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = pillColor,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingsSwitchItem(
-    icon: ImageVector,
-    badgeColor: Color,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        SquircleBadge(icon, badgeColor)
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-private fun PermissionPillCard(
-    title: String,
-    granted: Boolean,
-    onGrant: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = !granted, onClick = onGrant),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                imageVector = if (granted) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                contentDescription = if (granted) "Granted" else "Missing",
-                tint = if (granted) EmeraldCall else AmberSim2,
-                modifier = Modifier.size(18.dp)
-            )
-        }
     }
 }

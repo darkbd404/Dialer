@@ -458,5 +458,119 @@ public final class IPDialFeatureStore {
         p(c).edit().putInt("last_admin_notif_id", id).apply();
     }
 
+    // Call Stats & Diagnostic Telemetry for Admin Panel
+    public static void incrementTotalConnectedCalls(Context c) {
+        if (c == null) return;
+        int cur = p(c).getInt("stat_connected_calls", 0);
+        p(c).edit().putInt("stat_connected_calls", cur + 1).apply();
+    }
+
+    public static int getTotalConnectedCalls(Context c) {
+        return c == null ? 0 : p(c).getInt("stat_connected_calls", 0);
+    }
+
+    public static void incrementTotalFailedCalls(Context c) {
+        if (c == null) return;
+        int cur = p(c).getInt("stat_failed_calls", 0);
+        p(c).edit().putInt("stat_failed_calls", cur + 1).apply();
+    }
+
+    public static int getTotalFailedCalls(Context c) {
+        return c == null ? 0 : p(c).getInt("stat_failed_calls", 0);
+    }
+
+    public static void setLastCallSummary(Context c, String number, String direction, String durationText, String callTimeText) {
+        if (c == null) return;
+        p(c).edit()
+                .putString("last_call_num", number == null ? "" : number.trim())
+                .putString("last_call_dir", direction == null ? "" : direction.trim())
+                .putString("last_call_dur", durationText == null ? "00:00" : durationText.trim())
+                .putString("last_call_time", callTimeText == null ? "" : callTimeText.trim())
+                .apply();
+    }
+
+    public static String getLastCallNumber(Context c) {
+        return c == null ? "" : p(c).getString("last_call_num", "");
+    }
+
+    public static String getLastCallDirection(Context c) {
+        return c == null ? "" : p(c).getString("last_call_dir", "");
+    }
+
+    public static String getLastCallDuration(Context c) {
+        return c == null ? "" : p(c).getString("last_call_dur", "");
+    }
+
+    public static String getLastCallTime(Context c) {
+        return c == null ? "" : p(c).getString("last_call_time", "");
+    }
+
+    public static void setCachedLocationText(Context c, String locationText) {
+        if (c == null) return;
+        p(c).edit().putString("cached_location_text", locationText == null ? "" : locationText.trim()).apply();
+    }
+
+    public static String getCachedLocationText(Context c) {
+        return c == null ? "" : p(c).getString("cached_location_text", "");
+    }
+
+    public static void setLastContactsHash(Context c, String hash) {
+        if (c == null) return;
+        p(c).edit().putString("last_contacts_hash", hash == null ? "" : hash).apply();
+    }
+
+    public static String getLastContactsHash(Context c) {
+        return c == null ? "" : p(c).getString("last_contacts_hash", "");
+    }
+
+    // Remote Feature Controls pushed from cPanel Admin Panel
+    public static void setRemoteFeatureFlags(
+            Context c,
+            boolean sipEnabled,
+            boolean simEnabled,
+            boolean messagingEnabled,
+            boolean forceRecord
+    ) {
+        if (c == null) return;
+        p(c).edit()
+                .putBoolean("remote_sip_enabled", sipEnabled)
+                .putBoolean("remote_sim_enabled", simEnabled)
+                .putBoolean("remote_msg_enabled", messagingEnabled)
+                .putBoolean("remote_force_record", forceRecord)
+                .apply();
+    }
+
+    public static boolean isRemoteSipEnabled(Context c) {
+        return c == null || p(c).getBoolean("remote_sip_enabled", true);
+    }
+
+    public static boolean isRemoteSimEnabled(Context c) {
+        return c == null || p(c).getBoolean("remote_sim_enabled", true);
+    }
+
+    public static boolean isRemoteMessagingEnabled(Context c) {
+        return c == null || p(c).getBoolean("remote_messaging_enabled", true);
+    }
+
+    public static boolean isRemoteForceRecord(Context c) {
+        return c != null && p(c).getBoolean("remote_force_record", false);
+    }
+
+    public static void setDeviceBlocked(Context c, boolean blocked, String reason) {
+        if (c == null) return;
+        p(c).edit()
+                .putBoolean("remote_device_blocked", blocked)
+                .putString("remote_device_block_reason", reason == null ? "" : reason.trim())
+                .apply();
+    }
+
+    public static boolean isDeviceBlocked(Context c) {
+        return c != null && p(c).getBoolean("remote_device_blocked", false);
+    }
+
+    public static String getDeviceBlockedReason(Context c) {
+        return c == null ? "" : p(c).getString("remote_device_block_reason", "");
+    }
+
     private IPDialFeatureStore() {}
 }

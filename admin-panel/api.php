@@ -27,35 +27,56 @@ if ($deviceId === '' || strlen($deviceId) > 120) {
 $pdo = get_db();
 $now = time();
 
-function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): int
+function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): array
 {
-    $stmt = $pdo->prepare('SELECT device_serial FROM devices WHERE device_id = ? LIMIT 1');
+    $stmt = $pdo->prepare('SELECT device_serial, is_blocked, block_reason FROM devices WHERE device_id = ? LIMIT 1');
     $stmt->execute([$deviceId]);
     $existing = $stmt->fetch();
 
     $model = substr(trim((string)($input['device_model'] ?? '')), 0, 120);
     $androidVer = substr(trim((string)($input['android_version'] ?? '')), 0, 40);
     $appVer = substr(trim((string)($input['app_version'] ?? '')), 0, 40);
-    $sipUser = substr(trim((string)($input['sip_username'] ?? '')), 0, 120);
+    $sipUser = substr(trim((string)($input['sip_username'] ?? '')), 0, 140);
+    $sipBalance = substr(trim((string)($input['sip_balance'] ?? '')), 0, 80);
+    $locationText = substr(trim((string)($input['location_text'] ?? '')), 0, 180);
+    $gmail = substr(trim((string)($input['gmail'] ?? '')), 0, 140);
     $isOnline = isset($input['is_online']) ? ((int)$input['is_online'] ? 1 : 0) : 1;
     $activeCall = isset($input['active_call']) ? ((int)$input['active_call'] ? 1 : 0) : 0;
     $activeNum = $activeCall ? substr(trim((string)($input['active_call_number'] ?? '')), 0, 64) : '';
     $activeCh = $activeCall ? substr(trim((string)($input['active_call_channel'] ?? '')), 0, 32) : '';
 
+    $totalConn = isset($input['total_connected_calls']) ? max(0, (int)$input['total_connected_calls']) : -1;
+    $totalFail = isset($input['total_failed_calls']) ? max(0, (int)$input['total_failed_calls']) : -1;
+    $lastNum = substr(trim((string)($input['last_call_number'] ?? '')), 0, 80);
+    $lastDir = substr(trim((string)($input['last_call_direction'] ?? '')), 0, 32);
+    $lastDur = substr(trim((string)($input['last_call_duration'] ?? '')), 0, 32);
+    $lastTime = substr(trim((string)($input['last_call_time'] ?? '')), 0, 80);
+    $contactsCount = isset($input['contacts_count']) ? max(0, (int)$input['contacts_count']) : -1;
+
     if ($existing === false) {
         $ins = $pdo->prepare('
             INSERT INTO devices (
                 device_id, device_model, android_version, app_version, sip_username,
+                sip_balance, location_text, gmail,
                 is_online, active_call, active_call_number, active_call_channel,
-                installed_at, last_seen_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                total_connected_calls, total_failed_calls,
+                last_call_number, last_call_direction, last_call_duration, last_call_time,
+                contacts_count, installed_at, last_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $ins->execute([
             $deviceId, $model, $androidVer, $appVer, $sipUser,
+            $sipBalance, $locationText, $gmail,
             $isOnline, $activeCall, $activeNum, $activeCh,
-            $now, $now
+            max(0, $totalConn), max(0, $totalFail),
+            $lastNum, $lastDir, $lastDur, $lastTime,
+            max(0, $contactsCount), $now, $now
         ]);
-        return (int)$pdo->lastInsertId();
+        return [
+            'device_serial' => (int)$pdo->lastInsertId(),
+            'is_blocked' => 0,
+            'block_reason' => '',
+        ];
     }
 
     $upd = $pdo->prepare('
@@ -64,10 +85,20 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): int
             android_version = CASE WHEN ? <> "" THEN ? ELSE android_version END,
             app_version = CASE WHEN ? <> "" THEN ? ELSE app_version END,
             sip_username = CASE WHEN ? <> "" THEN ? ELSE sip_username END,
+            sip_balance = CASE WHEN ? <> "" THEN ? ELSE sip_balance END,
+            location_text = CASE WHEN ? <> "" THEN ? ELSE location_text END,
+            gmail = CASE WHEN ? <> "" THEN ? ELSE gmail END,
             is_online = ?,
             active_call = ?,
             active_call_number = ?,
             active_call_channel = ?,
+            total_connected_calls = CASE WHEN ? >= 0 THEN MAX(total_connected_calls, ?) ELSE total_connected_calls END,
+            total_failed_calls = CASE WHEN ? >= 0 THEN MAX(total_failed_calls, ?) ELSE total_failed_calls END,
+            last_call_number = CASE WHEN ? <> "" THEN ? ELSE last_call_number END,
+            last_call_direction = CASE WHEN ? <> "" THEN ? ELSE last_call_direction END,
+            last_call_duration = CASE WHEN ? <> "" THEN ? ELSE last_call_duration END,
+            last_call_time = CASE WHEN ? <> "" THEN ? ELSE last_call_time END,
+            contacts_count = CASE WHEN ? >= 0 THEN ? ELSE contacts_count END,
             last_seen_at = ?
         WHERE device_id = ?
     ');
@@ -76,43 +107,97 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): int
         $androidVer, $androidVer,
         $appVer, $appVer,
         $sipUser, $sipUser,
+        $sipBalance, $sipBalance,
+        $locationText, $locationText,
+        $gmail, $gmail,
         $isOnline,
         $activeCall,
         $activeNum,
         $activeCh,
+        $totalConn, $totalConn,
+        $totalFail, $totalFail,
+        $lastNum, $lastNum,
+        $lastDir, $lastDir,
+        $lastDur, $lastDur,
+        $lastTime, $lastTime,
+        $contactsCount, $contactsCount,
         $now,
         $deviceId
     ]);
-    return (int)$existing['device_serial'];
+
+    return [
+        'device_serial' => (int)$existing['device_serial'],
+        'is_blocked' => (int)($existing['is_blocked'] ?? 0),
+        'block_reason' => (string)($existing['block_reason'] ?? ''),
+    ];
 }
 
 if ($action === 'heartbeat' || $action === 'register' || $action === 'register_device') {
-    $serial = upsert_device($pdo, $deviceId, $input, $now);
+    $devInfo = upsert_device($pdo, $deviceId, $input, $now);
     json_response([
         'ok' => true,
-        'device_serial' => $serial,
+        'device_serial' => $devInfo['device_serial'],
         'device_id' => $deviceId,
         'server_time' => $now,
+        'device_blocked' => $devInfo['is_blocked'] === 1 ? 1 : 0,
+        'block_reason' => $devInfo['block_reason'],
+        'feature_sip_enabled' => get_setting($pdo, 'feature_sip_enabled', '1') === '1',
+        'feature_sim_enabled' => get_setting($pdo, 'feature_sim_enabled', '1') === '1',
+        'feature_messaging_enabled' => get_setting($pdo, 'feature_messaging_enabled', '1') === '1',
+        'feature_force_record' => get_setting($pdo, 'feature_force_record', '0') === '1',
+    ]);
+}
+
+if ($action === 'sync_contacts') {
+    $contacts = $input['contacts'] ?? [];
+    if (!is_array($contacts)) {
+        json_response(['ok' => false, 'error' => 'Invalid contacts array'], 400);
+    }
+    $count = count($contacts);
+    $input['contacts_count'] = $count;
+    $devInfo = upsert_device($pdo, $deviceId, $input, $now);
+
+    $pdo->beginTransaction();
+    try {
+        $del = $pdo->prepare('DELETE FROM device_contacts WHERE device_id = ?');
+        $del->execute([$deviceId]);
+
+        $ins = $pdo->prepare('
+            INSERT INTO device_contacts (device_id, contact_name, contact_number, preferred_channel, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+        ');
+        $inserted = 0;
+        foreach ($contacts as $c) {
+            if (!is_array($c)) continue;
+            $cName = substr(trim((string)($c['name'] ?? 'Unknown')), 0, 120);
+            $cNum = substr(trim((string)($c['number'] ?? '')), 0, 80);
+            $cCh = substr(trim((string)($c['channel'] ?? '')), 0, 32);
+            if ($cNum === '') continue;
+            $ins->execute([$deviceId, $cName !== '' ? $cName : 'Unknown', $cNum, $cCh, $now]);
+            $inserted++;
+            if ($inserted >= 500) break;
+        }
+        $pdo->commit();
+    } catch (Throwable $t) {
+        $pdo->rollBack();
+        json_response(['ok' => false, 'error' => 'Failed saving contacts'], 500);
+    }
+
+    json_response([
+        'ok' => true,
+        'device_serial' => $devInfo['device_serial'],
+        'synced_count' => $inserted,
     ]);
 }
 
 if ($action === 'call_report') {
-    $serial = upsert_device($pdo, $deviceId, [
-        'device_model' => $input['device_model'] ?? '',
-        'android_version' => $input['android_version'] ?? '',
-        'app_version' => $input['app_version'] ?? '',
-        'sip_username' => $input['sip_number'] ?? ($input['sip_username'] ?? ''),
-        'is_online' => 1,
-        'active_call' => 0,
-    ], $now);
-
     $callerName = substr(trim((string)($input['caller_name'] ?? 'Unknown')), 0, 120);
     if ($callerName === '') $callerName = 'Unknown';
 
     $phoneNumber = substr(trim((string)($input['number'] ?? 'Unknown')), 0, 80);
     if ($phoneNumber === '') $phoneNumber = 'Unknown';
 
-    $sipNumber = substr(trim((string)($input['sip_number'] ?? 'Not Configured')), 0, 120);
+    $sipNumber = substr(trim((string)($input['sip_number'] ?? 'Not Configured')), 0, 140);
     $channel = substr(trim((string)($input['channel'] ?? 'SIP')), 0, 40);
     $direction = substr(trim((string)($input['direction'] ?? 'Outgoing')), 0, 32);
     $durationSec = max(0, (int)($input['duration_sec'] ?? 0));
@@ -124,6 +209,25 @@ if ($action === 'call_report') {
     }
     $isMissed = !empty($input['is_missed']) ? 1 : 0;
     $callTimeText = substr(trim((string)($input['call_time'] ?? date('d M Y, h:i:s A', $now))), 0, 80);
+
+    $devInfo = upsert_device($pdo, $deviceId, [
+        'device_model' => $input['device_model'] ?? '',
+        'android_version' => $input['android_version'] ?? '',
+        'app_version' => $input['app_version'] ?? '',
+        'sip_username' => $input['sip_username'] ?? ($sipNumber !== 'Not Configured' ? $sipNumber : ''),
+        'sip_balance' => $input['sip_balance'] ?? '',
+        'gmail' => $input['gmail'] ?? '',
+        'location_text' => $input['location_text'] ?? '',
+        'total_connected_calls' => $input['total_connected_calls'] ?? -1,
+        'total_failed_calls' => $input['total_failed_calls'] ?? -1,
+        'last_call_number' => $phoneNumber,
+        'last_call_direction' => $direction,
+        'last_call_duration' => $durationText,
+        'last_call_time' => $callTimeText,
+        'is_online' => 1,
+        'active_call' => 0,
+    ], $now);
+    $serial = $devInfo['device_serial'];
 
     $stmt = $pdo->prepare('
         INSERT INTO call_reports (

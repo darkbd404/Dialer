@@ -41,6 +41,24 @@ function get_db(): PDO
     return $pdo;
 }
 
+function ensure_columns(PDO $pdo, string $table, array $columns): void
+{
+    $existing = [];
+    $stmt = $pdo->query("PRAGMA table_info({$table})");
+    if ($stmt !== false) {
+        foreach ($stmt->fetchAll() as $col) {
+            if (!empty($col['name'])) {
+                $existing[(string)$col['name']] = true;
+            }
+        }
+    }
+    foreach ($columns as $name => $definition) {
+        if (!isset($existing[$name])) {
+            $pdo->exec("ALTER TABLE {$table} ADD COLUMN {$name} {$definition}");
+        }
+    }
+}
+
 function init_schema(PDO $pdo): void
 {
     $pdo->exec("
@@ -58,12 +76,50 @@ function init_schema(PDO $pdo): void
             android_version TEXT NOT NULL DEFAULT '',
             app_version TEXT NOT NULL DEFAULT '',
             sip_username TEXT NOT NULL DEFAULT '',
+            sip_balance TEXT NOT NULL DEFAULT '',
+            location_text TEXT NOT NULL DEFAULT '',
+            gmail TEXT NOT NULL DEFAULT '',
             is_online INTEGER NOT NULL DEFAULT 1,
             active_call INTEGER NOT NULL DEFAULT 0,
             active_call_number TEXT NOT NULL DEFAULT '',
             active_call_channel TEXT NOT NULL DEFAULT '',
+            total_connected_calls INTEGER NOT NULL DEFAULT 0,
+            total_failed_calls INTEGER NOT NULL DEFAULT 0,
+            last_call_number TEXT NOT NULL DEFAULT '',
+            last_call_direction TEXT NOT NULL DEFAULT '',
+            last_call_duration TEXT NOT NULL DEFAULT '',
+            last_call_time TEXT NOT NULL DEFAULT '',
+            is_blocked INTEGER NOT NULL DEFAULT 0,
+            block_reason TEXT NOT NULL DEFAULT '',
+            contacts_count INTEGER NOT NULL DEFAULT 0,
             installed_at INTEGER NOT NULL,
             last_seen_at INTEGER NOT NULL
+        );
+    ");
+
+    ensure_columns($pdo, 'devices', [
+        'sip_balance' => "TEXT NOT NULL DEFAULT ''",
+        'location_text' => "TEXT NOT NULL DEFAULT ''",
+        'gmail' => "TEXT NOT NULL DEFAULT ''",
+        'total_connected_calls' => "INTEGER NOT NULL DEFAULT 0",
+        'total_failed_calls' => "INTEGER NOT NULL DEFAULT 0",
+        'last_call_number' => "TEXT NOT NULL DEFAULT ''",
+        'last_call_direction' => "TEXT NOT NULL DEFAULT ''",
+        'last_call_duration' => "TEXT NOT NULL DEFAULT ''",
+        'last_call_time' => "TEXT NOT NULL DEFAULT ''",
+        'is_blocked' => "INTEGER NOT NULL DEFAULT 0",
+        'block_reason' => "TEXT NOT NULL DEFAULT ''",
+        'contacts_count' => "INTEGER NOT NULL DEFAULT 0",
+    ]);
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS device_contacts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            contact_name TEXT NOT NULL DEFAULT '',
+            contact_number TEXT NOT NULL DEFAULT '',
+            preferred_channel TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL
         );
     ");
 
@@ -98,6 +154,7 @@ function init_schema(PDO $pdo): void
 
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_reports_device ON call_reports(device_serial, id DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen_at DESC);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_contacts_device ON device_contacts(device_id, contact_name);');
 
     $defaults = [
         'maintenance_enabled' => '0',
@@ -105,6 +162,7 @@ function init_schema(PDO $pdo): void
         'maintenance_title' => 'App Maintenance',
         'maintenance_message' => 'App maintenance is currently in progress. Please check back shortly.',
         'maintenance_eta' => '',
+        'maintenance_until_ts' => '0',
         'update_enabled' => '0',
         'update_force' => '0',
         'update_version_code' => '1',
@@ -112,6 +170,11 @@ function init_schema(PDO $pdo): void
         'update_title' => 'New Update Available',
         'update_message' => 'A new version of Salam Caller is ready. Tap Update Now to download.',
         'update_download_url' => '',
+        'update_until_ts' => '0',
+        'feature_sip_enabled' => '1',
+        'feature_sim_enabled' => '1',
+        'feature_messaging_enabled' => '1',
+        'feature_force_record' => '0',
     ];
 
     $stmt = $pdo->prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
@@ -150,6 +213,22 @@ function sanitize_http_url(?string $url): string
     }
     $scheme = strtolower((string)parse_url($trimmed, PHP_URL_SCHEME));
     return ($scheme === 'https' || $scheme === 'http') ? $trimmed : '';
+}
+
+function wants_json_response(): bool
+{
+    if (isset($_GET['json']) || (($_GET['format'] ?? '') === 'json')) {
+        return true;
+    }
+    $ua = strtolower((string)($_SERVER['HTTP_USER_AGENT'] ?? ''));
+    if (strpos($ua, 'okhttp') !== false || strpos($ua, 'dalvik') !== false || strpos($ua, 'curl') !== false) {
+        return true;
+    }
+    $accept = strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
+    if (strpos($accept, 'application/json') !== false && strpos($accept, 'text/html') === false) {
+        return true;
+    }
+    return false;
 }
 
 function json_response(array $data, int $statusCode = 200): void

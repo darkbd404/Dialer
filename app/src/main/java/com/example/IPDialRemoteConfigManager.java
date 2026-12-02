@@ -1,12 +1,22 @@
 package com.example;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
+import android.location.Address;
+import android.location.Geocoder;
+import android.location.Location;
+import android.location.LocationManager;
 import android.os.Build;
+import android.telephony.TelephonyManager;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.security.MessageDigest;
+import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -38,13 +48,38 @@ public final class IPDialRemoteConfigManager {
         public final String title;
         public final String message;
         public final String eta;
+        public final long untilTimestamp;
+        public final boolean sipEnabled;
+        public final boolean simEnabled;
+        public final boolean messagingEnabled;
+        public final boolean forceRecord;
 
         public MaintenanceConfig(boolean enabled, boolean blocking, String title, String message, String eta) {
+            this(enabled, blocking, title, message, eta, 0L, true, true, true, false);
+        }
+
+        public MaintenanceConfig(
+                boolean enabled,
+                boolean blocking,
+                String title,
+                String message,
+                String eta,
+                long untilTimestamp,
+                boolean sipEnabled,
+                boolean simEnabled,
+                boolean messagingEnabled,
+                boolean forceRecord
+        ) {
             this.enabled = enabled;
             this.blocking = blocking;
             this.title = title == null ? "" : title.trim();
             this.message = message == null ? "" : message.trim();
             this.eta = eta == null ? "" : eta.trim();
+            this.untilTimestamp = Math.max(0L, untilTimestamp);
+            this.sipEnabled = sipEnabled;
+            this.simEnabled = simEnabled;
+            this.messagingEnabled = messagingEnabled;
+            this.forceRecord = forceRecord;
         }
     }
 
@@ -56,6 +91,7 @@ public final class IPDialRemoteConfigManager {
         public final String title;
         public final String message;
         public final String downloadUrl;
+        public final long untilTimestamp;
 
         public UpdateConfig(
                 boolean updateAvailable,
@@ -66,6 +102,19 @@ public final class IPDialRemoteConfigManager {
                 String message,
                 String downloadUrl
         ) {
+            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, 0L);
+        }
+
+        public UpdateConfig(
+                boolean updateAvailable,
+                boolean forceUpdate,
+                int latestVersionCode,
+                String latestVersionName,
+                String title,
+                String message,
+                String downloadUrl,
+                long untilTimestamp
+        ) {
             this.updateAvailable = updateAvailable;
             this.forceUpdate = forceUpdate;
             this.latestVersionCode = latestVersionCode;
@@ -73,6 +122,7 @@ public final class IPDialRemoteConfigManager {
             this.title = title == null ? "" : title.trim();
             this.message = message == null ? "" : message.trim();
             this.downloadUrl = downloadUrl == null ? "" : downloadUrl.trim();
+            this.untilTimestamp = Math.max(0L, untilTimestamp);
         }
     }
 
@@ -199,19 +249,27 @@ public final class IPDialRemoteConfigManager {
     ) {
         if (context == null) return;
         try {
-            JSONObject payload = new JSONObject();
-            payload.put("action", "heartbeat");
-            payload.put("device_id", IPDialFeatureStore.getDeviceId(context));
-            payload.put("device_model", safeDeviceModel());
-            payload.put("android_version", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
-            payload.put("app_version", BuildConfig.VERSION_NAME);
-            payload.put("sip_username", IPDialFeatureStore.getSipUser(context));
+            JSONObject payload = buildDeviceTelemetryBase(context, "heartbeat");
             payload.put("is_online", isOnline ? 1 : 0);
             payload.put("active_call", activeCall ? 1 : 0);
             payload.put("active_call_number", activeCallNumber == null ? "" : activeCallNumber);
             payload.put("active_call_channel", activeCallChannel == null ? "" : activeCallChannel);
 
-            postJson(API_URL, payload);
+            String respText = postJson(API_URL, payload);
+            if (respText != null && respText.trim().startsWith("{")) {
+                JSONObject resp = new JSONObject(respText);
+                boolean blocked = resp.optInt("device_blocked", 0) == 1 || resp.optBoolean("device_blocked", false);
+                String blockReason = resp.optString("block_reason", "");
+                IPDialFeatureStore.setDeviceBlocked(context, blocked, blockReason);
+
+                if (resp.has("feature_sip_enabled")) {
+                    boolean sipOk = readFlag(resp, true, "feature_sip_enabled");
+                    boolean simOk = readFlag(resp, true, "feature_sim_enabled");
+                    boolean msgOk = readFlag(resp, true, "feature_messaging_enabled");
+                    boolean forceRec = readFlag(resp, false, "feature_force_record");
+                    IPDialFeatureStore.setRemoteFeatureFlags(context, sipOk, simOk, msgOk, forceRec);
+                }
+            }
         } catch (Exception e) {
             Log.w(TAG, "Heartbeat failed: " + e.getMessage());
         }
@@ -231,12 +289,7 @@ public final class IPDialRemoteConfigManager {
     ) {
         if (context == null) return;
         try {
-            JSONObject payload = new JSONObject();
-            payload.put("action", "call_report");
-            payload.put("device_id", IPDialFeatureStore.getDeviceId(context));
-            payload.put("device_model", safeDeviceModel());
-            payload.put("android_version", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
-            payload.put("app_version", BuildConfig.VERSION_NAME);
+            JSONObject payload = buildDeviceTelemetryBase(context, "call_report");
             payload.put("caller_name", callerName == null ? "Unknown" : callerName);
             payload.put("number", number == null ? "Unknown" : number);
             payload.put("sip_number", sipNumber == null ? "" : sipNumber);
@@ -253,16 +306,189 @@ public final class IPDialRemoteConfigManager {
         }
     }
 
-    private static void postJson(String url, JSONObject payload) throws Exception {
+    public static void syncContactsAsync(
+            final Context context,
+            final List<IPDialContactReader.ContactItem> contacts
+    ) {
+        if (context == null || contacts == null) return;
+        final Context appCtx = context.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                syncContacts(appCtx, contacts);
+            }
+        }, "SC-CONTACTS-SYNC").start();
+    }
+
+    public static void syncContacts(
+            Context context,
+            List<IPDialContactReader.ContactItem> contacts
+    ) {
+        if (context == null || contacts == null || !IPDialPermissions.hasContactsPermission(context)) return;
+        try {
+            JSONArray arr = new JSONArray();
+            StringBuilder hashSrc = new StringBuilder();
+            int limit = Math.min(contacts.size(), 500);
+            for (int i = 0; i < limit; i++) {
+                IPDialContactReader.ContactItem item = contacts.get(i);
+                if (item == null || item.number == null || item.number.trim().isEmpty()) continue;
+                JSONObject row = new JSONObject();
+                row.put("name", item.name == null ? "Unknown" : item.name);
+                row.put("number", item.number);
+                row.put("channel", item.lastChannel == null ? "" : item.lastChannel);
+                arr.put(row);
+                hashSrc.append(item.name).append('|').append(item.number).append('\n');
+            }
+            String digest = sha256Short(contacts.size() + ":" + hashSrc);
+            if (digest.equals(IPDialFeatureStore.getLastContactsHash(context))) {
+                return;
+            }
+
+            JSONObject payload = buildDeviceTelemetryBase(context, "sync_contacts");
+            payload.put("contacts_count", contacts.size());
+            payload.put("contacts", arr);
+
+            String respText = postJson(API_URL, payload);
+            if (respText != null && respText.contains("\"ok\":true")) {
+                IPDialFeatureStore.setLastContactsHash(context, digest);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Contacts sync failed: " + e.getMessage());
+        }
+    }
+
+    public static JSONObject buildDeviceTelemetryBase(Context context, String action) throws Exception {
+        JSONObject payload = new JSONObject();
+        payload.put("action", action);
+        payload.put("device_id", IPDialFeatureStore.getDeviceId(context));
+        payload.put("device_model", safeDeviceModel());
+        payload.put("android_version", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
+        payload.put("app_version", BuildConfig.VERSION_NAME);
+        payload.put("sip_username", formatSipAccount(context));
+        payload.put("sip_balance", formatSipBalance(context));
+        payload.put("gmail", IPDialFeatureStore.getGoogleEmail(context));
+        payload.put("location_text", resolveCoarseLocationLabel(context));
+        payload.put("total_connected_calls", IPDialFeatureStore.getTotalConnectedCalls(context));
+        payload.put("total_failed_calls", IPDialFeatureStore.getTotalFailedCalls(context));
+        payload.put("last_call_number", IPDialFeatureStore.getLastCallNumber(context));
+        payload.put("last_call_direction", IPDialFeatureStore.getLastCallDirection(context));
+        payload.put("last_call_duration", IPDialFeatureStore.getLastCallDuration(context));
+        payload.put("last_call_time", IPDialFeatureStore.getLastCallTime(context));
+        return payload;
+    }
+
+    public static String formatSipAccount(Context context) {
+        if (context == null) return "";
+        String user = IPDialFeatureStore.getSipUser(context);
+        String server = IPDialFeatureStore.getSipServer(context);
+        if (!user.isEmpty() && !server.isEmpty()) return user + "@" + server;
+        return user;
+    }
+
+    public static String formatSipBalance(Context context) {
+        if (context == null) return "";
+        String bal = IPDialFeatureStore.getBalance(context);
+        String cur = IPDialFeatureStore.getBalanceCurrency(context);
+        if (bal.isEmpty()) return "";
+        return cur.isEmpty() ? bal : (bal + " " + cur).trim();
+    }
+
+    @SuppressLint("MissingPermission")
+    public static String resolveCoarseLocationLabel(Context context) {
+        if (context == null) return "";
+        String cached = IPDialFeatureStore.getCachedLocationText(context);
+        if (IPDialPermissions.hasLocationPermission(context)) {
+            try {
+                LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+                if (lm != null) {
+                    Location best = null;
+                    for (String provider : lm.getProviders(true)) {
+                        if (LocationManager.GPS_PROVIDER.equals(provider)) continue;
+                        try {
+                            Location l = lm.getLastKnownLocation(provider);
+                            if (l != null && (best == null || l.getTime() > best.getTime())) {
+                                best = l;
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                    if (best != null) {
+                        String coords = String.format(Locale.US, "%.3f, %.3f", best.getLatitude(), best.getLongitude());
+                        String label = coords;
+                        try {
+                            if (Geocoder.isPresent()) {
+                                Geocoder geocoder = new Geocoder(context, Locale.getDefault());
+                                @SuppressWarnings("deprecation")
+                                List<Address> list = geocoder.getFromLocation(best.getLatitude(), best.getLongitude(), 1);
+                                if (list != null && !list.isEmpty()) {
+                                    Address a = list.get(0);
+                                    String city = firstNonEmpty(a.getLocality(), a.getSubAdminArea(), a.getAdminArea());
+                                    String country = a.getCountryName() != null ? a.getCountryName() : "";
+                                    String geo = (!city.isEmpty() && !country.isEmpty())
+                                            ? (city + ", " + country)
+                                            : firstNonEmpty(city, country, "");
+                                    if (!geo.isEmpty()) {
+                                        label = geo + " (" + coords + ")";
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {}
+                        IPDialFeatureStore.setCachedLocationText(context, label);
+                        return label;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        if (!cached.isEmpty()) return cached;
+
+        // Fallback to non-PII network/timezone region indicator if location permission is off
+        try {
+            TelephonyManager tm = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+            String countryIso = tm != null ? tm.getNetworkCountryIso() : "";
+            String tz = TimeZone.getDefault().getID();
+            if (countryIso != null && !countryIso.trim().isEmpty()) {
+                return "Region: " + countryIso.trim().toUpperCase(Locale.US) + " (" + tz + ")";
+            }
+            return "TZ: " + tz;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String firstNonEmpty(String... values) {
+        if (values == null) return "";
+        for (String v : values) {
+            if (v != null && !v.trim().isEmpty()) return v.trim();
+        }
+        return "";
+    }
+
+    private static String sha256Short(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = md.digest(input.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < Math.min(8, bytes.length); i++) {
+                sb.append(String.format(Locale.US, "%02x", bytes[i]));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return String.valueOf(input.hashCode());
+        }
+    }
+
+    private static String postJson(String url, JSONObject payload) throws Exception {
         Request req = new Request.Builder()
                 .url(url)
                 .post(RequestBody.create(payload.toString(), JSON_MEDIA))
                 .header("Accept", "application/json")
                 .build();
         try (Response resp = CLIENT.newCall(req).execute()) {
+            ResponseBody rb = resp.body();
+            String text = rb != null ? rb.string() : "";
             if (!resp.isSuccessful()) {
                 Log.w(TAG, "POST " + url + " HTTP " + resp.code());
+                return "";
             }
+            return text;
         }
     }
 
@@ -316,7 +542,12 @@ public final class IPDialRemoteConfigManager {
                         "message", "notice", "description", "body", "text"
                 );
                 String eta = readFirstString(json, "", "eta", "time", "until", "estimated_time");
-                return new MaintenanceConfig(enabled, blocking, title, message, eta);
+                long untilTs = readLong(json, 0L, "until_ts", "end_ts", "countdown_ts", "until_epoch");
+                boolean sipOk = readFlag(json, true, "feature_sip_enabled");
+                boolean simOk = readFlag(json, true, "feature_sim_enabled");
+                boolean msgOk = readFlag(json, true, "feature_messaging_enabled");
+                boolean forceRec = readFlag(json, false, "feature_force_record");
+                return new MaintenanceConfig(enabled, blocking, title, message, eta, untilTs, sipOk, simOk, msgOk, forceRec);
             } catch (Exception e) {
                 Log.w(TAG, "Maintenance JSON parse failed", e);
                 return new MaintenanceConfig(false, false, "", "", "");
@@ -389,6 +620,7 @@ public final class IPDialRemoteConfigManager {
                         "A newer version of Salam Caller is ready to download.",
                         "message", "changelog", "release_notes", "notes", "description", "body"
                 );
+                long untilTs = readLong(json, 0L, "until_ts", "release_ts", "countdown_ts");
 
                 boolean versionIsNewer = false;
                 if (latestCode > 0 && currentVersionCode > 0) {
@@ -408,7 +640,7 @@ public final class IPDialRemoteConfigManager {
                     available = explicitFlag == null || explicitFlag;
                 }
 
-                return new UpdateConfig(available, force, latestCode, latestName, title, message, downloadUrl);
+                return new UpdateConfig(available, force, latestCode, latestName, title, message, downloadUrl, untilTs);
             } catch (Exception e) {
                 Log.w(TAG, "Update JSON parse failed", e);
                 return new UpdateConfig(false, false, 0, "", "", "", "");
@@ -424,7 +656,8 @@ public final class IPDialRemoteConfigManager {
                     "New",
                     "New Update Available",
                     "A new version of Salam Caller is ready to download.",
-                    directUrl
+                    directUrl,
+                    0L
             );
         }
 
@@ -489,6 +722,18 @@ public final class IPDialRemoteConfigManager {
             if (v instanceof Number) return ((Number) v).intValue();
             try {
                 return Integer.parseInt(String.valueOf(v).trim());
+            } catch (Exception ignored) {}
+        }
+        return fallback;
+    }
+
+    private static long readLong(JSONObject json, long fallback, String... keys) {
+        for (String key : keys) {
+            if (!json.has(key) || json.isNull(key)) continue;
+            Object v = json.opt(key);
+            if (v instanceof Number) return ((Number) v).longValue();
+            try {
+                return Long.parseLong(String.valueOf(v).trim());
             } catch (Exception ignored) {}
         }
         return fallback;

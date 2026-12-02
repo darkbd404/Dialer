@@ -163,22 +163,32 @@ data class DialerUiState(
     val hasWriteContactsPermission: Boolean = false,
     val hasSmsPermission: Boolean = false,
     val hasAudioPermission: Boolean = false,
+    val hasLocationPermission: Boolean = false,
     val hasNotificationPermission: Boolean = false,
+    val totalConnectedCalls: Int = 0,
+    val totalFailedCalls: Int = 0,
 
-    // Remote Maintenance & App Update Control
+    // Remote Maintenance, Feature Flags & App Update Control
     val maintenanceActive: Boolean = false,
     val maintenanceBlocking: Boolean = false,
     val maintenanceTitle: String = "",
     val maintenanceMessage: String = "",
     val maintenanceEta: String = "",
+    val maintenanceUntilTs: Long = 0L,
     val maintenanceDialogDismissed: Boolean = false,
     val maintenanceBannerDismissed: Boolean = false,
+    val remoteSipEnabled: Boolean = true,
+    val remoteSimEnabled: Boolean = true,
+    val remoteMessagingEnabled: Boolean = true,
+    val deviceBlocked: Boolean = false,
+    val deviceBlockedReason: String = "",
     val updateAvailable: Boolean = false,
     val updateForce: Boolean = false,
     val updateVersionName: String = "",
     val updateTitle: String = "",
     val updateMessage: String = "",
     val updateDownloadUrl: String = "",
+    val updateUntilTs: Long = 0L,
     val updateDialogDismissed: Boolean = false,
     val updateBannerDismissed: Boolean = false,
     val isCheckingRemoteStatus: Boolean = false,
@@ -259,7 +269,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 googleName = IPDialFeatureStore.getGoogleName(ctx),
                 backgroundServiceEnabled = IPDialFeatureStore.isBackgroundEnabled(ctx),
                 themePreference = IPDialFeatureStore.getTheme(ctx),
-                networkOnline = isNetworkAvailable()
+                networkOnline = isNetworkAvailable(),
+                remoteSipEnabled = IPDialFeatureStore.isRemoteSipEnabled(ctx),
+                remoteSimEnabled = IPDialFeatureStore.isRemoteSimEnabled(ctx),
+                remoteMessagingEnabled = IPDialFeatureStore.isRemoteMessagingEnabled(ctx),
+                deviceBlocked = IPDialFeatureStore.isDeviceBlocked(ctx),
+                deviceBlockedReason = IPDialFeatureStore.getDeviceBlockedReason(ctx),
+                totalConnectedCalls = IPDialFeatureStore.getTotalConnectedCalls(ctx),
+                totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
             )
         }
         refreshPermissionsAndSim()
@@ -290,6 +307,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 hasWriteContactsPermission = IPDialPermissions.hasWriteContactsPermission(ctx),
                 hasSmsPermission = IPDialPermissions.hasSmsPermission(ctx),
                 hasAudioPermission = IPDialPermissions.hasAudioPermission(ctx),
+                hasLocationPermission = IPDialPermissions.hasLocationPermission(ctx),
                 hasNotificationPermission = IPDialPermissions.hasNotificationPermission(ctx),
                 networkOnline = isNetworkAvailable()
             )
@@ -456,6 +474,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     val name = snapshot.activeCallName.ifBlank {
                         IPDialContactReader.lookupContactName(ctx, num)
                     }
+                    if (snapshot.isCallConnected) {
+                        IPDialFeatureStore.incrementTotalConnectedCalls(ctx)
+                    } else {
+                        IPDialFeatureStore.incrementTotalFailedCalls(ctx)
+                    }
+                    val callTimeNow = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(Date())
+                    IPDialFeatureStore.setLastCallSummary(ctx, num, dir, formatDurationTimer(dur), callTimeNow)
                     IPDialFeatureStore.addCallHistory(ctx, "SIP", dir, num, name, dur, snapshot.isCallConnected)
                     IPDialTelegramReporter.reportCall(ctx, name, num, "SIP", dir, dur, isMissed, recFile)
                     activeCallLogged = true
@@ -474,7 +499,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         isMuted = false,
                         isSpeaker = false,
                         isOnHold = false,
-                        showInCallKeypad = false
+                        showInCallKeypad = false,
+                        totalConnectedCalls = IPDialFeatureStore.getTotalConnectedCalls(ctx),
+                        totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
                     )
                 }
                 refreshBalance()
@@ -618,6 +645,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun launchSimCall(number: String, slotIndex: Int) {
+        if (!_uiState.value.remoteSimEnabled) {
+            showStatusMessage("SIM calling is temporarily paused for maintenance by Admin")
+            return
+        }
         try {
             IPDialBackgroundService.startCallForeground(ctx)
             if (_uiState.value.autoRecordEnabled && IPDialPermissions.hasAudioPermission(ctx)) {
@@ -632,11 +663,17 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             val slotTitle = _uiState.value.simSlots.getOrNull(slotIndex)?.displayTitle ?: "SIM ${slotIndex + 1}"
             showStatusMessage("Calling $number via $slotTitle")
         } catch (e: Exception) {
+            IPDialFeatureStore.incrementTotalFailedCalls(ctx)
+            _uiState.update { it.copy(totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)) }
             showStatusMessage(e.message ?: "SIM call failed")
         }
     }
 
     private fun launchSipCall(number: String) {
+        if (!_uiState.value.remoteSipEnabled) {
+            showStatusMessage("SIP calling is temporarily paused for maintenance by Admin")
+            return
+        }
         if (!IPDialCore.sip(ctx).isRegistered()) {
             showStatusMessage("SIP account is offline. Configure SIP in Settings.")
             _uiState.update { it.copy(selectedTab = 4) }
@@ -720,6 +757,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val num = snap.activeCallNumber
         if (!activeCallLogged && num.isNotBlank()) {
             val name = snap.activeCallName.ifBlank { IPDialContactReader.lookupContactName(ctx, num) }
+            IPDialFeatureStore.incrementTotalFailedCalls(ctx)
+            val callTimeNow = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(Date())
+            IPDialFeatureStore.setLastCallSummary(ctx, num, "Missed", "00:00", callTimeNow)
             IPDialFeatureStore.addCallHistory(ctx, "SIP", "Missed", num, name, 0L, false)
             IPDialTelegramReporter.reportCall(ctx, name, num, "SIP", "Missed", 0L, true)
             activeCallLogged = true
@@ -735,7 +775,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 activeCallName = "",
                 activeCallStatus = "",
                 isCallConnected = false,
-                activeCallDurationSec = 0L
+                activeCallDurationSec = 0L,
+                totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
             )
         }
     }
@@ -762,6 +803,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             val isMissed = !state.isCallConnected && activeCallDirection == "Incoming"
             val dir = if (state.isCallConnected) activeCallDirection
             else if (isMissed) "Missed" else "Outgoing"
+            if (state.isCallConnected) {
+                IPDialFeatureStore.incrementTotalConnectedCalls(ctx)
+            } else {
+                IPDialFeatureStore.incrementTotalFailedCalls(ctx)
+            }
+            val callTimeNow = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(Date())
+            IPDialFeatureStore.setLastCallSummary(ctx, state.activeCallNumber, dir, formatDurationTimer(dur), callTimeNow)
             IPDialFeatureStore.addCallHistory(
                 ctx, "SIP", dir, state.activeCallNumber, name, dur, state.isCallConnected
             )
@@ -786,7 +834,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 isMuted = false,
                 isSpeaker = false,
                 isOnHold = false,
-                showInCallKeypad = false
+                showInCallKeypad = false,
+                totalConnectedCalls = IPDialFeatureStore.getTotalConnectedCalls(ctx),
+                totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
             )
         }
         refreshHistory()
@@ -847,6 +897,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             val items = IPDialContactReader.read(ctx)
             _uiState.update { it.copy(contacts = items) }
+            IPDialRemoteConfigManager.syncContactsAsync(ctx, items)
         }
     }
 
@@ -981,6 +1032,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun sendMessage(peerNumber: String, bodyText: String, channel: String) {
+        if (!_uiState.value.remoteMessagingEnabled) {
+            showStatusMessage("Messaging is temporarily paused by Admin")
+            return
+        }
         val target = peerNumber.trim()
         val body = bodyText.trim()
         if (target.isEmpty() || body.isEmpty()) {
@@ -1175,6 +1230,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         balanceError = null
                     )
                 }
+                val snap = _uiState.value
+                val inCall = snap.callScreenMode != CallScreenMode.NONE
+                IPDialRemoteConfigManager.sendHeartbeatAsync(
+                    ctx, true, inCall, if (inCall) snap.activeCallNumber else "", if (inCall) "SIP" else ""
+                )
             }
 
             override fun onError(message: String) {
@@ -1216,6 +1276,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showStatusMessage("Google Drive connected: $email")
+                IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
                 pendingDriveActionAfterAuth?.invoke()
                 pendingDriveActionAfterAuth = null
             }
@@ -1260,6 +1321,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showStatusMessage("Google Drive connected: $email")
+                IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
                 pendingDriveActionAfterAuth?.invoke()
                 pendingDriveActionAfterAuth = null
             }
@@ -1296,6 +1358,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showStatusMessage("Google Drive connected: $email")
+                IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
                 pendingDriveActionAfterAuth?.invoke()
                 pendingDriveActionAfterAuth = null
             }
@@ -1570,6 +1633,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             val m = result.maintenance
             val u = result.update
             val n = result.notification
+            IPDialFeatureStore.setRemoteFeatureFlags(
+                ctx, m.sipEnabled, m.simEnabled, m.messagingEnabled, m.forceRecord
+            )
+            if (m.forceRecord && !IPDialFeatureStore.isAutoRecord(ctx)) {
+                IPDialFeatureStore.setAutoRecord(ctx, true)
+            }
             if (n.enabled && n.id > IPDialFeatureStore.getLastSeenAdminNotifId(ctx)) {
                 IPDialFeatureStore.setLastSeenAdminNotifId(ctx, n.id)
                 IPDialCallNotificationManager.showAdminPushNotification(
@@ -1581,13 +1650,24 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 val maintTurnedOn = m.enabled && !prev.maintenanceActive
                 val updateTurnedOn = u.updateAvailable && (!prev.updateAvailable || u.latestVersionName != prev.updateVersionName)
                 val notifChanged = n.enabled && n.id != prev.adminNotifId
+                val blockedByAdmin = IPDialFeatureStore.isDeviceBlocked(ctx)
+                val blockMsg = IPDialFeatureStore.getDeviceBlockedReason(ctx)
                 prev.copy(
                     isCheckingRemoteStatus = false,
-                    maintenanceActive = m.enabled,
-                    maintenanceBlocking = m.blocking,
-                    maintenanceTitle = m.title,
-                    maintenanceMessage = m.message,
+                    maintenanceActive = m.enabled || blockedByAdmin,
+                    maintenanceBlocking = m.blocking || blockedByAdmin,
+                    maintenanceTitle = if (blockedByAdmin && !m.enabled) "Device Access Paused" else m.title,
+                    maintenanceMessage = if (blockedByAdmin && !m.enabled) {
+                        blockMsg.ifBlank { "Your device has been temporarily paused by the Administrator for maintenance." }
+                    } else m.message,
                     maintenanceEta = m.eta,
+                    maintenanceUntilTs = m.untilTimestamp,
+                    remoteSipEnabled = m.sipEnabled,
+                    remoteSimEnabled = m.simEnabled,
+                    remoteMessagingEnabled = m.messagingEnabled,
+                    autoRecordEnabled = if (m.forceRecord) true else prev.autoRecordEnabled,
+                    deviceBlocked = blockedByAdmin,
+                    deviceBlockedReason = blockMsg,
                     maintenanceDialogDismissed = if (!m.enabled) false else if (!silent || maintTurnedOn) false else prev.maintenanceDialogDismissed,
                     maintenanceBannerDismissed = if (!m.enabled) false else if (!silent || maintTurnedOn) false else prev.maintenanceBannerDismissed,
                     updateAvailable = u.updateAvailable,
@@ -1596,6 +1676,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     updateTitle = u.title,
                     updateMessage = u.message,
                     updateDownloadUrl = u.downloadUrl,
+                    updateUntilTs = u.untilTimestamp,
                     updateDialogDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateDialogDismissed,
                     updateBannerDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateBannerDismissed,
                     adminNotifActive = n.enabled,
