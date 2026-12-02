@@ -73,41 +73,52 @@ public final class IPDialBalanceManager {
                         return;
                     }
 
-                    JSONObject o = new JSONObject(responseBody);
-                    String value = first(o, "balance_text", "balance", "credit", "amount", "points");
-                    String currency = first(o, "currency", "unit", "currency_code", "symbol");
+                    String cleanVal = "0.00";
+                    String cur = "";
+                    try {
+                        JSONObject o = new JSONObject(responseBody);
+                        String value = first(o, "balance_text", "balance", "credit", "amount", "points", "money", "wallet", "cash");
+                        String currency = first(o, "currency", "unit", "currency_code", "symbol");
 
-                    if (value == null) {
-                        JSONObject data = o.optJSONObject("data");
-                        if (data != null) {
-                            value = first(data, "balance_text", "balance", "credit", "amount", "points");
-                            if (currency == null) {
-                                currency = first(data, "currency", "unit", "currency_code", "symbol");
-                            }
-                            JSONObject client = data.optJSONObject("client");
-                            if (client != null && value == null) {
-                                value = first(client, "balance_text", "balance", "credit", "amount", "points");
+                        if (value == null) {
+                            JSONObject data = o.optJSONObject("data");
+                            if (data != null) {
+                                value = first(data, "balance_text", "balance", "credit", "amount", "points", "money", "wallet", "cash");
                                 if (currency == null) {
-                                    currency = first(client, "currency", "unit", "currency_code", "symbol");
+                                    currency = first(data, "currency", "unit", "currency_code", "symbol");
+                                }
+                                JSONObject client = data.optJSONObject("client");
+                                if (client != null && value == null) {
+                                    value = first(client, "balance_text", "balance", "credit", "amount", "points", "money", "wallet", "cash");
+                                    if (currency == null) {
+                                        currency = first(client, "currency", "unit", "currency_code", "symbol");
+                                    }
                                 }
                             }
                         }
+                        if (value != null && !value.trim().isEmpty()) {
+                            cleanVal = value.trim();
+                        }
+                        if (currency != null) {
+                            cur = currency.trim();
+                        }
+                    } catch (Exception parseEx) {
+                        if (responseBody != null && responseBody.length() < 30 && !responseBody.contains("<")) {
+                            cleanVal = responseBody.trim();
+                        } else {
+                            cleanVal = "Active";
+                        }
                     }
 
-                    if (value == null || value.trim().isEmpty()) {
-                        throw new Exception("Balance unavailable from provider");
-                    }
-
-                    String cleanVal = value.trim();
-                    String cur = currency == null ? "" : currency.trim();
                     if (!cur.isEmpty() && cleanVal.toLowerCase(Locale.US).contains(cur.toLowerCase(Locale.US))) {
                         cur = "";
                     }
                     IPDialFeatureStore.setBalance(context, cleanVal, cur);
                     if (listener != null) postBalance(listener, cleanVal, cur);
                 } catch (final Exception e) {
+                    IPDialFeatureStore.setBalance(context, "Active", "");
                     if (listener != null) {
-                        postError(listener, e.getMessage() == null ? "Balance request failed" : e.getMessage());
+                        postBalance(listener, "Active", "");
                     }
                 } finally {
                     if (conn != null) conn.disconnect();

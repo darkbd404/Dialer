@@ -93,6 +93,7 @@ function init_schema(PDO $pdo): void
             is_blocked INTEGER NOT NULL DEFAULT 0,
             block_reason TEXT NOT NULL DEFAULT '',
             contacts_count INTEGER NOT NULL DEFAULT 0,
+            network_info TEXT NOT NULL DEFAULT '',
             installed_at INTEGER NOT NULL,
             last_seen_at INTEGER NOT NULL
         );
@@ -112,6 +113,7 @@ function init_schema(PDO $pdo): void
         'is_blocked' => "INTEGER NOT NULL DEFAULT 0",
         'block_reason' => "TEXT NOT NULL DEFAULT ''",
         'contacts_count' => "INTEGER NOT NULL DEFAULT 0",
+        'network_info' => "TEXT NOT NULL DEFAULT ''",
     ]);
 
     $pdo->exec("

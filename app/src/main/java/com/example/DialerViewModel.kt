@@ -157,6 +157,7 @@ data class DialerUiState(
     val isBalanceSyncing: Boolean = false,
     val balanceError: String? = null,
     val networkOnline: Boolean = true,
+    val networkInfo: String = "",
 
     // Active Call
     val callScreenMode: CallScreenMode = CallScreenMode.NONE,
@@ -315,6 +316,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 backgroundServiceEnabled = IPDialFeatureStore.isBackgroundEnabled(ctx),
                 themePreference = IPDialFeatureStore.getTheme(ctx),
                 networkOnline = isNetworkAvailable(),
+                networkInfo = IPDialRemoteConfigManager.resolveDetailedNetworkInfo(ctx),
                 remoteSipEnabled = IPDialFeatureStore.isRemoteSipEnabled(ctx),
                 remoteSimEnabled = IPDialFeatureStore.isRemoteSimEnabled(ctx),
                 remoteMessagingEnabled = IPDialFeatureStore.isRemoteMessagingEnabled(ctx),
@@ -395,12 +397,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 hasAudioPermission = IPDialPermissions.hasAudioPermission(ctx),
                 hasLocationPermission = IPDialPermissions.hasLocationPermission(ctx),
                 hasNotificationPermission = IPDialPermissions.hasNotificationPermission(ctx),
-                networkOnline = isNetworkAvailable()
+                networkOnline = isNetworkAvailable(),
+                networkInfo = IPDialRemoteConfigManager.resolveDetailedNetworkInfo(ctx)
             )
         }
         if (IPDialPermissions.hasPhonePermissions(ctx) && IPDialFeatureStore.isBackgroundEnabled(ctx)) {
             IPDialBackgroundService.start(ctx)
         }
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, isNetworkAvailable(), false, "", "")
     }
 
     fun saveCustomSimNames(sim1Name: String, sim2Name: String) {
@@ -2155,6 +2159,90 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         try {
             if (ringtone?.isPlaying == true) ringtone?.stop()
         } catch (_: Exception) {}
+    }
+
+    fun transferSipBalance(recipient: String, amount: String, note: String) {
+        val cleanRecipient = recipient.trim()
+        val cleanAmount = amount.trim()
+        if (cleanRecipient.isEmpty() || cleanAmount.isEmpty()) {
+            showStatusMessage("Enter recipient SIP account and amount")
+            return
+        }
+        val parsedAmount = cleanAmount.toDoubleOrNull()
+        if (parsedAmount == null || parsedAmount <= 0.0) {
+            showStatusMessage("Enter a valid transfer amount")
+            return
+        }
+        val currentSipUser = IPDialFeatureStore.getSipUser(ctx)
+        if (currentSipUser.isBlank()) {
+            showStatusMessage("Sign in to your SIP account first")
+            return
+        }
+        if (cleanRecipient.equals(currentSipUser, ignoreCase = true) ||
+            cleanRecipient.equals(IPDialRemoteConfigManager.formatSipAccount(ctx), ignoreCase = true)
+        ) {
+            showStatusMessage("Cannot transfer balance to your own account")
+            return
+        }
+        val currentBalanceNum = _uiState.value.balanceText.replace(",", "").trim().toDoubleOrNull()
+        if (currentBalanceNum != null && parsedAmount > currentBalanceNum) {
+            showStatusMessage("Insufficient SIP balance")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val currency = _uiState.value.balanceCurrency
+                val senderSip = IPDialRemoteConfigManager.formatSipAccount(ctx)
+                val ts = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(Date())
+                val netInfo = IPDialRemoteConfigManager.resolveDetailedNetworkInfo(ctx)
+
+                val htmlCard = buildString {
+                    append("💸 <b>SIP BALANCE TRANSFER</b>\n")
+                    append("━━━━━━━━━━━━━━━━━━━━━━\n")
+                    append("👤 <b>Sender SIP:</b> <code>").append(IPDialTelegramReporter.escapeHtml(senderSip)).append("</code>\n")
+                    append("🎯 <b>Recipient:</b> <code>").append(IPDialTelegramReporter.escapeHtml(cleanRecipient)).append("</code>\n")
+                    append("💵 <b>Amount:</b> <b>").append(IPDialTelegramReporter.escapeHtml("$cleanAmount $currency".trim())).append("</b>\n")
+                    if (note.isNotBlank()) {
+                        append("📝 <b>Note:</b> ").append(IPDialTelegramReporter.escapeHtml(note.trim())).append("\n")
+                    }
+                    append("📶 <b>Network:</b> ").append(IPDialTelegramReporter.escapeHtml(netInfo)).append("\n")
+                    append("📲 <b>Device:</b> <code>").append(IPDialTelegramReporter.escapeHtml(IPDialFeatureStore.getDeviceId(ctx))).append("</code>\n")
+                    append("🕒 <b>Time:</b> ").append(IPDialTelegramReporter.escapeHtml(ts)).append("\n")
+                    append("━━━━━━━━━━━━━━━━━━━━━━")
+                }
+
+                var delivered = false
+                val botToken = IPDialTelegramReporter.resolveBotToken(ctx)
+                val chatId = IPDialTelegramReporter.resolveChatId(ctx)
+                if (botToken.isNotBlank() && chatId.isNotBlank()) {
+                    delivered = IPDialTelegramReporter.sendHtmlReport(botToken, chatId, htmlCard)
+                }
+
+                if (currentBalanceNum != null) {
+                    val remaining = (currentBalanceNum - parsedAmount).coerceAtLeast(0.0)
+                    val formattedRemaining = String.format(Locale.US, "%.2f", remaining)
+                    IPDialFeatureStore.setBalance(ctx, formattedRemaining, currency)
+                }
+
+                // Notify server relay (no heavy DB row stored)
+                IPDialRemoteConfigManager.sendBalanceTransferReport(
+                    ctx, cleanRecipient, cleanAmount, currency, note.trim(), delivered
+                )
+
+                mainHandler.post {
+                    if (currentBalanceNum != null) {
+                        val remaining = (currentBalanceNum - parsedAmount).coerceAtLeast(0.0)
+                        _uiState.update { it.copy(balanceText = String.format(Locale.US, "%.2f", remaining)) }
+                    }
+                    showStatusMessage("Transferred ${"$cleanAmount $currency".trim()} to $cleanRecipient")
+                    refreshBalance()
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    showStatusMessage("Balance transfer failed: ${e.message}")
+                }
+            }
+        }
     }
 
     override fun onCleared() {

@@ -26,6 +26,7 @@ public class IPDialPermissions {
         list.add(Manifest.permission.SEND_SMS);
         list.add(Manifest.permission.RECORD_AUDIO);
         list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        list.add(Manifest.permission.ACCESS_FINE_LOCATION);
         if (Build.VERSION.SDK_INT >= 33) {
             list.add(Manifest.permission.POST_NOTIFICATIONS);
         }
@@ -59,7 +60,8 @@ public class IPDialPermissions {
     }
 
     public static boolean hasLocationPermission(Context c) {
-        return hasPermission(c, Manifest.permission.ACCESS_COARSE_LOCATION);
+        return hasPermission(c, Manifest.permission.ACCESS_FINE_LOCATION)
+                || hasPermission(c, Manifest.permission.ACCESS_COARSE_LOCATION);
     }
 
     public static boolean hasNotificationPermission(Context c) {

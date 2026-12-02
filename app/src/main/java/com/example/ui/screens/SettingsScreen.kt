@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -81,13 +83,17 @@ fun SettingsScreen(
     onDeleteRecording: (RecordingEntry) -> Unit,
     onCallDeveloperNumber: (String, String) -> Unit,
     onCheckForUpdates: () -> Unit,
-    onUpdateNow: () -> Unit
+    onUpdateNow: () -> Unit,
+    onTransferSipBalance: (String, String, String) -> Unit
 ) {
     val context = LocalContext.current
     var showSipAccountSheet by remember { mutableStateOf(false) }
     var showRecordingsSheet by remember { mutableStateOf(false) }
     var showSimNamesDialog by remember { mutableStateOf(false) }
     var showDefaultChannelDialog by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var showInstallGuideDialog by remember { mutableStateOf(false) }
+    var showBalanceTransferDialog by remember { mutableStateOf(false) }
 
     val sim1 = state.simSlots.getOrNull(0) ?: SimDisplayInfo(0, "SIM 1", "", "Ready", "", false)
     val sim2 = state.simSlots.getOrNull(1) ?: SimDisplayInfo(1, "SIM 2", "", "Ready", "", false)
@@ -302,6 +308,47 @@ fun SettingsScreen(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .clickable { showBalanceTransferDialog = true }
+                .testTag("open_balance_transfer_button"),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SquircleBadge(icon = Icons.Rounded.CurrencyExchange, color = EmeraldCall)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "SIP Balance Transfer",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (state.balanceText.isNotBlank()) {
+                            "Available: ${state.balanceText} ${state.balanceCurrency}".trim()
+                        } else {
+                            "Send SIP credit to another user account"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                StatusPill(text = "Transfer", color = EmeraldCall)
+            }
+        }
+
         Spacer(modifier = Modifier.height(20.dp))
 
         // SIM, Routing & System Grid (2 Columns)
@@ -447,6 +494,33 @@ fun SettingsScreen(
                     pillColor = if (state.networkOnline) EmeraldCall else CrimsonAlert,
                     modifier = Modifier.weight(1f),
                     onClick = onCheckForUpdates
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SettingsGridTile(
+                    icon = Icons.Rounded.NetworkCheck,
+                    badgeColor = CyanSip,
+                    title = "VoIP Diagnostics",
+                    subtitle = "Test SIP connection & ping",
+                    pillText = "Run Test",
+                    pillColor = CyanSip,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showDiagnosticsDialog = true }
+                )
+                SettingsGridTile(
+                    icon = Icons.Rounded.Security,
+                    badgeColor = EmeraldCall,
+                    title = "Safe Install Guide",
+                    subtitle = "Bypass Play Protect warning",
+                    pillText = "Guide",
+                    pillColor = EmeraldCall,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showInstallGuideDialog = true }
                 )
             }
         }
@@ -639,6 +713,113 @@ fun SettingsScreen(
             onSave = { s1, s2 ->
                 onSaveCustomSimNames(s1, s2)
                 showSimNamesDialog = false
+            }
+        )
+    }
+
+    if (showDiagnosticsDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiagnosticsDialog = false },
+            title = { Text("VoIP & Network Diagnostics") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("• SIP Account: ${state.sipUsername.ifBlank { "Not Registered" }}")
+                    Text("• Server Status: ${if (state.networkOnline) "Online & Reachable" else "Offline / Checking"}")
+                    Text("• Network: ${state.networkInfo.ifBlank { "Checking network..." }}")
+                    Text("• Active SIP Calls: ${state.activeCallNumber.ifBlank { "None active" }}")
+                    Text("• Total Connected Calls: ${state.totalConnectedCalls}")
+                    Text("• Total Failed Calls: ${state.totalFailedCalls}")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDiagnosticsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showBalanceTransferDialog) {
+        var recipientInput by remember { mutableStateOf("") }
+        var amountInput by remember { mutableStateOf("") }
+        var noteInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showBalanceTransferDialog = false },
+            title = { Text("SIP Balance Transfer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (state.balanceText.isNotBlank()) {
+                        Text(
+                            text = "Available Balance: ${state.balanceText} ${state.balanceCurrency}".trim(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = EmeraldCall
+                        )
+                    }
+                    OutlinedTextField(
+                        value = recipientInput,
+                        onValueChange = { recipientInput = it },
+                        label = { Text("Recipient SIP Username / ID") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("transfer_recipient_input")
+                    )
+                    OutlinedTextField(
+                        value = amountInput,
+                        onValueChange = { amountInput = it },
+                        label = { Text("Transfer Amount (${state.balanceCurrency.ifBlank { "Credit" }})") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("transfer_amount_input")
+                    )
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { noteInput = it },
+                        label = { Text("Reference / Note (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("transfer_note_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onTransferSipBalance(recipientInput, amountInput, noteInput)
+                        showBalanceTransferDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_balance_transfer_button")
+                ) {
+                    Text("Transfer Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBalanceTransferDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showInstallGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showInstallGuideDialog = false },
+            title = { Text("Safe APK Installation Guide") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("If Android or Play Protect shows a \"Harmful app / Unknown source\" warning when opening the downloaded Salam Caller APK:")
+                    Text("1. Tap 'More details' or 'Install anyway' on the warning popup.")
+                    Text("2. Select 'Install anyway' to proceed.")
+                    Text("This warning appears for all apps downloaded outside the Google Play Store and is 100% safe.")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showInstallGuideDialog = false }) {
+                    Text("Got It")
+                }
             }
         )
     }

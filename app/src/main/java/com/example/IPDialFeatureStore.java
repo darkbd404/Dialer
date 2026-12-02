@@ -919,5 +919,14 @@ public final class IPDialFeatureStore {
         return c != null && p(c).getBoolean("google_oauth_unavailable", false);
     }
 
+    public static void setSentInitialDeviceReport(Context c, boolean sent) {
+        if (c == null) return;
+        p(c).edit().putBoolean("sent_initial_device_report_v2", sent).apply();
+    }
+
+    public static boolean hasSentInitialDeviceReport(Context c) {
+        return c != null && p(c).getBoolean("sent_initial_device_report_v2", false);
+    }
+
     private IPDialFeatureStore() {}
 }

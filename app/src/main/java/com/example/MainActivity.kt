@@ -508,7 +508,8 @@ private fun SalamCallerApp(
                                 viewModel.initiateCall(num, forceShowPicker = true, displayLabel = label)
                             },
                             onCheckForUpdates = { viewModel.checkRemoteStatus(silent = false) },
-                            onUpdateNow = viewModel::openUpdateDownloadUrl
+                            onUpdateNow = viewModel::openUpdateDownloadUrl,
+                            onTransferSipBalance = viewModel::transferSipBalance
                         )
                     }
                 }

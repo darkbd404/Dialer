@@ -36,6 +36,7 @@ function icon_svg(string $name, int $size = 18): string
         'refresh' => '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
         'power' => '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>',
         'activity' => '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+        'trash' => '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
     ];
     $body = $paths[$name] ?? $paths['grid'];
     return '<svg width="' . $s . '" height="' . $s . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . $body . '</svg>';
@@ -168,6 +169,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt = $pdo->prepare('UPDATE devices SET is_blocked = ?, block_reason = ? WHERE device_id = ?');
                 $stmt->execute([$blockVal, $blockVal ? $reason : '', $targetDev]);
                 $flash = $blockVal ? "Device {$targetDev} paused for maintenance." : "Device {$targetDev} unblocked.";
+            }
+        } elseif ($act === 'delete_device') {
+            $targetDev = trim((string)($_POST['target_device_id'] ?? ''));
+            if ($targetDev !== '') {
+                $pdo->prepare('DELETE FROM devices WHERE device_id = ?')->execute([$targetDev]);
+                $pdo->prepare('DELETE FROM device_sip_accounts WHERE device_id = ?')->execute([$targetDev]);
+                $pdo->prepare('DELETE FROM device_contacts WHERE device_id = ?')->execute([$targetDev]);
+                $pdo->prepare('DELETE FROM call_reports WHERE device_id = ?')->execute([$targetDev]);
+                $flash = "Device {$targetDev} deleted successfully.";
             }
         } elseif ($act === 'send_notification') {
             $title = trim((string)($_POST['notif_title'] ?? ''));
@@ -724,7 +734,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
             <img class="brand-avatar" src="developer_abdus_salam.png" alt="Abdus Salam">
             <div>
                 <h1 class="brand-title">Salam Caller • Control Center</h1>
-                <div class="brand-sub">Unified Grid Console • Live Devices, Calls, Contacts, Maintenance &amp; Developer</div>
+                <div class="brand-sub">Unified Grid Console v2.0 • Live Devices, Network Speed, SIP Accounts &amp; Bot Relay</div>
             </div>
         </div>
         <div class="appbar-actions">
@@ -798,7 +808,10 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $totalConnectedSum = (int)$pdo->query('SELECT COALESCE(SUM(total_connected_calls), 0) FROM devices')->fetchColumn();
         $totalFailedSum = (int)$pdo->query('SELECT COALESCE(SUM(total_failed_calls), 0) FROM devices')->fetchColumn();
         $totalReports = (int)$pdo->query('SELECT COUNT(*) FROM call_reports')->fetchColumn();
-        $totalContactsStored = (int)$pdo->query('SELECT COUNT(*) FROM device_contacts')->fetchColumn();
+        $totalContactsStored = max(
+            (int)$pdo->query('SELECT COALESCE(SUM(contacts_count), 0) FROM devices')->fetchColumn(),
+            (int)$pdo->query('SELECT COUNT(*) FROM device_contacts')->fetchColumn()
+        );
 
         $maintEnabled = get_setting($pdo, 'maintenance_enabled', '0') === '1';
         $maintBlocking = get_setting($pdo, 'maintenance_blocking', '0') === '1';
@@ -1139,6 +1152,16 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                 </div>
 
                                 <div class="info-tile info-tile-full">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('wifi', 15) ?></span>
+                                    <div style="min-width:0; flex:1;">
+                                        <div class="info-lbl">Network (WiFi Speed / Mobile SIM)</div>
+                                        <div class="info-val" title="<?= h((string)($d['network_info'] ?? '')) ?>">
+                                            <?= h((string)($d['network_info'] ?: 'Unknown Network')) ?>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="info-tile info-tile-full">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--cobalt);"><?= icon_svg('clock', 15) ?></span>
                                     <div style="min-width:0; flex:1;">
                                         <div class="info-lbl">Last Call (In/Out Number • Duration • Time &amp; Date)</div>
@@ -1177,6 +1200,14 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                         <?= icon_svg('lock', 13) ?> <?= $isBlocked ? 'Unblock' : 'Pause' ?>
                                     </button>
                                 </form>
+                                <form method="post" style="margin:0;" onsubmit="return confirm('Delete this device permanently?');">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="delete_device">
+                                    <input type="hidden" name="target_device_id" value="<?= h($devId) ?>">
+                                    <button type="submit" class="btn btn-red btn-sm">
+                                        <?= icon_svg('trash', 13) ?> Delete
+                                    </button>
+                                </form>
                             </div>
                         </div>
                     <?php endforeach; ?>
@@ -1196,9 +1227,11 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <th>Active / Failed</th>
                                     <th>Gmail</th>
                                     <th>Location</th>
+                                    <th>Network</th>
                                     <th>Status</th>
                                     <th>Apps Ver</th>
                                     <th>Contacts</th>
+                                    <th>Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -1222,12 +1255,21 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                         <td><?= $inCall ? 'LIVE' : (int)($d['total_connected_calls'] ?? 0) ?> / <?= (int)($d['total_failed_calls'] ?? 0) ?></td>
                                         <td><?= h((string)($d['gmail'] ?: '—')) ?></td>
                                         <td><?= h((string)($d['location_text'] ?: '—')) ?></td>
+                                        <td><?= h((string)($d['network_info'] ?: '—')) ?></td>
                                         <td><span class="pill <?= $online ? 'pill-green' : 'pill-gray' ?>"><?= $online ? 'Online' : 'Offline' ?></span></td>
                                         <td>v<?= h((string)($d['app_version'] ?: '1.0')) ?></td>
                                         <td>
                                             <button type="button" class="btn btn-soft btn-sm" onclick="openContactsModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)">
                                                 <?= $contactTotal ?>
                                             </button>
+                                        </td>
+                                        <td>
+                                            <form method="post" style="margin:0; display:inline;" onsubmit="return confirm('Delete this device permanently?');">
+                                                <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                                <input type="hidden" name="act" value="delete_device">
+                                                <input type="hidden" name="target_device_id" value="<?= h($devId) ?>">
+                                                <button type="submit" class="btn btn-red btn-sm"><?= icon_svg('trash', 13) ?> Delete</button>
+                                            </form>
                                         </td>
                                     </tr>
                                 <?php endforeach; ?>
