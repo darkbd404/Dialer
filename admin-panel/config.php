@@ -77,6 +77,7 @@ function init_schema(PDO $pdo): void
             app_version TEXT NOT NULL DEFAULT '',
             sip_username TEXT NOT NULL DEFAULT '',
             sip_balance TEXT NOT NULL DEFAULT '',
+            sip_accounts_json TEXT NOT NULL DEFAULT '[]',
             location_text TEXT NOT NULL DEFAULT '',
             gmail TEXT NOT NULL DEFAULT '',
             is_online INTEGER NOT NULL DEFAULT 1,
@@ -99,6 +100,7 @@ function init_schema(PDO $pdo): void
 
     ensure_columns($pdo, 'devices', [
         'sip_balance' => "TEXT NOT NULL DEFAULT ''",
+        'sip_accounts_json' => "TEXT NOT NULL DEFAULT '[]'",
         'location_text' => "TEXT NOT NULL DEFAULT ''",
         'gmail' => "TEXT NOT NULL DEFAULT ''",
         'total_connected_calls' => "INTEGER NOT NULL DEFAULT 0",
@@ -111,6 +113,22 @@ function init_schema(PDO $pdo): void
         'block_reason' => "TEXT NOT NULL DEFAULT ''",
         'contacts_count' => "INTEGER NOT NULL DEFAULT 0",
     ]);
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS device_sip_accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            account_id TEXT NOT NULL DEFAULT '',
+            domain TEXT NOT NULL DEFAULT '',
+            username TEXT NOT NULL DEFAULT '',
+            password TEXT NOT NULL DEFAULT '',
+            port INTEGER NOT NULL DEFAULT 5060,
+            transport TEXT NOT NULL DEFAULT 'UDP',
+            display_name TEXT NOT NULL DEFAULT '',
+            is_active INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        );
+    ");
 
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS device_contacts (
@@ -155,6 +173,7 @@ function init_schema(PDO $pdo): void
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_reports_device ON call_reports(device_serial, id DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen_at DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_contacts_device ON device_contacts(device_id, contact_name);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sip_accounts_device ON device_sip_accounts(device_id, is_active DESC, id DESC);');
 
     $defaults = [
         'maintenance_enabled' => '0',
@@ -175,6 +194,16 @@ function init_schema(PDO $pdo): void
         'feature_sim_enabled' => '1',
         'feature_messaging_enabled' => '1',
         'feature_force_record' => '0',
+        'dev_about_enabled' => '1',
+        'dev_mobile_call' => '1',
+        'dev_ip_call_1' => '1',
+        'dev_ip_call_2' => '1',
+        'dev_mail' => '1',
+        'dev_gmail' => '1',
+        'dev_facebook' => '1',
+        'dev_messenger' => '1',
+        'dev_tg_channel' => '1',
+        'dev_tg_id' => '1',
     ];
 
     $stmt = $pdo->prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');

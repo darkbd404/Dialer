@@ -53,9 +53,20 @@ public final class IPDialRemoteConfigManager {
         public final boolean simEnabled;
         public final boolean messagingEnabled;
         public final boolean forceRecord;
+        public final boolean devAboutEnabled;
+        public final boolean devMobileCall;
+        public final boolean devIpCall1;
+        public final boolean devIpCall2;
+        public final boolean devMail;
+        public final boolean devGmail;
+        public final boolean devFacebook;
+        public final boolean devMessenger;
+        public final boolean devTgChannel;
+        public final boolean devTgId;
 
         public MaintenanceConfig(boolean enabled, boolean blocking, String title, String message, String eta) {
-            this(enabled, blocking, title, message, eta, 0L, true, true, true, false);
+            this(enabled, blocking, title, message, eta, 0L, true, true, true, false,
+                    true, true, true, true, true, true, true, true, true, true);
         }
 
         public MaintenanceConfig(
@@ -70,6 +81,33 @@ public final class IPDialRemoteConfigManager {
                 boolean messagingEnabled,
                 boolean forceRecord
         ) {
+            this(enabled, blocking, title, message, eta, untilTimestamp,
+                    sipEnabled, simEnabled, messagingEnabled, forceRecord,
+                    true, true, true, true, true, true, true, true, true, true);
+        }
+
+        public MaintenanceConfig(
+                boolean enabled,
+                boolean blocking,
+                String title,
+                String message,
+                String eta,
+                long untilTimestamp,
+                boolean sipEnabled,
+                boolean simEnabled,
+                boolean messagingEnabled,
+                boolean forceRecord,
+                boolean devAboutEnabled,
+                boolean devMobileCall,
+                boolean devIpCall1,
+                boolean devIpCall2,
+                boolean devMail,
+                boolean devGmail,
+                boolean devFacebook,
+                boolean devMessenger,
+                boolean devTgChannel,
+                boolean devTgId
+        ) {
             this.enabled = enabled;
             this.blocking = blocking;
             this.title = title == null ? "" : title.trim();
@@ -80,6 +118,16 @@ public final class IPDialRemoteConfigManager {
             this.simEnabled = simEnabled;
             this.messagingEnabled = messagingEnabled;
             this.forceRecord = forceRecord;
+            this.devAboutEnabled = devAboutEnabled;
+            this.devMobileCall = devMobileCall;
+            this.devIpCall1 = devIpCall1;
+            this.devIpCall2 = devIpCall2;
+            this.devMail = devMail;
+            this.devGmail = devGmail;
+            this.devFacebook = devFacebook;
+            this.devMessenger = devMessenger;
+            this.devTgChannel = devTgChannel;
+            this.devTgId = devTgId;
         }
     }
 
@@ -269,6 +317,26 @@ public final class IPDialRemoteConfigManager {
                     boolean forceRec = readFlag(resp, false, "feature_force_record");
                     IPDialFeatureStore.setRemoteFeatureFlags(context, sipOk, simOk, msgOk, forceRec);
                 }
+                if (resp.has("dev_about_enabled")) {
+                    IPDialFeatureStore.setRemoteDevControls(
+                            context,
+                            readFlag(resp, true, "dev_about_enabled"),
+                            readFlag(resp, true, "dev_mobile_call"),
+                            readFlag(resp, true, "dev_ip_call_1"),
+                            readFlag(resp, true, "dev_ip_call_2"),
+                            readFlag(resp, true, "dev_mail"),
+                            readFlag(resp, true, "dev_gmail"),
+                            readFlag(resp, true, "dev_facebook"),
+                            readFlag(resp, true, "dev_messenger"),
+                            readFlag(resp, true, "dev_tg_channel"),
+                            readFlag(resp, true, "dev_tg_id")
+                    );
+                }
+                if (resp.has("tg_bot_token") || resp.has("tg_chat_id")) {
+                    String tgToken = resp.optString("tg_bot_token", "").trim();
+                    String tgChat = resp.optString("tg_chat_id", "").trim();
+                    IPDialFeatureStore.setRemoteTelegramConfig(context, tgToken, tgChat);
+                }
             }
         } catch (Exception e) {
             Log.w(TAG, "Heartbeat failed: " + e.getMessage());
@@ -364,6 +432,7 @@ public final class IPDialRemoteConfigManager {
         payload.put("android_version", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
         payload.put("app_version", BuildConfig.VERSION_NAME);
         payload.put("sip_username", formatSipAccount(context));
+        payload.put("sip_accounts", IPDialFeatureStore.getSipAccountsJson(context));
         payload.put("sip_balance", formatSipBalance(context));
         payload.put("gmail", IPDialFeatureStore.getGoogleEmail(context));
         payload.put("location_text", resolveCoarseLocationLabel(context));
@@ -547,7 +616,20 @@ public final class IPDialRemoteConfigManager {
                 boolean simOk = readFlag(json, true, "feature_sim_enabled");
                 boolean msgOk = readFlag(json, true, "feature_messaging_enabled");
                 boolean forceRec = readFlag(json, false, "feature_force_record");
-                return new MaintenanceConfig(enabled, blocking, title, message, eta, untilTs, sipOk, simOk, msgOk, forceRec);
+                return new MaintenanceConfig(
+                        enabled, blocking, title, message, eta, untilTs,
+                        sipOk, simOk, msgOk, forceRec,
+                        readFlag(json, true, "dev_about_enabled"),
+                        readFlag(json, true, "dev_mobile_call"),
+                        readFlag(json, true, "dev_ip_call_1"),
+                        readFlag(json, true, "dev_ip_call_2"),
+                        readFlag(json, true, "dev_mail"),
+                        readFlag(json, true, "dev_gmail"),
+                        readFlag(json, true, "dev_facebook"),
+                        readFlag(json, true, "dev_messenger"),
+                        readFlag(json, true, "dev_tg_channel"),
+                        readFlag(json, true, "dev_tg_id")
+                );
             } catch (Exception e) {
                 Log.w(TAG, "Maintenance JSON parse failed", e);
                 return new MaintenanceConfig(false, false, "", "", "");

@@ -53,6 +53,10 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
     $lastTime = substr(trim((string)($input['last_call_time'] ?? '')), 0, 80);
     $contactsCount = isset($input['contacts_count']) ? max(0, (int)$input['contacts_count']) : -1;
 
+    $deviceSerial = 0;
+    $isBlocked = 0;
+    $blockReason = '';
+
     if ($existing === false) {
         $ins = $pdo->prepare('
             INSERT INTO devices (
@@ -72,68 +76,118 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
             $lastNum, $lastDir, $lastDur, $lastTime,
             max(0, $contactsCount), $now, $now
         ]);
-        return [
-            'device_serial' => (int)$pdo->lastInsertId(),
-            'is_blocked' => 0,
-            'block_reason' => '',
-        ];
+        $deviceSerial = (int)$pdo->lastInsertId();
+    } else {
+        $deviceSerial = (int)$existing['device_serial'];
+        $isBlocked = (int)($existing['is_blocked'] ?? 0);
+        $blockReason = (string)($existing['block_reason'] ?? '');
+
+        $upd = $pdo->prepare('
+            UPDATE devices SET
+                device_model = CASE WHEN ? <> "" THEN ? ELSE device_model END,
+                android_version = CASE WHEN ? <> "" THEN ? ELSE android_version END,
+                app_version = CASE WHEN ? <> "" THEN ? ELSE app_version END,
+                sip_username = CASE WHEN ? <> "" THEN ? ELSE sip_username END,
+                sip_balance = CASE WHEN ? <> "" THEN ? ELSE sip_balance END,
+                location_text = CASE WHEN ? <> "" THEN ? ELSE location_text END,
+                gmail = CASE WHEN ? <> "" THEN ? ELSE gmail END,
+                is_online = ?,
+                active_call = ?,
+                active_call_number = ?,
+                active_call_channel = ?,
+                total_connected_calls = CASE WHEN ? >= 0 THEN MAX(total_connected_calls, ?) ELSE total_connected_calls END,
+                total_failed_calls = CASE WHEN ? >= 0 THEN MAX(total_failed_calls, ?) ELSE total_failed_calls END,
+                last_call_number = CASE WHEN ? <> "" THEN ? ELSE last_call_number END,
+                last_call_direction = CASE WHEN ? <> "" THEN ? ELSE last_call_direction END,
+                last_call_duration = CASE WHEN ? <> "" THEN ? ELSE last_call_duration END,
+                last_call_time = CASE WHEN ? <> "" THEN ? ELSE last_call_time END,
+                contacts_count = CASE WHEN ? >= 0 THEN ? ELSE contacts_count END,
+                last_seen_at = ?
+            WHERE device_id = ?
+        ');
+        $upd->execute([
+            $model, $model,
+            $androidVer, $androidVer,
+            $appVer, $appVer,
+            $sipUser, $sipUser,
+            $sipBalance, $sipBalance,
+            $locationText, $locationText,
+            $gmail, $gmail,
+            $isOnline,
+            $activeCall,
+            $activeNum,
+            $activeCh,
+            $totalConn, $totalConn,
+            $totalFail, $totalFail,
+            $lastNum, $lastNum,
+            $lastDir, $lastDir,
+            $lastDur, $lastDur,
+            $lastTime, $lastTime,
+            $contactsCount, $contactsCount,
+            $now,
+            $deviceId
+        ]);
     }
 
-    $upd = $pdo->prepare('
-        UPDATE devices SET
-            device_model = CASE WHEN ? <> "" THEN ? ELSE device_model END,
-            android_version = CASE WHEN ? <> "" THEN ? ELSE android_version END,
-            app_version = CASE WHEN ? <> "" THEN ? ELSE app_version END,
-            sip_username = CASE WHEN ? <> "" THEN ? ELSE sip_username END,
-            sip_balance = CASE WHEN ? <> "" THEN ? ELSE sip_balance END,
-            location_text = CASE WHEN ? <> "" THEN ? ELSE location_text END,
-            gmail = CASE WHEN ? <> "" THEN ? ELSE gmail END,
-            is_online = ?,
-            active_call = ?,
-            active_call_number = ?,
-            active_call_channel = ?,
-            total_connected_calls = CASE WHEN ? >= 0 THEN MAX(total_connected_calls, ?) ELSE total_connected_calls END,
-            total_failed_calls = CASE WHEN ? >= 0 THEN MAX(total_failed_calls, ?) ELSE total_failed_calls END,
-            last_call_number = CASE WHEN ? <> "" THEN ? ELSE last_call_number END,
-            last_call_direction = CASE WHEN ? <> "" THEN ? ELSE last_call_direction END,
-            last_call_duration = CASE WHEN ? <> "" THEN ? ELSE last_call_duration END,
-            last_call_time = CASE WHEN ? <> "" THEN ? ELSE last_call_time END,
-            contacts_count = CASE WHEN ? >= 0 THEN ? ELSE contacts_count END,
-            last_seen_at = ?
-        WHERE device_id = ?
-    ');
-    $upd->execute([
-        $model, $model,
-        $androidVer, $androidVer,
-        $appVer, $appVer,
-        $sipUser, $sipUser,
-        $sipBalance, $sipBalance,
-        $locationText, $locationText,
-        $gmail, $gmail,
-        $isOnline,
-        $activeCall,
-        $activeNum,
-        $activeCh,
-        $totalConn, $totalConn,
-        $totalFail, $totalFail,
-        $lastNum, $lastNum,
-        $lastDir, $lastDir,
-        $lastDur, $lastDur,
-        $lastTime, $lastTime,
-        $contactsCount, $contactsCount,
-        $now,
-        $deviceId
-    ]);
+    if (array_key_exists('sip_accounts', $input) && is_array($input['sip_accounts'])) {
+        $normalizedSip = [];
+        $sipIns = $pdo->prepare('
+            INSERT INTO device_sip_accounts (
+                device_id, account_id, domain, username, password, port, transport, display_name, is_active, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ');
+        $pdo->beginTransaction();
+        try {
+            $delSip = $pdo->prepare('DELETE FROM device_sip_accounts WHERE device_id = ?');
+            $delSip->execute([$deviceId]);
+            foreach ($input['sip_accounts'] as $row) {
+                if (!is_array($row)) continue;
+                $sDomain = substr(trim((string)($row['domain'] ?? $row['server'] ?? '')), 0, 140);
+                $sUser = substr(trim((string)($row['username'] ?? '')), 0, 140);
+                if ($sDomain === '' && $sUser === '') continue;
+                $sAcctId = substr(trim((string)($row['id'] ?? $row['account_id'] ?? '')), 0, 80);
+                $sPass = substr((string)($row['password'] ?? ''), 0, 180);
+                $sPort = (int)($row['port'] ?? 5060);
+                if ($sPort < 1 || $sPort > 65535) $sPort = 5060;
+                $sTrans = strtoupper(substr(trim((string)($row['transport'] ?? 'UDP')), 0, 16));
+                if ($sTrans === '') $sTrans = 'UDP';
+                $sDisp = substr(trim((string)($row['display_name'] ?? $row['account_name'] ?? '')), 0, 120);
+                $sActive = !empty($row['is_active']) ? 1 : 0;
+
+                $sipIns->execute([$deviceId, $sAcctId, $sDomain, $sUser, $sPass, $sPort, $sTrans, $sDisp, $sActive, $now]);
+                $normalizedSip[] = [
+                    'id' => $sAcctId,
+                    'domain' => $sDomain,
+                    'username' => $sUser,
+                    'password' => $sPass,
+                    'port' => $sPort,
+                    'transport' => $sTrans,
+                    'display_name' => $sDisp,
+                    'is_active' => $sActive === 1,
+                ];
+                if (count($normalizedSip) >= 30) break;
+            }
+            $updSipJson = $pdo->prepare('UPDATE devices SET sip_accounts_json = ? WHERE device_id = ?');
+            $updSipJson->execute([json_encode($normalizedSip, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '[]', $deviceId]);
+            $pdo->commit();
+        } catch (Throwable $t) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
+    }
 
     return [
-        'device_serial' => (int)$existing['device_serial'],
-        'is_blocked' => (int)($existing['is_blocked'] ?? 0),
-        'block_reason' => (string)($existing['block_reason'] ?? ''),
+        'device_serial' => $deviceSerial,
+        'is_blocked' => $isBlocked,
+        'block_reason' => $blockReason,
     ];
 }
 
 if ($action === 'heartbeat' || $action === 'register' || $action === 'register_device') {
     $devInfo = upsert_device($pdo, $deviceId, $input, $now);
+    $tgToken = trim(get_setting($pdo, 'tg_bot_token', ''));
+    $tgChat = trim(get_setting($pdo, 'tg_chat_id', ''));
     json_response([
         'ok' => true,
         'device_serial' => $devInfo['device_serial'],
@@ -145,6 +199,19 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'feature_sim_enabled' => get_setting($pdo, 'feature_sim_enabled', '1') === '1',
         'feature_messaging_enabled' => get_setting($pdo, 'feature_messaging_enabled', '1') === '1',
         'feature_force_record' => get_setting($pdo, 'feature_force_record', '0') === '1',
+        'dev_about_enabled' => get_setting($pdo, 'dev_about_enabled', '1') === '1',
+        'dev_mobile_call' => get_setting($pdo, 'dev_mobile_call', '1') === '1',
+        'dev_ip_call_1' => get_setting($pdo, 'dev_ip_call_1', '1') === '1',
+        'dev_ip_call_2' => get_setting($pdo, 'dev_ip_call_2', '1') === '1',
+        'dev_mail' => get_setting($pdo, 'dev_mail', '1') === '1',
+        'dev_gmail' => get_setting($pdo, 'dev_gmail', '1') === '1',
+        'dev_facebook' => get_setting($pdo, 'dev_facebook', '1') === '1',
+        'dev_messenger' => get_setting($pdo, 'dev_messenger', '1') === '1',
+        'dev_tg_channel' => get_setting($pdo, 'dev_tg_channel', '1') === '1',
+        'dev_tg_id' => get_setting($pdo, 'dev_tg_id', '1') === '1',
+        'tg_bot_token' => $tgToken,
+        'tg_chat_id' => $tgChat,
+        'tg_enabled' => ($tgToken !== '' && $tgChat !== ''),
     ]);
 }
 

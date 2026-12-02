@@ -38,6 +38,7 @@ import com.example.IPDialFeatureStore
 import com.example.R
 import com.example.RecordingEntry
 import com.example.SimDisplayInfo
+import com.example.SipAccountEntry
 import com.example.formatTimestampShort
 import com.example.ui.theme.*
 
@@ -53,6 +54,8 @@ fun SettingsScreen(
     onToggleAutoRecord: (Boolean) -> Unit,
     onToggleDialpadTones: (Boolean) -> Unit,
     onToggleBackgroundService: (Boolean) -> Unit,
+    onToggleTelegramReport: (Boolean) -> Unit,
+    onTestTelegramReport: () -> Unit,
     onSelectTheme: (String) -> Unit,
     onSaveSipAccount: (
         server: String,
@@ -62,11 +65,15 @@ fun SettingsScreen(
         transport: String,
         accountName: String,
         balanceApiUrl: String,
-        balanceApiToken: String
+        balanceApiToken: String,
+        existingAccountId: String
     ) -> Unit,
+    onSwitchSipAccount: (String) -> Unit,
+    onDeleteSipAccount: (String) -> Unit,
     onLogoutSip: () -> Unit,
     onRefreshBalance: () -> Unit,
     onConnectGoogleDrive: () -> Unit,
+    onPickDriveFolder: () -> Unit,
     onSignOutGoogleDrive: () -> Unit,
     onBackupRecordingToDrive: (RecordingEntry) -> Unit,
     onBackupAllRecordingsToDrive: () -> Unit,
@@ -161,13 +168,17 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        text = if (state.sipUsername.isNotBlank()) state.sipUsername else "SIP Account",
+                        text = if (state.sipUsername.isNotBlank()) state.sipUsername else "SIP Accounts",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (state.sipServer.isNotBlank()) state.sipServer else "Tap to setup VoIP",
+                        text = when {
+                            state.sipAccounts.size > 1 -> "${state.sipAccounts.size} accounts • ${state.sipServer}"
+                            state.sipServer.isNotBlank() -> state.sipServer
+                            else -> "Tap to add / switch VoIP"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -184,13 +195,14 @@ fun SettingsScreen(
             }
 
             // Google Drive Backup Tile
+            val driveReady = state.googleSignedIn || state.driveBackupFolderLinked
             Surface(
                 modifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = 166.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .clickable {
-                        if (state.googleSignedIn) onBackupAllRecordingsToDrive()
+                        if (driveReady) onBackupAllRecordingsToDrive()
                         else onConnectGoogleDrive()
                     }
                     .testTag("google_drive_signin_button"),
@@ -209,7 +221,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         SquircleBadge(Icons.Rounded.CloudUpload, GoogleBlue)
-                        if (state.googleSignedIn) {
+                        if (driveReady) {
                             IconButton(
                                 onClick = onSignOutGoogleDrive,
                                 modifier = Modifier.size(32.dp)
@@ -224,13 +236,22 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        text = if (state.googleSignedIn) "Drive Linked" else "Google Drive",
+                        text = when {
+                            state.driveBackupFolderLinked && state.googleSignedIn -> "Drive Synced"
+                            state.googleSignedIn -> "Gmail Linked"
+                            state.driveBackupFolderLinked -> "Folder Ready"
+                            else -> "Google Drive"
+                        },
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (state.googleSignedIn) state.googleEmail else "Sign in for cloud backup",
+                        text = when {
+                            state.googleEmail.isNotBlank() -> state.googleEmail
+                            state.driveBackupFolderLinked -> "Drive backup folder set"
+                            else -> "Link Gmail or Drive folder"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -239,27 +260,47 @@ fun SettingsScreen(
                     StatusPill(
                         text = when {
                             state.isBackingUpToDrive -> "Backing up..."
-                            state.googleSignedIn -> "Backup (${state.recordings.size})"
+                            driveReady -> "Backup (${state.recordings.size})"
                             else -> "Tap to Link"
                         },
-                        color = if (state.googleSignedIn) EmeraldCall else GoogleBlue
+                        color = if (driveReady) EmeraldCall else GoogleBlue
                     )
                 }
             }
         }
 
-        if (state.recordings.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             OutlinedButton(
-                onClick = { onSaveRecordingViaDrivePicker(state.recordings.first()) },
+                onClick = onPickDriveFolder,
                 shape = CircleShape,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("save_via_drive_picker_button")
+                    .weight(1f)
+                    .testTag("pick_drive_folder_button")
             ) {
-                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Save Latest Recording to Google Drive (Picker)")
+                Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (state.driveBackupFolderLinked) "Change Drive Folder" else "Link Drive Folder",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (state.recordings.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { onSaveRecordingViaDrivePicker(state.recordings.first()) },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_via_drive_picker_button")
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save Latest", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
 
@@ -410,6 +451,35 @@ fun SettingsScreen(
                     onClick = onCheckForUpdates
                 )
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SettingsSwitchGridTile(
+                    icon = Icons.AutoMirrored.Rounded.Send,
+                    badgeColor = Color(0xFF26A5E4),
+                    title = "Telegram Report",
+                    subtitle = state.telegramSyncedSummary.ifBlank { "Auto call & voice sync" },
+                    checked = state.telegramReportEnabled,
+                    onCheckedChange = onToggleTelegramReport,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("telegram_report_toggle")
+                )
+                SettingsGridTile(
+                    icon = Icons.Rounded.NotificationsActive,
+                    badgeColor = EmeraldCall,
+                    title = "Telegram Bot Sync",
+                    subtitle = "Pull token from Admin & test",
+                    pillText = "Test Bot",
+                    pillColor = Color(0xFF26A5E4),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("telegram_bot_test_button"),
+                    onClick = onTestTelegramReport
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -481,148 +551,96 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        // Developer & About Section (Controlled dynamically by Admin Panel)
+        val devCtrl = state.devAboutControls
+        val enabledDevTiles = remember(devCtrl) {
+            buildList {
+                if (devCtrl.mobileCall) add(Triple("Mobile Call", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_mobile") { onCallDeveloperNumber("01620230864", "Abdus Salam • Mobile Call") }))
+                if (devCtrl.ipCall1) add(Triple("IP Call 1", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_ip_1") { onCallDeveloperNumber("09696590864", "Abdus Salam • IP Call 1") }))
+                if (devCtrl.ipCall2) add(Triple("IP Call 2", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_ip_2") { onCallDeveloperNumber("09649230864", "Abdus Salam • IP Call 2") }))
+                if (devCtrl.mail) add(Triple("Mail", Pair(Icons.Rounded.Email, GoogleBlue), Pair("dev_mail_official") { openMailTo(context, "ict.division@salam.whf.bz") }))
+                if (devCtrl.gmail) add(Triple("Gmail", Pair(Icons.Rounded.MarkEmailRead, Color(0xFFEA4335)), Pair("dev_mail_gmail") { openMailTo(context, "salam230864@gmail.com") }))
+                if (devCtrl.facebook) add(Triple("Facebook", Pair(Icons.Rounded.Facebook, Color(0xFF1877F2)), Pair("dev_social_facebook") { openExternalUrl(context, "https://www.facebook.com/Salam.864") }))
+                if (devCtrl.messenger) add(Triple("Messenger", Pair(Icons.Rounded.Forum, Color(0xFF0084FF)), Pair("dev_social_messenger") { openExternalUrl(context, "https://m.me/Salam.864") }))
+                if (devCtrl.tgChannel) add(Triple("Telegram Channel", Pair(Icons.Rounded.Campaign, Color(0xFF26A5E4)), Pair("dev_telegram_channel") { openExternalUrl(context, "https://t.me/Darkbd4004") }))
+                if (devCtrl.tgId) add(Triple("Telegram ID", Pair(Icons.AutoMirrored.Rounded.Send, Color(0xFF26A5E4)), Pair("dev_telegram_id") { openExternalUrl(context, "https://t.me/Salam230864") }))
+            }
+        }
 
-        // Developer & About Section (3x3 Icon Grid)
-        SettingsGroupTitle("Developer & About")
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("developer_about_card"),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.developer_abdus_salam),
-                        contentDescription = "Abdus Salam",
-                        contentScale = ContentScale.Crop,
+        if (devCtrl.aboutEnabled && enabledDevTiles.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(20.dp))
+
+            SettingsGroupTitle("Developer & About")
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("developer_about_card"),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
-                            .size(68.dp)
-                            .clip(CircleShape)
-                            .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.developer_abdus_salam),
+                            contentDescription = "Abdus Salam",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Abdus Salam",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "App Developer • Salam Caller",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
                     )
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Abdus Salam",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "App Developer • Salam Caller",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
 
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        DeveloperActionTile(
-                            icon = Icons.Rounded.Call,
-                            badgeColor = EmeraldCall,
-                            label = "Mobile Call",
-                            testTag = "dev_call_mobile",
-                            modifier = Modifier.weight(1f),
-                            onClick = { onCallDeveloperNumber("01620230864", "Abdus Salam • Mobile Call") }
-                        )
-                        DeveloperActionTile(
-                            icon = Icons.Rounded.Call,
-                            badgeColor = EmeraldCall,
-                            label = "IP Call 1",
-                            testTag = "dev_call_ip_1",
-                            modifier = Modifier.weight(1f),
-                            onClick = { onCallDeveloperNumber("09696590864", "Abdus Salam • IP Call 1") }
-                        )
-                        DeveloperActionTile(
-                            icon = Icons.Rounded.Call,
-                            badgeColor = EmeraldCall,
-                            label = "IP Call 2",
-                            testTag = "dev_call_ip_2",
-                            modifier = Modifier.weight(1f),
-                            onClick = { onCallDeveloperNumber("09649230864", "Abdus Salam • IP Call 2") }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        DeveloperActionTile(
-                            icon = Icons.Rounded.Email,
-                            badgeColor = GoogleBlue,
-                            label = "Mail",
-                            testTag = "dev_mail_official",
-                            modifier = Modifier.weight(1f),
-                            onClick = { openMailTo(context, "ict.division@salam.whf.bz") }
-                        )
-                        DeveloperActionTile(
-                            icon = Icons.Rounded.MarkEmailRead,
-                            badgeColor = Color(0xFFEA4335),
-                            label = "Gmail",
-                            testTag = "dev_mail_gmail",
-                            modifier = Modifier.weight(1f),
-                            onClick = { openMailTo(context, "salam230864@gmail.com") }
-                        )
-                        DeveloperActionTile(
-                            icon = Icons.Rounded.Facebook,
-                            badgeColor = Color(0xFF1877F2),
-                            label = "Facebook",
-                            testTag = "dev_social_facebook",
-                            modifier = Modifier.weight(1f),
-                            onClick = { openExternalUrl(context, "https://www.facebook.com/Salam.864") }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        DeveloperActionTile(
-                            icon = Icons.Rounded.Forum,
-                            badgeColor = Color(0xFF0084FF),
-                            label = "Messenger",
-                            testTag = "dev_social_messenger",
-                            modifier = Modifier.weight(1f),
-                            onClick = { openExternalUrl(context, "https://m.me/Salam.864") }
-                        )
-                        DeveloperActionTile(
-                            icon = Icons.Rounded.Campaign,
-                            badgeColor = Color(0xFF26A5E4),
-                            label = "Telegram Channel",
-                            testTag = "dev_telegram_channel",
-                            modifier = Modifier.weight(1f),
-                            onClick = { openExternalUrl(context, "https://t.me/Darkbd4004") }
-                        )
-                        DeveloperActionTile(
-                            icon = Icons.AutoMirrored.Rounded.Send,
-                            badgeColor = Color(0xFF26A5E4),
-                            label = "Telegram ID",
-                            testTag = "dev_telegram_id",
-                            modifier = Modifier.weight(1f),
-                            onClick = { openExternalUrl(context, "https://t.me/Salam230864") }
-                        )
+                        enabledDevTiles.chunked(3).forEach { rowTiles ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowTiles.forEach { (label, iconPair, actionPair) ->
+                                    DeveloperActionTile(
+                                        icon = iconPair.first,
+                                        badgeColor = iconPair.second,
+                                        label = label,
+                                        testTag = actionPair.first,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = actionPair.second
+                                    )
+                                }
+                                repeat(3 - rowTiles.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -660,10 +678,15 @@ fun SettingsScreen(
         SipConfigBottomSheet(
             state = state,
             onDismiss = { showSipAccountSheet = false },
-            onSave = { srv, usr, pw, port, tr, name, balUrl, balToken ->
-                onSaveSipAccount(srv, usr, pw, port, tr, name, balUrl, balToken)
+            onSave = { srv, usr, pw, port, tr, name, balUrl, balToken, acctId ->
+                onSaveSipAccount(srv, usr, pw, port, tr, name, balUrl, balToken, acctId)
                 showSipAccountSheet = false
             },
+            onSwitch = { acctId ->
+                onSwitchSipAccount(acctId)
+                showSipAccountSheet = false
+            },
+            onDelete = onDeleteSipAccount,
             onLogout = {
                 onLogoutSip()
                 showSipAccountSheet = false
@@ -678,10 +701,12 @@ fun SettingsScreen(
             uploadingPath = state.uploadingRecordingPath,
             isBackingUpAll = state.isBackingUpToDrive,
             googleSignedIn = state.googleSignedIn,
+            driveFolderLinked = state.driveBackupFolderLinked,
             onPlay = onPlayRecording,
             onUploadDrive = onBackupRecordingToDrive,
             onSaveViaPicker = onSaveRecordingViaDrivePicker,
             onBackupAllDrive = onBackupAllRecordingsToDrive,
+            onPickDriveFolder = onPickDriveFolder,
             onExport = onExportRecording,
             onDelete = onDeleteRecording,
             onDismiss = { showRecordingsSheet = false }
@@ -1041,9 +1066,12 @@ private fun EditSimNamesDialog(
 private fun SipConfigBottomSheet(
     state: DialerUiState,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String, String, String, String) -> Unit,
+    onSave: (String, String, String, String, String, String, String, String, String) -> Unit,
+    onSwitch: (String) -> Unit,
+    onDelete: (String) -> Unit,
     onLogout: () -> Unit
 ) {
+    var editingAccountId by remember(state.activeSipAccountId) { mutableStateOf(state.activeSipAccountId) }
     var server by remember(state.sipServer) { mutableStateOf(state.sipServer) }
     var username by remember(state.sipUsername) { mutableStateOf(state.sipUsername) }
     var password by remember(state.sipPassword) { mutableStateOf(state.sipPassword) }
@@ -1066,11 +1094,147 @@ private fun SipConfigBottomSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("SIP Account & Balance API", style = MaterialTheme.typography.titleLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("SIP Accounts & Balance API", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Add multiple SIP accounts, switch quickly, or edit saved accounts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = {
+                        editingAccountId = ""
+                        server = ""
+                        username = ""
+                        password = ""
+                        port = "5060"
+                        transport = "UDP"
+                        accountName = ""
+                        balanceUrl = ""
+                        balanceToken = ""
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("add_new_sip_account_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add New")
+                }
+            }
+
+            if (state.sipAccounts.isNotEmpty()) {
+                Text(
+                    text = "SAVED SIP ACCOUNTS (${state.sipAccounts.size})",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.sipAccounts.forEach { entry ->
+                        val isEditing = editingAccountId == entry.id
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (entry.isActive || isEditing) {
+                                        Modifier.border(
+                                            1.5.dp,
+                                            if (entry.isActive) EmeraldCall else MaterialTheme.colorScheme.primary,
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                    } else Modifier
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.displayName.ifBlank { entry.username },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (entry.isActive) {
+                                            StatusPill(text = "Active", color = EmeraldCall)
+                                        }
+                                    }
+                                    Text(
+                                        text = "${entry.username}@${entry.domain}:${entry.port} (${entry.transport})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (entry.balance.isNotBlank()) {
+                                        Text(
+                                            text = "Balance: ${entry.balance} ${entry.currency}".trim(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EmeraldCall
+                                        )
+                                    }
+                                }
+                                if (!entry.isActive) {
+                                    TextButton(onClick = { onSwitch(entry.id) }) {
+                                        Text("Use")
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingAccountId = entry.id
+                                        server = entry.domain
+                                        username = entry.username
+                                        password = entry.password
+                                        port = entry.port.toString()
+                                        transport = entry.transport.ifBlank { "UDP" }
+                                        accountName = entry.displayName
+                                        balanceUrl = entry.balanceApiUrl
+                                        balanceToken = entry.balanceApiToken
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Edit SIP account",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(onClick = { onDelete(entry.id) }) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete SIP account",
+                                        tint = CrimsonAlert,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                )
+            }
+
             Text(
-                "Enter your SIP provider credentials and optional billing endpoint.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = if (editingAccountId.isNotBlank()) "Edit Selected SIP Account" else "Add New SIP Account",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary
             )
 
             OutlinedTextField(
@@ -1159,7 +1323,10 @@ private fun SipConfigBottomSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = {
-                        onSave(server, username, password, port, transport, accountName, balanceUrl, balanceToken)
+                        onSave(
+                            server, username, password, port, transport,
+                            accountName, balanceUrl, balanceToken, editingAccountId
+                        )
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -1167,7 +1334,7 @@ private fun SipConfigBottomSheet(
                         .testTag("save_sip_button"),
                     shape = CircleShape
                 ) {
-                    Text("Save & Register")
+                    Text(if (editingAccountId.isNotBlank()) "Save & Activate" else "Add & Register")
                 }
                 if (state.sipUsername.isNotBlank()) {
                     OutlinedButton(
@@ -1176,7 +1343,7 @@ private fun SipConfigBottomSheet(
                         shape = CircleShape,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonAlert)
                     ) {
-                        Text("Logout")
+                        Text("Disconnect")
                     }
                 }
             }
@@ -1192,10 +1359,12 @@ private fun RecordingsVaultSheet(
     uploadingPath: String?,
     isBackingUpAll: Boolean,
     googleSignedIn: Boolean,
+    driveFolderLinked: Boolean,
     onPlay: (RecordingEntry) -> Unit,
     onUploadDrive: (RecordingEntry) -> Unit,
     onSaveViaPicker: (RecordingEntry) -> Unit,
     onBackupAllDrive: () -> Unit,
+    onPickDriveFolder: () -> Unit,
     onExport: (RecordingEntry) -> Unit,
     onDelete: (RecordingEntry) -> Unit,
     onDismiss: () -> Unit
@@ -1223,15 +1392,28 @@ private fun RecordingsVaultSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (recordings.isNotEmpty()) {
-                    FilledTonalButton(
-                        onClick = onBackupAllDrive,
-                        enabled = !isBackingUpAll,
-                        shape = CircleShape
-                    ) {
-                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isBackingUpAll) "Syncing..." else if (googleSignedIn) "Drive Sync" else "Connect Drive")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IconButton(onClick = onPickDriveFolder) {
+                        Icon(
+                            Icons.Rounded.CreateNewFolder,
+                            contentDescription = "Choose Google Drive folder",
+                            tint = if (driveFolderLinked) EmeraldCall else GoogleBlue
+                        )
+                    }
+                    if (recordings.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = onBackupAllDrive,
+                            enabled = !isBackingUpAll,
+                            shape = CircleShape
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (isBackingUpAll) "Syncing..."
+                                else if (googleSignedIn || driveFolderLinked) "Drive Sync"
+                                else "Connect Drive"
+                            )
+                        }
                     }
                 }
             }

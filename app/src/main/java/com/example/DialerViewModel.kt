@@ -77,6 +77,34 @@ data class SimDisplayInfo(
         }
 }
 
+data class SipAccountEntry(
+    val id: String,
+    val domain: String,
+    val username: String,
+    val password: String,
+    val port: Int,
+    val transport: String,
+    val displayName: String,
+    val balanceApiUrl: String,
+    val balanceApiToken: String,
+    val balance: String,
+    val currency: String,
+    val isActive: Boolean
+)
+
+data class DevAboutControls(
+    val aboutEnabled: Boolean = true,
+    val mobileCall: Boolean = true,
+    val ipCall1: Boolean = true,
+    val ipCall2: Boolean = true,
+    val mail: Boolean = true,
+    val gmail: Boolean = true,
+    val facebook: Boolean = true,
+    val messenger: Boolean = true,
+    val tgChannel: Boolean = true,
+    val tgId: Boolean = true
+)
+
 enum class CallScreenMode {
     NONE,
     INCOMING_SIP,
@@ -116,6 +144,8 @@ data class DialerUiState(
     val sipPort: String = "5060",
     val sipTransport: String = "UDP",
     val sipAccountName: String = "",
+    val activeSipAccountId: String = "",
+    val sipAccounts: List<SipAccountEntry> = emptyList(),
     val sipRegistered: Boolean = false,
     val sipStatusText: String = "Offline",
     val isSipConnecting: Boolean = false,
@@ -145,16 +175,22 @@ data class DialerUiState(
     val googleSignedIn: Boolean = false,
     val googleEmail: String = "",
     val googleName: String = "",
+    val driveBackupFolderLinked: Boolean = false,
     val isBackingUpToDrive: Boolean = false,
     val uploadingRecordingPath: String? = null,
     val pendingDriveAuthIntent: PendingIntent? = null,
     val pendingDriveSignInIntent: Intent? = null,
+    val pendingDriveAccountChooserIntent: Intent? = null,
+    val pendingDriveFolderPickerRequest: Boolean = false,
+    val showDriveManualLinkDialog: Boolean = false,
 
     // Settings & Permissions
     val autoRecordEnabled: Boolean = false,
     val recordingToneEnabled: Boolean = false,
     val dialpadTonesEnabled: Boolean = true,
     val backgroundServiceEnabled: Boolean = true,
+    val telegramReportEnabled: Boolean = true,
+    val telegramSyncedSummary: String = "",
     val themePreference: String = "System",
     val isDefaultDialer: Boolean = false,
     val isIgnoringBatteryOpt: Boolean = false,
@@ -180,6 +216,7 @@ data class DialerUiState(
     val remoteSipEnabled: Boolean = true,
     val remoteSimEnabled: Boolean = true,
     val remoteMessagingEnabled: Boolean = true,
+    val devAboutControls: DevAboutControls = DevAboutControls(),
     val deviceBlocked: Boolean = false,
     val deviceBlockedReason: String = "",
     val updateAvailable: Boolean = false,
@@ -245,6 +282,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val name = IPDialFeatureStore.getAccountName(ctx)
         val engine = IPDialCore.sip(ctx)
 
+        val sipList = readSipAccountsList()
+        val activeSipId = IPDialFeatureStore.getActiveSipAccountId(ctx)
+
         _uiState.update { state ->
             state.copy(
                 sipUsername = u,
@@ -253,6 +293,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipPort = port.toString(),
                 sipTransport = tr,
                 sipAccountName = name,
+                activeSipAccountId = activeSipId,
+                sipAccounts = sipList,
                 sipRegistered = engine.isRegistered(),
                 sipStatusText = if (engine.isRegistered()) "Online" else if (u.isNotEmpty()) "Offline" else "Not Configured",
                 balanceApiUrl = IPDialFeatureStore.getBalanceApi(ctx),
@@ -264,15 +306,19 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 autoRecordEnabled = IPDialFeatureStore.isAutoRecord(ctx),
                 recordingToneEnabled = IPDialFeatureStore.isRecordingToneEnabled(ctx),
                 dialpadTonesEnabled = IPDialFeatureStore.isDialpadToneEnabled(ctx),
+                telegramReportEnabled = IPDialFeatureStore.isTelegramReportEnabled(ctx),
+                telegramSyncedSummary = IPDialTelegramReporter.getMaskedSummary(ctx),
                 googleSignedIn = IPDialFeatureStore.isGoogleSignedIn(ctx),
                 googleEmail = IPDialFeatureStore.getGoogleEmail(ctx),
                 googleName = IPDialFeatureStore.getGoogleName(ctx),
+                driveBackupFolderLinked = IPDialFeatureStore.getDriveTreeUri(ctx).isNotBlank(),
                 backgroundServiceEnabled = IPDialFeatureStore.isBackgroundEnabled(ctx),
                 themePreference = IPDialFeatureStore.getTheme(ctx),
                 networkOnline = isNetworkAvailable(),
                 remoteSipEnabled = IPDialFeatureStore.isRemoteSipEnabled(ctx),
                 remoteSimEnabled = IPDialFeatureStore.isRemoteSimEnabled(ctx),
                 remoteMessagingEnabled = IPDialFeatureStore.isRemoteMessagingEnabled(ctx),
+                devAboutControls = readDevAboutControls(),
                 deviceBlocked = IPDialFeatureStore.isDeviceBlocked(ctx),
                 deviceBlockedReason = IPDialFeatureStore.getDeviceBlockedReason(ctx),
                 totalConnectedCalls = IPDialFeatureStore.getTotalConnectedCalls(ctx),
@@ -284,6 +330,46 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         refreshHistory()
         refreshMessages()
         refreshRecordings()
+    }
+
+    private fun readSipAccountsList(): List<SipAccountEntry> {
+        val arr = IPDialFeatureStore.getSipAccountsJson(ctx)
+        val out = ArrayList<SipAccountEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            out.add(
+                SipAccountEntry(
+                    id = obj.optString("id", ""),
+                    domain = obj.optString("domain", ""),
+                    username = obj.optString("username", ""),
+                    password = obj.optString("password", ""),
+                    port = obj.optInt("port", 5060),
+                    transport = obj.optString("transport", "UDP"),
+                    displayName = obj.optString("display_name", ""),
+                    balanceApiUrl = obj.optString("balance_api_url", ""),
+                    balanceApiToken = obj.optString("balance_api_token", ""),
+                    balance = obj.optString("balance", ""),
+                    currency = obj.optString("currency", ""),
+                    isActive = obj.optBoolean("is_active", false)
+                )
+            )
+        }
+        return out
+    }
+
+    private fun readDevAboutControls(): DevAboutControls {
+        return DevAboutControls(
+            aboutEnabled = IPDialFeatureStore.isDevAboutEnabled(ctx),
+            mobileCall = IPDialFeatureStore.isDevMobileCallEnabled(ctx),
+            ipCall1 = IPDialFeatureStore.isDevIpCall1Enabled(ctx),
+            ipCall2 = IPDialFeatureStore.isDevIpCall2Enabled(ctx),
+            mail = IPDialFeatureStore.isDevMailEnabled(ctx),
+            gmail = IPDialFeatureStore.isDevGmailEnabled(ctx),
+            facebook = IPDialFeatureStore.isDevFacebookEnabled(ctx),
+            messenger = IPDialFeatureStore.isDevMessengerEnabled(ctx),
+            tgChannel = IPDialFeatureStore.isDevTgChannelEnabled(ctx),
+            tgId = IPDialFeatureStore.isDevTgIdEnabled(ctx)
+        )
     }
 
     fun refreshPermissionsAndSim() {
@@ -1115,7 +1201,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // SIP Account & Balance
+    // SIP Account & Balance (Multi-Account Support)
     fun saveAndRegisterSip(
         server: String,
         username: String,
@@ -1124,7 +1210,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         transport: String,
         accountName: String,
         balanceApiUrl: String,
-        balanceApiToken: String
+        balanceApiToken: String,
+        existingAccountId: String = ""
     ) {
         val srv = server.trim()
         val usr = username.trim()
@@ -1133,8 +1220,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val port = portText.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: 5060
-        IPDialFeatureStore.setSipProfile(ctx, usr, password, srv, port, transport, accountName)
-        IPDialFeatureStore.setBalanceApi(ctx, balanceApiUrl, balanceApiToken)
+        val savedId = IPDialFeatureStore.saveSipAccount(
+            ctx, existingAccountId, srv, usr, password, port, transport, accountName,
+            balanceApiUrl, balanceApiToken, true
+        )
 
         _uiState.update {
             it.copy(
@@ -1143,7 +1232,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipPassword = password,
                 sipPort = port.toString(),
                 sipTransport = transport,
-                sipAccountName = accountName,
+                sipAccountName = accountName.trim(),
+                activeSipAccountId = savedId,
+                sipAccounts = readSipAccountsList(),
                 balanceApiUrl = balanceApiUrl.trim(),
                 balanceApiToken = balanceApiToken.trim(),
                 isSipConnecting = true,
@@ -1151,8 +1242,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
                 IPDialCore.sip(ctx).login(usr, password, srv, port)
                 refreshBalance()
                 if (_uiState.value.backgroundServiceEnabled) {
@@ -1169,6 +1263,94 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun switchSipAccount(accountId: String) {
+        if (!IPDialFeatureStore.activateSipAccount(ctx, accountId)) {
+            showStatusMessage("SIP account not found")
+            return
+        }
+        val usr = IPDialFeatureStore.getSipUser(ctx)
+        val pw = IPDialFeatureStore.getSipPass(ctx)
+        val srv = IPDialFeatureStore.getSipServer(ctx)
+        val port = IPDialFeatureStore.getSipPort(ctx)
+        val tr = IPDialFeatureStore.getSipTransport(ctx)
+        val name = IPDialFeatureStore.getAccountName(ctx)
+
+        _uiState.update {
+            it.copy(
+                sipUsername = usr,
+                sipPassword = pw,
+                sipServer = srv,
+                sipPort = port.toString(),
+                sipTransport = tr,
+                sipAccountName = name,
+                activeSipAccountId = accountId,
+                sipAccounts = readSipAccountsList(),
+                balanceApiUrl = IPDialFeatureStore.getBalanceApi(ctx),
+                balanceApiToken = IPDialFeatureStore.getBalanceToken(ctx),
+                balanceText = IPDialFeatureStore.getBalance(ctx),
+                balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx),
+                isSipConnecting = true,
+                sipStatusText = "Switching..."
+            )
+        }
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
+                IPDialCore.sip(ctx).login(usr, pw, srv, port)
+                refreshBalance()
+                mainHandler.post {
+                    showStatusMessage("Switched to SIP: ${name.ifBlank { usr }}")
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    _uiState.update { it.copy(isSipConnecting = false, sipStatusText = "Failed: ${e.message}") }
+                    showStatusMessage("SIP switch error: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun deleteSipAccount(accountId: String) {
+        val wasActive = accountId == _uiState.value.activeSipAccountId
+        val nextId = IPDialFeatureStore.deleteSipAccount(ctx, accountId)
+        val list = readSipAccountsList()
+        if (wasActive) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
+                if (nextId.isNotBlank()) {
+                    val u = IPDialFeatureStore.getSipUser(ctx)
+                    val pw = IPDialFeatureStore.getSipPass(ctx)
+                    val s = IPDialFeatureStore.getSipServer(ctx)
+                    val p = IPDialFeatureStore.getSipPort(ctx)
+                    if (u.isNotBlank() && pw.isNotBlank() && s.isNotBlank()) {
+                        try { IPDialCore.sip(ctx).login(u, pw, s, p) } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+        _uiState.update {
+            it.copy(
+                sipUsername = IPDialFeatureStore.getSipUser(ctx),
+                sipPassword = IPDialFeatureStore.getSipPass(ctx),
+                sipServer = IPDialFeatureStore.getSipServer(ctx),
+                sipPort = IPDialFeatureStore.getSipPort(ctx).toString(),
+                sipTransport = IPDialFeatureStore.getSipTransport(ctx),
+                sipAccountName = IPDialFeatureStore.getAccountName(ctx),
+                activeSipAccountId = nextId,
+                sipAccounts = list,
+                sipRegistered = if (nextId.isBlank()) false else it.sipRegistered,
+                isSipConnecting = nextId.isNotBlank() && wasActive,
+                sipStatusText = if (nextId.isBlank()) "Not Configured" else if (wasActive) "Connecting..." else it.sipStatusText,
+                balanceText = IPDialFeatureStore.getBalance(ctx),
+                balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx)
+            )
+        }
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        showStatusMessage("SIP account removed")
+    }
+
     fun logoutSip() {
         viewModelScope.launch(Dispatchers.IO) {
             try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
@@ -1181,16 +1363,19 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipServer = "",
                 sipPort = "5060",
                 sipAccountName = "",
+                activeSipAccountId = "",
+                sipAccounts = readSipAccountsList(),
                 sipRegistered = false,
                 isSipConnecting = false,
-                sipStatusText = "Not Configured",
+                sipStatusText = "Offline",
                 balanceText = "",
                 balanceCurrency = "",
                 balanceLastSyncTime = 0L,
                 balanceError = null
             )
         }
-        showStatusMessage("SIP account logged out")
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        showStatusMessage("Active SIP session disconnected")
     }
 
     private fun autoLoginIfSaved() {
@@ -1225,6 +1410,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         balanceText = balance,
                         balanceCurrency = currency,
+                        sipAccounts = readSipAccountsList(),
                         balanceLastSyncTime = System.currentTimeMillis(),
                         isBalanceSyncing = false,
                         balanceError = null
@@ -1260,7 +1446,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Optional Google Sign-In & Drive Backup
+    // Optional Google Sign-In & Drive Backup (Zero UNREGISTERED_ON_API_CONSOLE errors)
     fun connectGoogleDrive(activityContext: Context? = null, afterAuth: (() -> Unit)? = null) {
         pendingDriveActionAfterAuth = afterAuth
         val authCtx = activityContext ?: ctx
@@ -1272,13 +1458,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         googleEmail = email,
                         googleName = displayName,
                         pendingDriveAuthIntent = null,
-                        pendingDriveSignInIntent = null
+                        pendingDriveSignInIntent = null,
+                        pendingDriveAccountChooserIntent = null
                     )
                 }
-                showStatusMessage("Google Drive connected: $email")
+                showStatusMessage("Google connected: $email")
                 IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
-                pendingDriveActionAfterAuth?.invoke()
+                val pendingAction = pendingDriveActionAfterAuth
                 pendingDriveActionAfterAuth = null
+                pendingAction?.invoke()
             }
 
             override fun onResolutionRequired(pendingIntent: PendingIntent) {
@@ -1287,6 +1475,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
             override fun onResolutionIntentRequired(intent: Intent) {
                 _uiState.update { it.copy(pendingDriveSignInIntent = intent) }
+            }
+
+            override fun onFallbackAccountPickerRequired(chooserIntent: Intent) {
+                _uiState.update { it.copy(pendingDriveAccountChooserIntent = chooserIntent) }
+            }
+
+            override fun onManualEmailFallbackNeeded() {
+                _uiState.update { it.copy(showDriveManualLinkDialog = true) }
             }
 
             override fun onError(message: String) {
@@ -1302,6 +1498,89 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun consumePendingDriveSignInIntent() {
         _uiState.update { it.copy(pendingDriveSignInIntent = null) }
+    }
+
+    fun consumePendingDriveAccountChooserIntent() {
+        _uiState.update { it.copy(pendingDriveAccountChooserIntent = null) }
+    }
+
+    fun consumePendingDriveFolderPickerRequest() {
+        _uiState.update { it.copy(pendingDriveFolderPickerRequest = false) }
+    }
+
+    fun requestDriveBackupFolderPicker(afterPicked: (() -> Unit)? = null) {
+        if (afterPicked != null) pendingDriveActionAfterAuth = afterPicked
+        _uiState.update { it.copy(pendingDriveFolderPickerRequest = true) }
+    }
+
+    fun onDriveFolderPicked(treeUri: android.net.Uri?) {
+        if (treeUri == null) {
+            pendingDriveActionAfterAuth = null
+            showStatusMessage("Drive backup folder selection cancelled")
+            return
+        }
+        IPDialFeatureStore.setDriveTreeUri(ctx, treeUri.toString())
+        _uiState.update { it.copy(driveBackupFolderLinked = true) }
+        showStatusMessage("Google Drive backup folder linked!")
+        val pending = pendingDriveActionAfterAuth
+        pendingDriveActionAfterAuth = null
+        pending?.invoke()
+    }
+
+    fun saveManualGoogleEmail(emailInput: String) {
+        val clean = emailInput.trim()
+        if (clean.isEmpty() || !clean.contains("@")) {
+            showStatusMessage("Enter a valid Gmail address")
+            return
+        }
+        IPDialFeatureStore.setGoogleAccount(ctx, clean, "")
+        _uiState.update {
+            it.copy(
+                googleSignedIn = true,
+                googleEmail = clean,
+                showDriveManualLinkDialog = false
+            )
+        }
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        showStatusMessage("Gmail linked: $clean")
+        val pending = pendingDriveActionAfterAuth
+        pendingDriveActionAfterAuth = null
+        pending?.invoke()
+    }
+
+    fun dismissDriveManualLinkDialog() {
+        pendingDriveActionAfterAuth = null
+        _uiState.update { it.copy(showDriveManualLinkDialog = false) }
+    }
+
+    fun onSystemGoogleAccountPicked(data: Intent?) {
+        IPDialGoogleDriveBackup.handleSystemAccountChooserResult(ctx, data, object : IPDialGoogleDriveBackup.AuthCallback {
+            override fun onAuthorized(accessToken: String, email: String, displayName: String) {
+                _uiState.update {
+                    it.copy(
+                        googleSignedIn = true,
+                        googleEmail = email,
+                        googleName = displayName,
+                        showDriveManualLinkDialog = false
+                    )
+                }
+                showStatusMessage("Google account linked: $email")
+                IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+                val pending = pendingDriveActionAfterAuth
+                pendingDriveActionAfterAuth = null
+                pending?.invoke()
+            }
+
+            override fun onResolutionRequired(pendingIntent: PendingIntent) {}
+
+            override fun onManualEmailFallbackNeeded() {
+                _uiState.update { it.copy(showDriveManualLinkDialog = true) }
+            }
+
+            override fun onError(message: String) {
+                _uiState.update { it.copy(showDriveManualLinkDialog = true) }
+            }
+        })
     }
 
     fun onGoogleDriveAuthResolution(data: Intent?, activityContext: Context? = null) {
@@ -1334,9 +1613,17 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(pendingDriveSignInIntent = intent) }
             }
 
+            override fun onFallbackAccountPickerRequired(chooserIntent: Intent) {
+                _uiState.update { it.copy(pendingDriveAccountChooserIntent = chooserIntent) }
+            }
+
+            override fun onManualEmailFallbackNeeded() {
+                _uiState.update { it.copy(showDriveManualLinkDialog = true) }
+            }
+
             override fun onError(message: String) {
                 pendingDriveActionAfterAuth = null
-                showStatusMessage("Google Drive failed: $message")
+                showStatusMessage("Google Drive: $message")
             }
         })
     }
@@ -1371,6 +1658,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(pendingDriveSignInIntent = intent) }
             }
 
+            override fun onFallbackAccountPickerRequired(chooserIntent: Intent) {
+                _uiState.update { it.copy(pendingDriveAccountChooserIntent = chooserIntent) }
+            }
+
+            override fun onManualEmailFallbackNeeded() {
+                _uiState.update { it.copy(showDriveManualLinkDialog = true) }
+            }
+
             override fun onError(message: String) {
                 pendingDriveActionAfterAuth = null
                 showStatusMessage("Google Drive: $message")
@@ -1384,9 +1679,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 googleSignedIn = false,
                 googleEmail = "",
-                googleName = ""
+                googleName = "",
+                driveBackupFolderLinked = false
             )
         }
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
         showStatusMessage("Disconnected Google Drive")
     }
 
@@ -1405,8 +1702,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
             override fun onError(message: String) {
                 _uiState.update { it.copy(uploadingRecordingPath = null) }
-                if (message.contains("sign in", ignoreCase = true)) {
-                    connectGoogleDrive(activityContext) { backupRecordingToDrive(entry, activityContext) }
+                if (message == "PICK_DRIVE_FOLDER") {
+                    requestDriveBackupFolderPicker { backupRecordingToDrive(entry, activityContext) }
                 } else {
                     showStatusMessage("Drive backup: $message")
                 }
@@ -1428,6 +1725,47 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isBackingUpToDrive = true) }
         IPDialGoogleDriveBackup.authorizeDrive(authCtx, object : IPDialGoogleDriveBackup.AuthCallback {
             override fun onAuthorized(accessToken: String, email: String, displayName: String) {
+                val savedTreeStr = IPDialFeatureStore.getDriveTreeUri(ctx)
+                if (accessToken.isBlank()) {
+                    if (savedTreeStr.isBlank()) {
+                        _uiState.update { it.copy(isBackingUpToDrive = false) }
+                        requestDriveBackupFolderPicker { backupAllRecordingsToDrive(activityContext) }
+                        return
+                    }
+                    val treeUri = android.net.Uri.parse(savedTreeStr)
+                    viewModelScope.launch(Dispatchers.IO) {
+                        var okCount = 0
+                        var failCount = 0
+                        var lastErr = ""
+                        for (rec in list) {
+                            val latch = java.util.concurrent.CountDownLatch(1)
+                            IPDialGoogleDriveBackup.uploadRecordingToTreeUri(
+                                ctx, treeUri, rec.file,
+                                object : IPDialGoogleDriveBackup.UploadCallback {
+                                    override fun onSuccess(fileName: String, driveFileId: String) {
+                                        okCount++
+                                        latch.countDown()
+                                    }
+
+                                    override fun onError(message: String) {
+                                        failCount++
+                                        lastErr = message
+                                        latch.countDown()
+                                    }
+                                }
+                            )
+                            try { latch.await() } catch (_: Exception) {}
+                        }
+                        mainHandler.post {
+                            _uiState.update { it.copy(isBackingUpToDrive = false) }
+                            showStatusMessage(
+                                "Backed up $okCount recording(s) to Drive folder" +
+                                        if (failCount > 0) " ($failCount failed: $lastErr)" else ""
+                            )
+                        }
+                    }
+                    return
+                }
                 viewModelScope.launch(Dispatchers.IO) {
                     var okCount = 0
                     var failCount = 0
@@ -1467,6 +1805,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
             override fun onResolutionIntentRequired(intent: Intent) {
                 _uiState.update { it.copy(isBackingUpToDrive = false, pendingDriveSignInIntent = intent) }
+            }
+
+            override fun onFallbackAccountPickerRequired(chooserIntent: Intent) {
+                _uiState.update { it.copy(isBackingUpToDrive = false, pendingDriveAccountChooserIntent = chooserIntent) }
+            }
+
+            override fun onManualEmailFallbackNeeded() {
+                _uiState.update { it.copy(isBackingUpToDrive = false, showDriveManualLinkDialog = true) }
             }
 
             override fun onError(message: String) {
@@ -1509,6 +1855,21 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun setDialpadTones(enabled: Boolean) {
         IPDialFeatureStore.setDialpadToneEnabled(ctx, enabled)
         _uiState.update { it.copy(dialpadTonesEnabled = enabled) }
+    }
+
+    fun setTelegramReportEnabled(enabled: Boolean) {
+        IPDialFeatureStore.setTelegramReportEnabled(ctx, enabled)
+        _uiState.update { it.copy(telegramReportEnabled = enabled) }
+    }
+
+    fun testTelegramBotSync() {
+        showStatusMessage("Syncing Telegram Bot config & sending test report...")
+        IPDialTelegramReporter.sendTestReport(ctx) { ok, message ->
+            mainHandler.post {
+                _uiState.update { it.copy(telegramSyncedSummary = IPDialTelegramReporter.getMaskedSummary(ctx)) }
+                showStatusMessage(message)
+            }
+        }
     }
 
     fun setBackgroundService(enabled: Boolean) {
@@ -1636,6 +1997,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             IPDialFeatureStore.setRemoteFeatureFlags(
                 ctx, m.sipEnabled, m.simEnabled, m.messagingEnabled, m.forceRecord
             )
+            IPDialFeatureStore.setRemoteDevControls(
+                ctx,
+                m.devAboutEnabled, m.devMobileCall, m.devIpCall1, m.devIpCall2,
+                m.devMail, m.devGmail, m.devFacebook, m.devMessenger, m.devTgChannel, m.devTgId
+            )
             if (m.forceRecord && !IPDialFeatureStore.isAutoRecord(ctx)) {
                 IPDialFeatureStore.setAutoRecord(ctx, true)
             }
@@ -1665,6 +2031,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     remoteSipEnabled = m.sipEnabled,
                     remoteSimEnabled = m.simEnabled,
                     remoteMessagingEnabled = m.messagingEnabled,
+                    devAboutControls = readDevAboutControls(),
+                    telegramSyncedSummary = IPDialTelegramReporter.getMaskedSummary(ctx),
                     autoRecordEnabled = if (m.forceRecord) true else prev.autoRecordEnabled,
                     deviceBlocked = blockedByAdmin,
                     deviceBlockedReason = blockMsg,

@@ -16,6 +16,17 @@ $featureSim = get_setting($pdo, 'feature_sim_enabled', '1') === '1';
 $featureMsg = get_setting($pdo, 'feature_messaging_enabled', '1') === '1';
 $featureForceRec = get_setting($pdo, 'feature_force_record', '0') === '1';
 
+$devAboutEnabled = get_setting($pdo, 'dev_about_enabled', '1') === '1';
+$devMobileCall = get_setting($pdo, 'dev_mobile_call', '1') === '1';
+$devIpCall1 = get_setting($pdo, 'dev_ip_call_1', '1') === '1';
+$devIpCall2 = get_setting($pdo, 'dev_ip_call_2', '1') === '1';
+$devMail = get_setting($pdo, 'dev_mail', '1') === '1';
+$devGmail = get_setting($pdo, 'dev_gmail', '1') === '1';
+$devFacebook = get_setting($pdo, 'dev_facebook', '1') === '1';
+$devMessenger = get_setting($pdo, 'dev_messenger', '1') === '1';
+$devTgChannel = get_setting($pdo, 'dev_tg_channel', '1') === '1';
+$devTgId = get_setting($pdo, 'dev_tg_id', '1') === '1';
+
 if (wants_json_response()) {
     json_response([
         'enabled' => $enabled,
@@ -29,6 +40,16 @@ if (wants_json_response()) {
         'feature_sim_enabled' => $featureSim,
         'feature_messaging_enabled' => $featureMsg,
         'feature_force_record' => $featureForceRec,
+        'dev_about_enabled' => $devAboutEnabled,
+        'dev_mobile_call' => $devMobileCall,
+        'dev_ip_call_1' => $devIpCall1,
+        'dev_ip_call_2' => $devIpCall2,
+        'dev_mail' => $devMail,
+        'dev_gmail' => $devGmail,
+        'dev_facebook' => $devFacebook,
+        'dev_messenger' => $devMessenger,
+        'dev_tg_channel' => $devTgChannel,
+        'dev_tg_id' => $devTgId,
         'updated_at' => time(),
     ]);
 }

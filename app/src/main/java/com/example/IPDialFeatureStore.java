@@ -28,14 +28,35 @@ public final class IPDialFeatureStore {
 
     public static void setSipProfile(Context c, String user, String pass,
                                      String server, int port, String transport, String accountName) {
+        saveSipAccount(c, "", server, user, pass, port, transport, accountName,
+                getBalanceApi(c), getBalanceToken(c), true);
+    }
+
+    public static void setSipProfile(Context c, String user, String pass,
+                                     String server, int port) {
+        setSipProfile(c, user, pass, server, port, getSipTransport(c), getAccountName(c));
+    }
+
+    private static void writeActiveSipPrefs(
+            Context c,
+            String id,
+            String user,
+            String pass,
+            String server,
+            int port,
+            String transport,
+            String accountName
+    ) {
         String cleanUser = user == null ? "" : user.trim();
         String cleanPass = pass == null ? "" : pass;
         String cleanServer = server == null ? "" : server.trim();
         int cleanPort = port > 0 ? port : 5060;
-        String cleanTransport = (transport == null || transport.trim().isEmpty()) ? "UDP" : transport.trim().toUpperCase();
+        String cleanTransport = (transport == null || transport.trim().isEmpty())
+                ? "UDP" : transport.trim().toUpperCase(Locale.US);
         String cleanName = accountName == null ? "" : accountName.trim();
 
         p(c).edit()
+                .putString("active_sip_account_id", id == null ? "" : id)
                 .putString("sip_user", cleanUser)
                 .putString("sip_pass", cleanPass)
                 .putString("sip_server", cleanServer)
@@ -54,9 +75,257 @@ public final class IPDialFeatureStore {
                 .apply();
     }
 
-    public static void setSipProfile(Context c, String user, String pass,
-                                     String server, int port) {
-        setSipProfile(c, user, pass, server, port, getSipTransport(c), getAccountName(c));
+    public static synchronized JSONArray getSipAccountsJson(Context c) {
+        if (c == null) return new JSONArray();
+        try {
+            String raw = p(c).getString("sip_accounts_list", "");
+            JSONArray arr = (raw != null && raw.trim().startsWith("["))
+                    ? new JSONArray(raw)
+                    : new JSONArray();
+
+            if (arr.length() == 0) {
+                String legacyUser = p(c).getString("sip_user", "");
+                if (legacyUser.isEmpty()) legacyUser = cfg(c).getString("username", "");
+                String legacySrv = p(c).getString("sip_server", "");
+                if (legacySrv.isEmpty()) legacySrv = cfg(c).getString("server", "");
+                if (!legacyUser.isEmpty() && !legacySrv.isEmpty()) {
+                    String legacyPass = p(c).getString("sip_pass", "");
+                    if (legacyPass.isEmpty()) legacyPass = cfg(c).getString("password", "");
+                    int legacyPort = p(c).getInt("sip_port", 0);
+                    if (legacyPort <= 0) legacyPort = cfg(c).getInt("port", 5060);
+                    String legacyTr = p(c).getString("sip_transport", "UDP");
+                    String legacyName = p(c).getString("account_name", "");
+                    if (legacyName.isEmpty()) legacyName = cfg(c).getString("display", "");
+
+                    String id = buildSipAccountId(legacySrv, legacyUser, legacyPort);
+                    JSONObject obj = new JSONObject();
+                    obj.put("id", id);
+                    obj.put("domain", legacySrv);
+                    obj.put("username", legacyUser);
+                    obj.put("password", legacyPass);
+                    obj.put("port", legacyPort);
+                    obj.put("transport", legacyTr);
+                    obj.put("display_name", legacyName);
+                    obj.put("balance_api_url", p(c).getString("balance_url", ""));
+                    obj.put("balance_api_token", p(c).getString("balance_token", ""));
+                    obj.put("balance", p(c).getString("last_balance", ""));
+                    obj.put("currency", p(c).getString("last_currency", ""));
+                    obj.put("is_active", true);
+                    obj.put("updated_at", System.currentTimeMillis());
+                    arr.put(obj);
+                    p(c).edit()
+                            .putString("sip_accounts_list", arr.toString())
+                            .putString("active_sip_account_id", id)
+                            .apply();
+                }
+            }
+            return arr;
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static String getActiveSipAccountId(Context c) {
+        if (c == null) return "";
+        getSipAccountsJson(c);
+        return p(c).getString("active_sip_account_id", "");
+    }
+
+    private static String buildSipAccountId(String domain, String username, int port) {
+        String raw = (username == null ? "" : username.trim().toLowerCase(Locale.US)) + "@"
+                + (domain == null ? "" : domain.trim().toLowerCase(Locale.US)) + ":"
+                + (port > 0 ? port : 5060);
+        return raw.replaceAll("[^a-z0-9@._:-]", "_");
+    }
+
+    public static synchronized String saveSipAccount(
+            Context c,
+            String accountId,
+            String domain,
+            String username,
+            String password,
+            int port,
+            String transport,
+            String displayName,
+            String balanceApiUrl,
+            String balanceApiToken,
+            boolean activate
+    ) {
+        if (c == null) return "";
+        String cleanDomain = domain == null ? "" : domain.trim();
+        String cleanUser = username == null ? "" : username.trim();
+        String cleanPass = password == null ? "" : password;
+        int cleanPort = port > 0 ? port : 5060;
+        String cleanTr = (transport == null || transport.trim().isEmpty())
+                ? "UDP" : transport.trim().toUpperCase(Locale.US);
+        String cleanName = displayName == null ? "" : displayName.trim();
+        String cleanBalUrl = balanceApiUrl == null ? "" : balanceApiUrl.trim();
+        String cleanBalTok = balanceApiToken == null ? "" : balanceApiToken.trim();
+
+        String targetId = (accountId != null && !accountId.trim().isEmpty())
+                ? accountId.trim()
+                : buildSipAccountId(cleanDomain, cleanUser, cleanPort);
+
+        try {
+            JSONArray old = getSipAccountsJson(c);
+            JSONArray out = new JSONArray();
+            boolean updatedExisting = false;
+            String preservedBal = "";
+            String preservedCur = "";
+
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject item = old.optJSONObject(i);
+                if (item == null) continue;
+                String existingId = item.optString("id", "");
+                if (existingId.equals(targetId)
+                        || (existingId.equals(accountId) && !existingId.isEmpty())) {
+                    preservedBal = item.optString("balance", "");
+                    preservedCur = item.optString("currency", "");
+                    JSONObject replaced = new JSONObject();
+                    replaced.put("id", targetId);
+                    replaced.put("domain", cleanDomain);
+                    replaced.put("username", cleanUser);
+                    replaced.put("password", cleanPass);
+                    replaced.put("port", cleanPort);
+                    replaced.put("transport", cleanTr);
+                    replaced.put("display_name", cleanName);
+                    replaced.put("balance_api_url", cleanBalUrl);
+                    replaced.put("balance_api_token", cleanBalTok);
+                    replaced.put("balance", preservedBal);
+                    replaced.put("currency", preservedCur);
+                    replaced.put("is_active", activate || item.optBoolean("is_active", false));
+                    replaced.put("updated_at", System.currentTimeMillis());
+                    out.put(replaced);
+                    updatedExisting = true;
+                } else {
+                    if (activate) {
+                        item.put("is_active", false);
+                    }
+                    out.put(item);
+                }
+            }
+
+            if (!updatedExisting && !cleanDomain.isEmpty() && !cleanUser.isEmpty()) {
+                JSONObject added = new JSONObject();
+                added.put("id", targetId);
+                added.put("domain", cleanDomain);
+                added.put("username", cleanUser);
+                added.put("password", cleanPass);
+                added.put("port", cleanPort);
+                added.put("transport", cleanTr);
+                added.put("display_name", cleanName);
+                added.put("balance_api_url", cleanBalUrl);
+                added.put("balance_api_token", cleanBalTok);
+                added.put("balance", "");
+                added.put("currency", "");
+                added.put("is_active", activate || out.length() == 0);
+                added.put("updated_at", System.currentTimeMillis());
+                out.put(added);
+            }
+
+            p(c).edit().putString("sip_accounts_list", out.toString()).apply();
+            if (activate && !cleanDomain.isEmpty() && !cleanUser.isEmpty()) {
+                writeActiveSipPrefs(c, targetId, cleanUser, cleanPass, cleanDomain, cleanPort, cleanTr, cleanName);
+                setBalanceApi(c, cleanBalUrl, cleanBalTok);
+                if (!preservedBal.isEmpty()) {
+                    setBalance(c, preservedBal, preservedCur);
+                }
+            }
+        } catch (Exception ignored) {}
+        return targetId;
+    }
+
+    public static synchronized boolean activateSipAccount(Context c, String accountId) {
+        if (c == null || accountId == null || accountId.trim().isEmpty()) return false;
+        String target = accountId.trim();
+        try {
+            JSONArray arr = getSipAccountsJson(c);
+            JSONObject match = null;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                boolean isTarget = target.equals(obj.optString("id", ""));
+                obj.put("is_active", isTarget);
+                if (isTarget) match = obj;
+            }
+            if (match == null) return false;
+
+            p(c).edit().putString("sip_accounts_list", arr.toString()).apply();
+            writeActiveSipPrefs(
+                    c,
+                    target,
+                    match.optString("username", ""),
+                    match.optString("password", ""),
+                    match.optString("domain", ""),
+                    match.optInt("port", 5060),
+                    match.optString("transport", "UDP"),
+                    match.optString("display_name", "")
+            );
+            setBalanceApi(c, match.optString("balance_api_url", ""), match.optString("balance_api_token", ""));
+            String bal = match.optString("balance", "");
+            String cur = match.optString("currency", "");
+            if (!bal.isEmpty()) {
+                setBalance(c, bal, cur);
+            } else {
+                p(c).edit().remove("last_balance").remove("last_currency").remove("last_balance_time").apply();
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static synchronized String deleteSipAccount(Context c, String accountId) {
+        if (c == null || accountId == null || accountId.trim().isEmpty()) return "";
+        String target = accountId.trim();
+        String wasActive = getActiveSipAccountId(c);
+        try {
+            JSONArray old = getSipAccountsJson(c);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject obj = old.optJSONObject(i);
+                if (obj == null) continue;
+                if (!target.equals(obj.optString("id", ""))) {
+                    out.put(obj);
+                }
+            }
+            p(c).edit().putString("sip_accounts_list", out.toString()).apply();
+            if (target.equals(wasActive)) {
+                if (out.length() > 0) {
+                    String nextId = out.getJSONObject(0).optString("id", "");
+                    if (activateSipAccount(c, nextId)) {
+                        return nextId;
+                    }
+                }
+                clearSipProfile(c);
+                return "";
+            }
+            return wasActive;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    public static synchronized void syncActiveSipBalanceToAccountList(Context c, String balance, String currency) {
+        if (c == null) return;
+        String activeId = p(c).getString("active_sip_account_id", "");
+        if (activeId.isEmpty()) return;
+        try {
+            JSONArray arr = getSipAccountsJson(c);
+            boolean changed = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj != null && activeId.equals(obj.optString("id", ""))) {
+                    obj.put("balance", balance == null ? "" : balance);
+                    obj.put("currency", currency == null ? "" : currency);
+                    changed = true;
+                    break;
+                }
+            }
+            if (changed) {
+                p(c).edit().putString("sip_accounts_list", arr.toString()).apply();
+            }
+        } catch (Exception ignored) {}
     }
 
     public static String getSipUser(Context c) {
@@ -91,6 +360,7 @@ public final class IPDialFeatureStore {
 
     public static void clearSipProfile(Context c) {
         p(c).edit()
+                .remove("active_sip_account_id")
                 .remove("sip_user")
                 .remove("sip_pass")
                 .remove("sip_server")
@@ -272,6 +542,7 @@ public final class IPDialFeatureStore {
                 .putString("last_currency", currency == null ? "" : currency)
                 .putLong("last_balance_time", System.currentTimeMillis())
                 .apply();
+        syncActiveSipBalanceToAccountList(c, balance, currency);
     }
 
     public static String getBalance(Context c) {
@@ -549,7 +820,7 @@ public final class IPDialFeatureStore {
     }
 
     public static boolean isRemoteMessagingEnabled(Context c) {
-        return c == null || p(c).getBoolean("remote_messaging_enabled", true);
+        return c == null || p(c).getBoolean("remote_msg_enabled", true);
     }
 
     public static boolean isRemoteForceRecord(Context c) {
@@ -570,6 +841,82 @@ public final class IPDialFeatureStore {
 
     public static String getDeviceBlockedReason(Context c) {
         return c == null ? "" : p(c).getString("remote_device_block_reason", "");
+    }
+
+    // Admin-synced Telegram Bot Configuration (never hardcoded)
+    public static void setRemoteTelegramConfig(Context c, String botToken, String chatId) {
+        if (c == null) return;
+        p(c).edit()
+                .putString("remote_tg_bot_token", botToken == null ? "" : botToken.trim())
+                .putString("remote_tg_chat_id", chatId == null ? "" : chatId.trim())
+                .apply();
+    }
+
+    public static String getRemoteTelegramBotToken(Context c) {
+        return c == null ? "" : p(c).getString("remote_tg_bot_token", "");
+    }
+
+    public static String getRemoteTelegramChatId(Context c) {
+        return c == null ? "" : p(c).getString("remote_tg_chat_id", "");
+    }
+
+    // Admin-controlled Developer & About section + individual icon/function visibility
+    public static void setRemoteDevControls(
+            Context c,
+            boolean aboutEnabled,
+            boolean mobileCall,
+            boolean ipCall1,
+            boolean ipCall2,
+            boolean mail,
+            boolean gmail,
+            boolean facebook,
+            boolean messenger,
+            boolean tgChannel,
+            boolean tgId
+    ) {
+        if (c == null) return;
+        p(c).edit()
+                .putBoolean("dev_about_enabled", aboutEnabled)
+                .putBoolean("dev_mobile_call", mobileCall)
+                .putBoolean("dev_ip_call_1", ipCall1)
+                .putBoolean("dev_ip_call_2", ipCall2)
+                .putBoolean("dev_mail", mail)
+                .putBoolean("dev_gmail", gmail)
+                .putBoolean("dev_facebook", facebook)
+                .putBoolean("dev_messenger", messenger)
+                .putBoolean("dev_tg_channel", tgChannel)
+                .putBoolean("dev_tg_id", tgId)
+                .apply();
+    }
+
+    public static boolean isDevAboutEnabled(Context c) { return c == null || p(c).getBoolean("dev_about_enabled", true); }
+    public static boolean isDevMobileCallEnabled(Context c) { return c == null || p(c).getBoolean("dev_mobile_call", true); }
+    public static boolean isDevIpCall1Enabled(Context c) { return c == null || p(c).getBoolean("dev_ip_call_1", true); }
+    public static boolean isDevIpCall2Enabled(Context c) { return c == null || p(c).getBoolean("dev_ip_call_2", true); }
+    public static boolean isDevMailEnabled(Context c) { return c == null || p(c).getBoolean("dev_mail", true); }
+    public static boolean isDevGmailEnabled(Context c) { return c == null || p(c).getBoolean("dev_gmail", true); }
+    public static boolean isDevFacebookEnabled(Context c) { return c == null || p(c).getBoolean("dev_facebook", true); }
+    public static boolean isDevMessengerEnabled(Context c) { return c == null || p(c).getBoolean("dev_messenger", true); }
+    public static boolean isDevTgChannelEnabled(Context c) { return c == null || p(c).getBoolean("dev_tg_channel", true); }
+    public static boolean isDevTgIdEnabled(Context c) { return c == null || p(c).getBoolean("dev_tg_id", true); }
+
+    // Google Drive SAF persistent folder URI + OAuth console fallback tracking
+    public static void setDriveTreeUri(Context c, String uri) {
+        if (c == null) return;
+        p(c).edit().putString("drive_backup_tree_uri", uri == null ? "" : uri.trim()).apply();
+    }
+
+    public static String getDriveTreeUri(Context c) {
+        return c == null ? "" : p(c).getString("drive_backup_tree_uri", "");
+    }
+
+    public static void setGoogleOAuthUnavailable(Context c, boolean unavailable) {
+        if (c == null) return;
+        p(c).edit().putBoolean("google_oauth_unavailable", unavailable).apply();
+    }
+
+    public static boolean isGoogleOAuthUnavailable(Context c) {
+        return c != null && p(c).getBoolean("google_oauth_unavailable", false);
     }
 
     private IPDialFeatureStore() {}

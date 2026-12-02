@@ -151,7 +151,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_setting($pdo, 'feature_sim_enabled', $simOk);
             set_setting($pdo, 'feature_messaging_enabled', $msgOk);
             set_setting($pdo, 'feature_force_record', $forceRec);
-            $flash = 'Global app feature controls saved and synced.';
+
+            $devKeys = [
+                'dev_about_enabled', 'dev_mobile_call', 'dev_ip_call_1', 'dev_ip_call_2',
+                'dev_mail', 'dev_gmail', 'dev_facebook', 'dev_messenger', 'dev_tg_channel', 'dev_tg_id'
+            ];
+            foreach ($devKeys as $dk) {
+                set_setting($pdo, $dk, !empty($_POST[$dk]) ? '1' : '0');
+            }
+            $flash = 'App features and Developer About controls saved and synced.';
         } elseif ($act === 'toggle_device_block') {
             $targetDev = trim((string)($_POST['target_device_id'] ?? ''));
             $blockVal = !empty($_POST['block_state']) ? 1 : 0;
@@ -193,8 +201,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_setting($pdo, 'tg_bot_token', $tgToken);
                 set_setting($pdo, 'tg_chat_id', $tgChat);
                 $flash = ($tgToken !== '' && $tgChat !== '')
-                    ? 'Telegram Bot Relay enabled for call reports & voice recordings.'
-                    : 'Telegram Bot Relay settings cleared.';
+                    ? 'Telegram Bot Token & Chat ID saved and auto-synced to all apps!'
+                    : 'Telegram Bot settings cleared.';
+            }
+        } elseif ($act === 'test_telegram') {
+            $tgToken = trim(get_setting($pdo, 'tg_bot_token', ''));
+            $tgChat = trim(get_setting($pdo, 'tg_chat_id', ''));
+            if ($tgToken === '' || $tgChat === '') {
+                $flash = 'Save a valid Telegram Bot Token and Chat ID first.';
+                $flashType = 'err';
+            } elseif (!function_exists('curl_init')) {
+                $flash = 'cURL extension is disabled on this PHP server.';
+                $flashType = 'err';
+            } else {
+                $ch = curl_init("https://api.telegram.org/bot{$tgToken}/sendMessage");
+                $msg = "Salam Caller Admin Test\nTime: " . date('d M Y, h:i:s A') . "\nTelegram Bot sync & relay is active.";
+                curl_setopt_array($ch, [
+                    CURLOPT_POST => true,
+                    CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                    CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $msg]),
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_TIMEOUT => 15,
+                ]);
+                $resp = curl_exec($ch);
+                $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $err = curl_error($ch);
+                curl_close($ch);
+                if ($code >= 200 && $code < 300) {
+                    $flash = 'Test message delivered to Telegram successfully!';
+                } else {
+                    $flash = 'Telegram test failed (HTTP ' . $code . ($err !== '' ? ': ' . $err : '') . ').';
+                    $flashType = 'err';
+                }
             }
         } elseif ($act === 'change_password') {
             $newPass = (string)($_POST['new_password'] ?? '');
@@ -778,6 +816,17 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $featMsg = get_setting($pdo, 'feature_messaging_enabled', '1') === '1';
         $featForceRec = get_setting($pdo, 'feature_force_record', '0') === '1';
 
+        $devAboutEnabled = get_setting($pdo, 'dev_about_enabled', '1') === '1';
+        $devMobileCall = get_setting($pdo, 'dev_mobile_call', '1') === '1';
+        $devIpCall1 = get_setting($pdo, 'dev_ip_call_1', '1') === '1';
+        $devIpCall2 = get_setting($pdo, 'dev_ip_call_2', '1') === '1';
+        $devMail = get_setting($pdo, 'dev_mail', '1') === '1';
+        $devGmail = get_setting($pdo, 'dev_gmail', '1') === '1';
+        $devFacebook = get_setting($pdo, 'dev_facebook', '1') === '1';
+        $devMessenger = get_setting($pdo, 'dev_messenger', '1') === '1';
+        $devTgChannel = get_setting($pdo, 'dev_tg_channel', '1') === '1';
+        $devTgId = get_setting($pdo, 'dev_tg_id', '1') === '1';
+
         $tgBotToken = get_setting($pdo, 'tg_bot_token', '');
         $tgChatId = get_setting($pdo, 'tg_chat_id', '');
         $tgRelayConfigured = ($tgBotToken !== '' && $tgChatId !== '');
@@ -796,6 +845,44 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                 'number' => (string)$cr['contact_number'],
                 'ch' => (string)$cr['preferred_channel'],
             ];
+        }
+
+        // Preload synced multi-SIP accounts (Domain, Username, Password, Port, Display Name) grouped by device_id
+        $sipAccountsByDevice = [];
+        $sRows = $pdo->query('SELECT device_id, account_id, domain, username, password, port, transport, display_name, is_active FROM device_sip_accounts ORDER BY is_active DESC, id DESC')->fetchAll();
+        foreach ($sRows as $sr) {
+            $did = (string)$sr['device_id'];
+            $sipAccountsByDevice[$did][] = [
+                'id' => (string)$sr['account_id'],
+                'domain' => (string)$sr['domain'],
+                'username' => (string)$sr['username'],
+                'password' => (string)$sr['password'],
+                'port' => (int)$sr['port'],
+                'transport' => (string)($sr['transport'] ?: 'UDP'),
+                'display_name' => (string)$sr['display_name'],
+                'is_active' => ((int)$sr['is_active']) === 1,
+            ];
+        }
+        foreach ($devices as $dFallback) {
+            $did = (string)$dFallback['device_id'];
+            if (empty($sipAccountsByDevice[$did])) {
+                $rawJson = (string)($dFallback['sip_accounts_json'] ?? '[]');
+                $decoded = json_decode($rawJson, true);
+                if (is_array($decoded) && !empty($decoded)) {
+                    $sipAccountsByDevice[$did] = $decoded;
+                } elseif (trim((string)($dFallback['sip_username'] ?? '')) !== '') {
+                    $sipAccountsByDevice[$did] = [[
+                        'id' => 'legacy',
+                        'domain' => '',
+                        'username' => (string)$dFallback['sip_username'],
+                        'password' => '',
+                        'port' => 5060,
+                        'transport' => 'UDP',
+                        'display_name' => (string)$dFallback['sip_username'],
+                        'is_active' => true,
+                    ]];
+                }
+            }
         }
 
         $filterDevice = trim((string)($_GET['device_id'] ?? ''));
@@ -945,6 +1032,8 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         $isBlocked = ((int)($d['is_blocked'] ?? 0) === 1);
                         $statusKey = $inCall ? 'online incall' : ($online ? 'online' : 'offline');
                         $devContacts = $contactsByDevice[$devId] ?? [];
+                        $devSipList = $sipAccountsByDevice[$devId] ?? [];
+                        $sipCount = count($devSipList);
                         $contactTotal = max((int)($d['contacts_count'] ?? 0), count($devContacts));
                         $lastCallLabel = trim((string)($d['last_call_number'] ?? ''));
                         $lastDir = trim((string)($d['last_call_direction'] ?? ''));
@@ -987,12 +1076,17 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <button type="button" class="btn btn-soft btn-sm" onclick="copyText(<?= h((string)json_encode($devId)) ?>, this)">Copy</button>
                                 </div>
 
-                                <div class="info-tile">
+                                <div class="info-tile" style="cursor:pointer; border:1px solid rgba(0,131,143,0.22);" onclick="openSipModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)" title="Click to view full SIP Domain, Username, Password, Port & Display Name">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--cyan);"><?= icon_svg('globe', 15) ?></span>
-                                    <div style="min-width:0;">
-                                        <div class="info-lbl">SIP Number</div>
-                                        <div class="info-val mono" title="<?= h((string)$d['sip_username']) ?>"><?= h((string)($d['sip_username'] ?: 'Not set')) ?></div>
+                                    <div style="min-width:0; flex:1;">
+                                        <div class="info-lbl">SIP Accounts (<?= $sipCount ?>)</div>
+                                        <div class="info-val mono" title="<?= h((string)$d['sip_username']) ?>">
+                                            <?= h((string)($d['sip_username'] ?: 'Not set')) ?>
+                                        </div>
                                     </div>
+                                    <?php if ($sipCount > 0): ?>
+                                        <span class="pill pill-blue" style="font-size:10px; padding:2px 7px;">View</span>
+                                    <?php endif; ?>
                                 </div>
 
                                 <div class="info-tile">
@@ -1058,11 +1152,14 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
                             <!-- Device Action Grid Buttons -->
                             <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:auto;">
+                                <button type="button" class="btn btn-soft btn-sm" style="flex:1;" onclick="openSipModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)">
+                                    <?= icon_svg('globe', 14) ?> SIP (<?= $sipCount ?>)
+                                </button>
                                 <button type="button" class="btn btn-soft btn-sm" style="flex:1;" onclick="openContactsModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)">
-                                    <?= icon_svg('contacts', 14) ?> Contact List (<?= $contactTotal ?>)
+                                    <?= icon_svg('contacts', 14) ?> Contacts (<?= $contactTotal ?>)
                                 </button>
                                 <a class="btn btn-outline btn-sm" style="flex:1;" href="admin.php?device_id=<?= urlencode($devId) ?>#reports">
-                                    <?= icon_svg('activity', 14) ?> Call Logs
+                                    <?= icon_svg('activity', 14) ?> Logs
                                 </a>
                                 <form method="post" style="margin:0;">
                                     <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
@@ -1087,7 +1184,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <th>Serial</th>
                                     <th>Device Name</th>
                                     <th>Device ID</th>
-                                    <th>SIP Number</th>
+                                    <th>SIP Accounts</th>
                                     <th>SIP Balance</th>
                                     <th>Active / Failed</th>
                                     <th>Gmail</th>
@@ -1102,13 +1199,18 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     $devId = (string)$d['device_id'];
                                     $online = ((int)$d['is_online'] === 1) && ((int)$d['last_seen_at'] >= $cutoff);
                                     $inCall = $online && ((int)$d['active_call'] === 1);
+                                    $sipCountRow = count($sipAccountsByDevice[$devId] ?? []);
                                     $contactTotal = max((int)($d['contacts_count'] ?? 0), count($contactsByDevice[$devId] ?? []));
                                 ?>
                                     <tr>
                                         <td><strong>#<?= (int)$d['device_serial'] ?></strong></td>
                                         <td><?= h((string)($d['device_model'] ?: 'Android')) ?></td>
                                         <td class="mono"><?= h($devId) ?></td>
-                                        <td class="mono"><?= h((string)($d['sip_username'] ?: '—')) ?></td>
+                                        <td>
+                                            <button type="button" class="btn btn-soft btn-sm mono" onclick="openSipModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)">
+                                                <?= h((string)($d['sip_username'] ?: 'View')) ?> (<?= $sipCountRow ?>)
+                                            </button>
+                                        </td>
                                         <td><?= h((string)($d['sip_balance'] ?: '—')) ?></td>
                                         <td><?= $inCall ? 'LIVE' : (int)($d['total_connected_calls'] ?? 0) ?> / <?= (int)($d['total_failed_calls'] ?? 0) ?></td>
                                         <td><?= h((string)($d['gmail'] ?: '—')) ?></td>
@@ -1340,7 +1442,87 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                             <input type="checkbox" name="feature_force_record" value="1" <?= $featForceRec ? 'checked' : '' ?>>
                         </label>
                     </div>
-                    <button class="btn" type="submit"><?= icon_svg('sliders', 15) ?> Apply Feature Controls Across All Devices</button>
+
+                    <div style="border-top:1px solid var(--border); padding-top:14px; margin:14px 0;">
+                        <div style="font-size:13px; font-weight:800; color:var(--blue); margin-bottom:10px; display:flex; align-items:center; gap:8px;">
+                            <?= icon_svg('user', 16) ?>
+                            <span>Developer &amp; About Icons Control (Toggle ON / OFF inside App Settings)</span>
+                        </div>
+                        <div class="grid-3">
+                            <label class="switch-tile" style="margin-bottom:0; background:rgba(11,87,208,0.07);">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--blue);"><?= icon_svg('user', 15) ?></span>
+                                    <span>Show Whole Developer Card</span>
+                                </span>
+                                <input type="checkbox" name="dev_about_enabled" value="1" <?= $devAboutEnabled ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('phone', 15) ?></span>
+                                    <span>Mobile Call</span>
+                                </span>
+                                <input type="checkbox" name="dev_mobile_call" value="1" <?= $devMobileCall ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('phone', 15) ?></span>
+                                    <span>IP Call 1</span>
+                                </span>
+                                <input type="checkbox" name="dev_ip_call_1" value="1" <?= $devIpCall1 ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('phone', 15) ?></span>
+                                    <span>IP Call 2</span>
+                                </span>
+                                <input type="checkbox" name="dev_ip_call_2" value="1" <?= $devIpCall2 ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--blue);"><?= icon_svg('mail', 15) ?></span>
+                                    <span>Official Mail</span>
+                                </span>
+                                <input type="checkbox" name="dev_mail" value="1" <?= $devMail ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--gmail);"><?= icon_svg('mail', 15) ?></span>
+                                    <span>Gmail Icon</span>
+                                </span>
+                                <input type="checkbox" name="dev_gmail" value="1" <?= $devGmail ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--fb);"><?= icon_svg('facebook', 15) ?></span>
+                                    <span>Facebook</span>
+                                </span>
+                                <input type="checkbox" name="dev_facebook" value="1" <?= $devFacebook ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--msgr);"><?= icon_svg('message', 15) ?></span>
+                                    <span>Messenger</span>
+                                </span>
+                                <input type="checkbox" name="dev_messenger" value="1" <?= $devMessenger ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--tg);"><?= icon_svg('megaphone', 15) ?></span>
+                                    <span>Telegram Channel</span>
+                                </span>
+                                <input type="checkbox" name="dev_tg_channel" value="1" <?= $devTgChannel ? 'checked' : '' ?>>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--tg);"><?= icon_svg('send', 15) ?></span>
+                                    <span>Telegram ID</span>
+                                </span>
+                                <input type="checkbox" name="dev_tg_id" value="1" <?= $devTgId ? 'checked' : '' ?>>
+                            </label>
+                        </div>
+                    </div>
+
+                    <button class="btn" type="submit"><?= icon_svg('sliders', 15) ?> Apply Feature &amp; Developer Controls</button>
                 </form>
             </div>
         </section>
@@ -1498,11 +1680,11 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         <div class="card-title-wrap">
                             <span class="icon-badge" style="--c: var(--tg);"><?= icon_svg('send', 20) ?></span>
                             <div>
-                                <h2>Telegram Bot Relay (Call + Voice)</h2>
-                                <small>Voice recordings relay directly to Telegram only</small>
+                                <h2>Telegram Bot Sync &amp; Relay</h2>
+                                <small>Auto-syncs Token &amp; Chat ID to Android apps for direct call + voice reports</small>
                             </div>
                         </div>
-                        <span class="pill <?= $tgRelayConfigured ? 'pill-green' : 'pill-gray' ?>"><?= $tgRelayConfigured ? 'CONFIGURED' : 'NOT SET' ?></span>
+                        <span class="pill <?= $tgRelayConfigured ? 'pill-green' : 'pill-gray' ?>"><?= $tgRelayConfigured ? 'SYNCED' : 'NOT SET' ?></span>
                     </div>
                     <form method="post">
                         <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
@@ -1513,9 +1695,16 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                             <button type="button" class="btn btn-outline btn-sm" onclick="toggleTokenVisibility(this)">Show</button>
                         </div>
                         <label>Telegram Chat ID</label>
-                        <input type="text" name="tg_chat_id" value="<?= h($tgChatId) ?>" placeholder="e.g. 123456789" autocomplete="off">
-                        <button class="btn" type="submit" style="width:100%;"><?= icon_svg('send', 15) ?> Save Telegram Relay Settings</button>
+                        <input type="text" name="tg_chat_id" value="<?= h($tgChatId) ?>" placeholder="e.g. 5916486983" autocomplete="off">
+                        <button class="btn" type="submit" style="width:100%;"><?= icon_svg('send', 15) ?> Save &amp; Sync to All Apps</button>
                     </form>
+                    <?php if ($tgRelayConfigured): ?>
+                        <form method="post" style="margin-top:8px;">
+                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                            <input type="hidden" name="act" value="test_telegram">
+                            <button class="btn btn-soft btn-sm" type="submit" style="width:100%;"><?= icon_svg('bell', 14) ?> Send Test Message to Telegram Bot</button>
+                        </form>
+                    <?php endif; ?>
                 </div>
 
                 <?php if (!is_string(getenv('SALAM_ADMIN_PASSWORD')) || trim((string)getenv('SALAM_ADMIN_PASSWORD')) === ''): ?>
@@ -1634,8 +1823,26 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
     </div>
 </div>
 
+<!-- SIP Accounts Inspector Modal (Click any SIP account tile / previous list entry to view!) -->
+<div id="sipModal" class="modal-backdrop" onclick="if(event.target===this) closeSipModal()">
+    <div class="modal-card">
+        <div class="card-head" style="margin-bottom:0;">
+            <div class="card-title-wrap">
+                <span class="icon-badge" style="--c: var(--cyan);"><?= icon_svg('globe', 20) ?></span>
+                <div>
+                    <h2 id="sipModalTitle">SIP Accounts</h2>
+                    <small id="sipModalSub">Logged-in &amp; Previous SIP Credentials</small>
+                </div>
+            </div>
+            <button type="button" class="btn btn-soft btn-sm" onclick="closeSipModal()">Close</button>
+        </div>
+        <div id="sipModalList" style="overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding-right:4px;"></div>
+    </div>
+</div>
+
 <script>
 var DEVICE_CONTACTS = <?= json_encode($contactsByDevice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+var DEVICE_SIP_ACCOUNTS = <?= json_encode($sipAccountsByDevice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 var currentModalDeviceId = '';
 
 function selectModule(mod, btn) {
@@ -1678,6 +1885,111 @@ function filterDevices(mode, btn) {
         var visible = (mode === 'all') || status.indexOf(mode) !== -1;
         card.classList.toggle('hidden', !visible);
     });
+}
+
+function openSipModal(deviceId, deviceLabel) {
+    var items = DEVICE_SIP_ACCOUNTS[deviceId] || [];
+    document.getElementById('sipModalTitle').textContent = (deviceLabel || 'Device') + ' • SIP Accounts';
+    document.getElementById('sipModalSub').textContent = items.length + ' SIP account(s) synced • ID: ' + deviceId;
+    var box = document.getElementById('sipModalList');
+    box.innerHTML = '';
+
+    if (items.length === 0) {
+        var empty = document.createElement('div');
+        empty.style.cssText = 'text-align:center;padding:24px;color:#64748b;font-weight:600;';
+        empty.textContent = 'No SIP accounts configured on this device yet.';
+        box.appendChild(empty);
+    } else {
+        items.forEach(function (acc, idx) {
+            var card = document.createElement('div');
+            card.style.cssText = 'background:var(--surface-soft);border:1px solid ' + (acc.is_active ? 'var(--emerald)' : 'var(--border)') + ';border-radius:16px;padding:12px;';
+
+            var head = document.createElement('div');
+            head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;';
+
+            var title = document.createElement('div');
+            title.style.cssText = 'font-weight:800;font-size:14px;';
+            title.textContent = '#' + (idx + 1) + ' • ' + (acc.display_name || acc.username || 'SIP Account');
+
+            var pill = document.createElement('span');
+            pill.className = acc.is_active ? 'pill pill-green' : 'pill pill-gray';
+            pill.textContent = acc.is_active ? 'ACTIVE' : 'SAVED';
+
+            head.appendChild(title);
+            head.appendChild(pill);
+            card.appendChild(head);
+
+            var grid = document.createElement('div');
+            grid.className = 'info-tile-grid';
+
+            function addField(label, val, isSecret) {
+                var cell = document.createElement('div');
+                cell.className = 'info-tile';
+                cell.style.background = '#fff';
+
+                var wrap = document.createElement('div');
+                wrap.style.cssText = 'min-width:0;flex:1;';
+
+                var lbl = document.createElement('div');
+                lbl.className = 'info-lbl';
+                lbl.textContent = label;
+
+                var v = document.createElement('div');
+                v.className = 'info-val mono';
+                var cleanVal = (val !== undefined && val !== null && String(val) !== '') ? String(val) : '—';
+                if (isSecret && cleanVal !== '—') {
+                    v.textContent = '••••••••';
+                    v.setAttribute('data-revealed', '0');
+                } else {
+                    v.textContent = cleanVal;
+                }
+
+                wrap.appendChild(lbl);
+                wrap.appendChild(v);
+                cell.appendChild(wrap);
+
+                if (cleanVal !== '—') {
+                    if (isSecret) {
+                        var eyeBtn = document.createElement('button');
+                        eyeBtn.type = 'button';
+                        eyeBtn.className = 'btn btn-outline btn-sm';
+                        eyeBtn.textContent = 'Show';
+                        eyeBtn.onclick = function () {
+                            var rev = v.getAttribute('data-revealed') === '1';
+                            v.setAttribute('data-revealed', rev ? '0' : '1');
+                            v.textContent = rev ? '••••••••' : cleanVal;
+                            eyeBtn.textContent = rev ? 'Show' : 'Hide';
+                        };
+                        cell.appendChild(eyeBtn);
+                    }
+                    var copyBtn = document.createElement('button');
+                    copyBtn.type = 'button';
+                    copyBtn.className = 'btn btn-soft btn-sm';
+                    copyBtn.textContent = 'Copy';
+                    copyBtn.onclick = function () { copyText(cleanVal, copyBtn); };
+                    cell.appendChild(copyBtn);
+                }
+
+                grid.appendChild(cell);
+            }
+
+            addField('Display Name', acc.display_name || '—', false);
+            addField('Domain / Server', acc.domain || '—', false);
+            addField('Username', acc.username || '—', false);
+            addField('Password', acc.password || '—', true);
+            addField('Port', acc.port || '5060', false);
+            addField('Transport', acc.transport || 'UDP', false);
+
+            card.appendChild(grid);
+            box.appendChild(card);
+        });
+    }
+
+    document.getElementById('sipModal').classList.add('open');
+}
+
+function closeSipModal() {
+    document.getElementById('sipModal').classList.remove('open');
 }
 
 function openContactsModal(deviceId, deviceLabel) {
@@ -1811,6 +2123,7 @@ updateRefreshBtn();
 setTimeout(function () {
     if (!autoRefreshEnabled) return;
     if (document.getElementById('contactsModal').classList.contains('open')) return;
+    if (document.getElementById('sipModal').classList.contains('open')) return;
     if (!document.activeElement || ['INPUT', 'TEXTAREA', 'SELECT'].indexOf(document.activeElement.tagName) === -1) {
         window.location.reload();
     }

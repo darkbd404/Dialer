@@ -1,13 +1,17 @@
 package com.example;
 
 import android.accounts.Account;
+import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import com.google.android.gms.auth.GoogleAuthUtil;
 import com.google.android.gms.auth.UserRecoverableAuthException;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
@@ -46,6 +50,8 @@ public final class IPDialGoogleDriveBackup {
         void onAuthorized(String accessToken, String email, String displayName);
         void onResolutionRequired(PendingIntent pendingIntent);
         default void onResolutionIntentRequired(Intent intent) {}
+        default void onFallbackAccountPickerRequired(Intent chooserIntent) {}
+        default void onManualEmailFallbackNeeded() {}
         void onError(String message);
     }
 
@@ -71,16 +77,78 @@ public final class IPDialGoogleDriveBackup {
         return null;
     }
 
-    public static void authorizeDrive(final Context context, final AuthCallback callback) {
-        if (context == null) {
-            postError(callback, "Missing context for Google Drive authorization");
+    public static boolean isConsoleUnregisteredError(Throwable e) {
+        if (e == null) return false;
+        if (e instanceof ApiException) {
+            int code = ((ApiException) e).getStatusCode();
+            if (code == 8 || code == 10 || code == 16 || code == 12500 || code == 28444) {
+                return true;
+            }
+        }
+        String msg = e.getMessage();
+        if (msg == null) return false;
+        String upper = msg.toUpperCase(Locale.US);
+        return upper.contains("UNREGISTERED_ON_API_CONSOLE")
+                || upper.contains("DEVELOPER_ERROR")
+                || upper.contains("API_NOT_CONNECTED")
+                || upper.contains("SIGN_IN_FAILED");
+    }
+
+    private static void launchAccountChooserFallback(Context context, AuthCallback callback) {
+        String savedEmail = IPDialFeatureStore.getGoogleEmail(context);
+        if (savedEmail != null && !savedEmail.trim().isEmpty()) {
+            postOnMain(() -> callback.onAuthorized("", savedEmail, IPDialFeatureStore.getGoogleName(context)));
             return;
         }
+        try {
+            Intent chooser = AccountManager.newChooseAccountIntent(
+                    null,
+                    null,
+                    new String[]{"com.google"},
+                    null,
+                    null,
+                    null,
+                    null
+            );
+            if (chooser != null) {
+                postOnMain(() -> callback.onFallbackAccountPickerRequired(chooser));
+                return;
+            }
+        } catch (Exception ignored) {}
+        postOnMain(callback::onManualEmailFallbackNeeded);
+    }
+
+    public static void handleSystemAccountChooserResult(Context context, Intent data, AuthCallback callback) {
+        if (context == null || data == null) {
+            postOnMain(callback::onManualEmailFallbackNeeded);
+            return;
+        }
+        String accountName = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
+        if (accountName != null && !accountName.trim().isEmpty()) {
+            String clean = accountName.trim();
+            IPDialFeatureStore.setGoogleAccount(context, clean, "");
+            postOnMain(() -> callback.onAuthorized("", clean, ""));
+        } else {
+            postOnMain(callback::onManualEmailFallbackNeeded);
+        }
+    }
+
+    public static void authorizeDrive(final Context context, final AuthCallback callback) {
+        if (context == null) {
+            postError(callback, "Missing context for Google Drive backup");
+            return;
+        }
+
+        // If this APK build already saw UNREGISTERED_ON_API_CONSOLE, skip Play Services OAuth cleanly
+        // and use the native Google Account chooser + SAF Drive Folder / Document Picker without errors.
+        if (IPDialFeatureStore.isGoogleOAuthUnavailable(context)) {
+            launchAccountChooserFallback(context, callback);
+            return;
+        }
+
         int gmsStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context);
         if (gmsStatus != ConnectionResult.SUCCESS) {
-            postError(callback, "Google Play Services unavailable (" +
-                    GoogleApiAvailability.getInstance().getErrorString(gmsStatus) +
-                    "). Use 'Save to Drive (Picker)' instead.");
+            launchAccountChooserFallback(context, callback);
             return;
         }
 
@@ -95,10 +163,25 @@ public final class IPDialGoogleDriveBackup {
                             : Identity.getAuthorizationClient(context);
 
             client.authorize(reqBuilder.build())
-                    .addOnSuccessListener(result -> handleAuthorizationResult(context, result, callback))
-                    .addOnFailureListener(e -> tryLegacyGoogleSignInFallback(context, activity, e, callback));
+                    .addOnSuccessListener(result -> {
+                        IPDialFeatureStore.setGoogleOAuthUnavailable(context, false);
+                        handleAuthorizationResult(context, result, callback);
+                    })
+                    .addOnFailureListener(e -> {
+                        if (isConsoleUnregisteredError(e)) {
+                            IPDialFeatureStore.setGoogleOAuthUnavailable(context, true);
+                            launchAccountChooserFallback(context, callback);
+                        } else {
+                            tryLegacyGoogleSignInFallback(context, activity, e, callback);
+                        }
+                    });
         } catch (Exception e) {
-            tryLegacyGoogleSignInFallback(context, activity, e, callback);
+            if (isConsoleUnregisteredError(e)) {
+                IPDialFeatureStore.setGoogleOAuthUnavailable(context, true);
+                launchAccountChooserFallback(context, callback);
+            } else {
+                tryLegacyGoogleSignInFallback(context, activity, e, callback);
+            }
         }
     }
 
@@ -128,7 +211,12 @@ public final class IPDialGoogleDriveBackup {
             }
         } catch (Exception ignored) {}
 
-        postError(callback, formatAuthError(primaryError));
+        if (isConsoleUnregisteredError(primaryError)) {
+            IPDialFeatureStore.setGoogleOAuthUnavailable(context, true);
+            launchAccountChooserFallback(context, callback);
+        } else {
+            postError(callback, formatAuthError(primaryError));
+        }
     }
 
     public static void handleResolutionResult(Context context, Intent data, AuthCallback callback) {
@@ -138,9 +226,15 @@ public final class IPDialGoogleDriveBackup {
                     ? Identity.getAuthorizationClient(activity)
                     : Identity.getAuthorizationClient(context))
                     .getAuthorizationResultFromIntent(data);
+            IPDialFeatureStore.setGoogleOAuthUnavailable(context, false);
             handleAuthorizationResult(context, result, callback);
         } catch (Exception e) {
-            postError(callback, formatAuthError(e));
+            if (isConsoleUnregisteredError(e)) {
+                IPDialFeatureStore.setGoogleOAuthUnavailable(context, true);
+                launchAccountChooserFallback(context, callback);
+            } else {
+                postError(callback, formatAuthError(e));
+            }
         }
     }
 
@@ -149,12 +243,17 @@ public final class IPDialGoogleDriveBackup {
             GoogleSignInAccount account = GoogleSignIn.getSignedInAccountFromIntent(data)
                     .getResult(ApiException.class);
             if (account == null || account.getAccount() == null) {
-                postError(callback, "Google account selection was incomplete.");
+                launchAccountChooserFallback(context, callback);
                 return;
             }
             fetchTokenForGoogleAccount(context, account, callback);
         } catch (Exception e) {
-            postError(callback, formatAuthError(e));
+            if (isConsoleUnregisteredError(e)) {
+                IPDialFeatureStore.setGoogleOAuthUnavailable(context, true);
+                launchAccountChooserFallback(context, callback);
+            } else {
+                postError(callback, formatAuthError(e));
+            }
         }
     }
 
@@ -167,7 +266,7 @@ public final class IPDialGoogleDriveBackup {
             try {
                 Account androidAccount = account.getAccount();
                 if (androidAccount == null) {
-                    postError(callback, "Google account unavailable. Please choose an account again.");
+                    launchAccountChooserFallback(context, callback);
                     return;
                 }
                 String scopes = "oauth2:" + SCOPE_DRIVE_FILE + " " + SCOPE_EMAIL + " " + SCOPE_PROFILE;
@@ -180,6 +279,7 @@ public final class IPDialGoogleDriveBackup {
                     IPDialFeatureStore.setGoogleAccount(context, "Google Drive Connected", name);
                     email = "Google Drive Connected";
                 }
+                IPDialFeatureStore.setGoogleOAuthUnavailable(context, false);
                 final String finalEmail = email;
                 final String finalName = name;
                 postOnMain(() -> callback.onAuthorized(token, finalEmail, finalName));
@@ -188,32 +288,42 @@ public final class IPDialGoogleDriveBackup {
                 if (recoverIntent != null) {
                     postOnMain(() -> callback.onResolutionIntentRequired(recoverIntent));
                 } else {
-                    postError(callback, "Google Drive permission required.");
+                    launchAccountChooserFallback(context, callback);
                 }
             } catch (Exception e) {
-                postError(callback, formatAuthError(e));
+                if (isConsoleUnregisteredError(e)) {
+                    IPDialFeatureStore.setGoogleOAuthUnavailable(context, true);
+                    String fallbackEmail = account.getEmail() != null ? account.getEmail() : "";
+                    if (!fallbackEmail.isEmpty()) {
+                        IPDialFeatureStore.setGoogleAccount(context, fallbackEmail,
+                                account.getDisplayName() != null ? account.getDisplayName() : "");
+                        postOnMain(() -> callback.onAuthorized("", fallbackEmail,
+                                account.getDisplayName() != null ? account.getDisplayName() : ""));
+                    } else {
+                        launchAccountChooserFallback(context, callback);
+                    }
+                } else {
+                    postError(callback, formatAuthError(e));
+                }
             }
         }, "GDRIVE-LEGACY-TOKEN").start();
     }
 
     private static String formatAuthError(Throwable e) {
+        if (isConsoleUnregisteredError(e)) {
+            return "Using Android Drive Picker & system Google account mode.";
+        }
         if (e instanceof ApiException) {
             int code = ((ApiException) e).getStatusCode();
-            if (code == 10 || code == 16 || code == 28444) {
-                return "OAuth client not registered for this APK signature (code " + code + "). Use 'Save via Drive Picker' to save directly to Google Drive.";
-            }
             if (code == 12501 || code == 13) {
                 return "Google sign-in cancelled.";
             }
             if (code == 7) {
                 return "Network error while contacting Google. Check internet connection.";
             }
-            if (code == 12500) {
-                return "Google sign-in failed (code 12500). Ensure a Google account is signed in on this device or use 'Save via Drive Picker'.";
-            }
         }
         String msg = e != null ? e.getMessage() : null;
-        return (msg == null || msg.trim().isEmpty()) ? "Google authorization failed" : msg;
+        return (msg == null || msg.trim().isEmpty()) ? "Google backup requires Drive folder selection" : msg;
     }
 
     private static void handleAuthorizationResult(final Context context,
@@ -225,7 +335,7 @@ public final class IPDialGoogleDriveBackup {
         }
         final String token = result.getAccessToken();
         if (token == null || token.trim().isEmpty()) {
-            postError(callback, "Missing Google Drive access token");
+            launchAccountChooserFallback(context, callback);
             return;
         }
         new Thread(() -> {
@@ -252,6 +362,7 @@ public final class IPDialGoogleDriveBackup {
 
     public static void signOut(Context context) {
         IPDialFeatureStore.clearGoogleAccount(context);
+        IPDialFeatureStore.setDriveTreeUri(context, "");
         try {
             GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                     .requestEmail()
@@ -260,14 +371,66 @@ public final class IPDialGoogleDriveBackup {
         } catch (Exception ignored) {}
     }
 
+    public static void uploadRecordingToTreeUri(
+            final Context context,
+            final Uri treeUri,
+            final File file,
+            final UploadCallback callback
+    ) {
+        if (context == null || treeUri == null || file == null || !file.exists()) {
+            postUploadError(callback, "Missing Drive backup folder or recording file");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                ContentResolver cr = context.getContentResolver();
+                String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+                String mime = file.getName().toLowerCase(Locale.US).endsWith(".wav")
+                        ? "audio/wav" : "audio/mp4";
+                Uri created = DocumentsContract.createDocument(cr, parentDocUri, mime, file.getName());
+                if (created == null) {
+                    throw new Exception("Unable to create file in selected folder");
+                }
+                try (OutputStream out = cr.openOutputStream(created);
+                     FileInputStream inp = new FileInputStream(file)) {
+                    if (out == null) throw new Exception("Cannot open destination stream");
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = inp.read(buf)) > 0) {
+                        out.write(buf, 0, len);
+                    }
+                    out.flush();
+                }
+                postOnMain(() -> callback.onSuccess(file.getName(), created.toString()));
+            } catch (Exception e) {
+                postUploadError(callback, e.getMessage() == null ? "Folder backup failed" : e.getMessage());
+            }
+        }, "GDRIVE-SAF-TREE").start();
+    }
+
     public static void uploadRecording(final Context context, final File file, final UploadCallback callback) {
         if (file == null || !file.exists()) {
             postUploadError(callback, "Recording file missing");
             return;
         }
+        String treeStr = IPDialFeatureStore.getDriveTreeUri(context);
+        if (IPDialFeatureStore.isGoogleOAuthUnavailable(context) && !treeStr.isEmpty()) {
+            uploadRecordingToTreeUri(context, Uri.parse(treeStr), file, callback);
+            return;
+        }
         authorizeDrive(context, new AuthCallback() {
             @Override
             public void onAuthorized(final String accessToken, String email, String displayName) {
+                if (accessToken == null || accessToken.trim().isEmpty()) {
+                    String savedTree = IPDialFeatureStore.getDriveTreeUri(context);
+                    if (!savedTree.isEmpty()) {
+                        uploadRecordingToTreeUri(context, Uri.parse(savedTree), file, callback);
+                    } else {
+                        postUploadError(callback, "PICK_DRIVE_FOLDER");
+                    }
+                    return;
+                }
                 new Thread(() -> {
                     try {
                         String folderId = findOrCreateFolder(accessToken, DRIVE_FOLDER_NAME);
@@ -281,12 +444,22 @@ public final class IPDialGoogleDriveBackup {
 
             @Override
             public void onResolutionRequired(PendingIntent pendingIntent) {
-                postUploadError(callback, "Please sign in with Google Drive in Settings first");
+                postUploadError(callback, "PICK_DRIVE_FOLDER");
             }
 
             @Override
             public void onResolutionIntentRequired(Intent intent) {
-                postUploadError(callback, "Please sign in with Google Drive in Settings first");
+                postUploadError(callback, "PICK_DRIVE_FOLDER");
+            }
+
+            @Override
+            public void onFallbackAccountPickerRequired(Intent chooserIntent) {
+                postUploadError(callback, "PICK_DRIVE_FOLDER");
+            }
+
+            @Override
+            public void onManualEmailFallbackNeeded() {
+                postUploadError(callback, "PICK_DRIVE_FOLDER");
             }
 
             @Override

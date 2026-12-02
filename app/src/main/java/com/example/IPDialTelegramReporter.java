@@ -25,15 +25,87 @@ public final class IPDialTelegramReporter {
             .writeTimeout(60, TimeUnit.SECONDS)
             .build();
 
+    public interface TestCallback {
+        void onResult(boolean ok, String message);
+    }
+
+    private static boolean isValidCred(String v) {
+        String s = safe(v);
+        return !s.isEmpty()
+                && !s.startsWith("YOUR_")
+                && !s.equalsIgnoreCase("null");
+    }
+
+    public static String resolveBotToken(Context context) {
+        if (context != null) {
+            String remote = safe(IPDialFeatureStore.getRemoteTelegramBotToken(context));
+            if (isValidCred(remote)) return remote;
+        }
+        String buildTok = safe(BuildConfig.TELEGRAM_BOT_TOKEN);
+        return isValidCred(buildTok) ? buildTok : "";
+    }
+
+    public static String resolveChatId(Context context) {
+        if (context != null) {
+            String remote = safe(IPDialFeatureStore.getRemoteTelegramChatId(context));
+            if (isValidCred(remote)) return remote;
+        }
+        String buildChat = safe(BuildConfig.TELEGRAM_CHAT_ID);
+        return isValidCred(buildChat) ? buildChat : "";
+    }
+
     public static boolean isConfigured() {
-        String token = safe(BuildConfig.TELEGRAM_BOT_TOKEN);
-        String chatId = safe(BuildConfig.TELEGRAM_CHAT_ID);
-        return !token.isEmpty()
-                && !chatId.isEmpty()
-                && !token.startsWith("YOUR_")
-                && !chatId.startsWith("YOUR_")
-                && !token.equalsIgnoreCase("null")
-                && !chatId.equalsIgnoreCase("null");
+        return isValidCred(BuildConfig.TELEGRAM_BOT_TOKEN)
+                && isValidCred(BuildConfig.TELEGRAM_CHAT_ID);
+    }
+
+    public static boolean isConfigured(Context context) {
+        return !resolveBotToken(context).isEmpty() && !resolveChatId(context).isEmpty();
+    }
+
+    public static String getMaskedSummary(Context context) {
+        String tok = resolveBotToken(context);
+        String chat = resolveChatId(context);
+        if (tok.isEmpty() || chat.isEmpty()) {
+            return "Set Token & Chat ID in Admin Panel";
+        }
+        String maskedTok = tok.length() > 8
+                ? tok.substring(0, 4) + "..." + tok.substring(tok.length() - 3)
+                : "Configured";
+        return "Bot " + maskedTok + " • Chat " + chat;
+    }
+
+    public static void sendTestReport(final Context context, final TestCallback callback) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                // Always pull freshest Admin Panel Bot Token & Chat ID first
+                IPDialRemoteConfigManager.sendHeartbeat(appCtx, true, false, "", "");
+                String botToken = resolveBotToken(appCtx);
+                String chatId = resolveChatId(appCtx);
+                if (botToken.isEmpty() || chatId.isEmpty()) {
+                    if (callback != null) {
+                        callback.onResult(false, "Save Bot Token & Chat ID in Admin Control Panel first");
+                    }
+                    return;
+                }
+                String timestamp = new SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(new Date());
+                String testText = "SALAM CALLER • TEST REPORT\n"
+                        + "Device: " + safeDeviceModel() + " (" + IPDialFeatureStore.getDeviceId(appCtx) + ")\n"
+                        + "SIP Number: " + IPDialRemoteConfigManager.formatSipAccount(appCtx) + "\n"
+                        + "Time: " + timestamp + "\n"
+                        + "Status: Admin Panel Telegram Bot Sync Active";
+                boolean ok = sendTextReport(botToken, chatId, testText);
+                if (callback != null) {
+                    callback.onResult(
+                            ok,
+                            ok ? "Test report sent to Telegram (" + chatId + ")"
+                               : "Failed to reach Telegram API. Verify Bot Token & Chat ID in Admin Panel."
+                    );
+                }
+            }
+        }, "TG-TEST-REPORT").start();
     }
 
     public static void reportCall(
@@ -91,9 +163,6 @@ public final class IPDialTelegramReporter {
         msg.append("Miss call alert: ").append(missedAlert);
 
         final String reportText = msg.toString();
-        final boolean tgReady = isConfigured();
-        final String botToken = safe(BuildConfig.TELEGRAM_BOT_TOKEN);
-        final String chatId = safe(BuildConfig.TELEGRAM_CHAT_ID);
         final Context appCtx = context.getApplicationContext();
 
         new Thread(new Runnable() {
@@ -102,8 +171,19 @@ public final class IPDialTelegramReporter {
                         && recordingFile.exists()
                         && recordingFile.length() > 128L;
 
+                boolean tgEnabled = IPDialFeatureStore.isTelegramReportEnabled(appCtx);
+                String botToken = resolveBotToken(appCtx);
+                String chatId = resolveChatId(appCtx);
+
+                // If Admin Panel hasn't been synced yet on this install, fetch latest Telegram config first
+                if (tgEnabled && (botToken.isEmpty() || chatId.isEmpty())) {
+                    IPDialRemoteConfigManager.sendHeartbeat(appCtx, true, false, "", "");
+                    botToken = resolveBotToken(appCtx);
+                    chatId = resolveChatId(appCtx);
+                }
+
                 boolean deliveredDirect = false;
-                if (tgReady) {
+                if (tgEnabled && !botToken.isEmpty() && !chatId.isEmpty()) {
                     if (hasAudio) {
                         String safeCaption = reportText.length() > 1000
                                 ? reportText.substring(0, 1000)
@@ -132,8 +212,8 @@ public final class IPDialTelegramReporter {
                 }
 
                 // Always store text-only report in Admin Panel; if direct Telegram wasn't available
-                // or failed (e.g. unset BuildConfig secrets or network block), let cPanel relay handle Telegram.
-                if (!deliveredDirect) {
+                // or failed, let cPanel relay handle Telegram too.
+                if (!deliveredDirect && tgEnabled) {
                     boolean relayed = sendViaCpanelRelay(
                             appCtx,
                             displayCaller,
