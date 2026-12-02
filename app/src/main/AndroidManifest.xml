@@ -63,7 +63,7 @@
         <service
             android:name=".IPDialBackgroundService"
             android:exported="false"
-            android:foregroundServiceType="phoneCall|dataSync" />
+            android:foregroundServiceType="phoneCall|dataSync|microphone" />
 
         <service
             android:name=".IPDialConnectionService"

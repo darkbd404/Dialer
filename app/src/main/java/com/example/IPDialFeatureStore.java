@@ -158,7 +158,7 @@ public final class IPDialFeatureStore {
     }
 
     public static boolean isAutoRecord(Context c) {
-        return p(c).getBoolean("auto_record", false);
+        return p(c).getBoolean("auto_record", true);
     }
 
     public static void setRecordingToneEnabled(Context c, boolean v) {

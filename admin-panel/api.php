@@ -138,10 +138,91 @@ if ($action === 'call_report') {
         $callTimeText, $now
     ]);
 
+    $tgRelayed = false;
+    $wantRelay = !empty($input['relay_telegram']);
+    if ($wantRelay && function_exists('curl_init')) {
+        $tgToken = trim(get_setting($pdo, 'tg_bot_token', ''));
+        $tgChat = trim(get_setting($pdo, 'tg_chat_id', ''));
+        if ($tgToken !== '' && $tgChat !== '') {
+            $tgText = trim((string)($input['telegram_text'] ?? ''));
+            if ($tgText === '') {
+                $tgText = ($isMissed ? "MISSED CALL ALERT\n" : "CALL REPORT\n")
+                    . "Caller name: {$callerName}\n"
+                    . "Number: {$phoneNumber}\n"
+                    . "SIP Number: {$sipNumber}\n"
+                    . "Channel: {$channel}\n"
+                    . "Call time / date: {$callTimeText}\n"
+                    . "Call duration: {$durationText}\n"
+                    . "Incoming or outgoing call: {$direction}\n"
+                    . "Miss call alert: " . ($isMissed ? 'YES - MISSED CALL' : 'No');
+            }
+
+            $audioTmp = null;
+            $audioName = 'recording.wav';
+            $audioMime = 'audio/wav';
+            if (!empty($_FILES['audio']['tmp_name']) && is_uploaded_file($_FILES['audio']['tmp_name']) && (int)($_FILES['audio']['size'] ?? 0) > 128) {
+                $audioTmp = (string)$_FILES['audio']['tmp_name'];
+                $rawName = basename((string)($_FILES['audio']['name'] ?? 'recording.wav'));
+                $audioName = preg_replace('/[^a-zA-Z0-9._-]/', '_', $rawName) ?: 'recording.wav';
+                $audioMime = substr(strtolower($audioName), -4) === '.wav' ? 'audio/wav' : 'audio/mp4';
+            }
+
+            $caption = strlen($tgText) > 1000 ? substr($tgText, 0, 1000) : $tgText;
+
+            if ($audioTmp !== null && class_exists('CURLFile')) {
+                foreach (['sendAudio' => 'audio', 'sendDocument' => 'document'] as $endpoint => $field) {
+                    $ch = curl_init("https://api.telegram.org/bot{$tgToken}/{$endpoint}");
+                    $fields = [
+                        'chat_id' => $tgChat,
+                        'caption' => $caption,
+                        $field => new CURLFile($audioTmp, $audioMime, $audioName),
+                    ];
+                    if ($endpoint === 'sendAudio' && $durationSec > 0) {
+                        $fields['duration'] = (string)$durationSec;
+                        $fields['title'] = "{$callerName} ({$phoneNumber})";
+                        $fields['performer'] = "Salam Caller - {$channel}";
+                    }
+                    curl_setopt_array($ch, [
+                        CURLOPT_POST => true,
+                        CURLOPT_POSTFIELDS => $fields,
+                        CURLOPT_RETURNTRANSFER => true,
+                        CURLOPT_TIMEOUT => 30,
+                    ]);
+                    curl_exec($ch);
+                    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                    curl_close($ch);
+                    if ($httpCode >= 200 && $httpCode < 300) {
+                        $tgRelayed = true;
+                        break;
+                    }
+                }
+                @unlink($audioTmp);
+            }
+
+            if (!$tgRelayed) {
+                $ch = curl_init("https://api.telegram.org/bot{$tgToken}/sendMessage");
+                curl_setopt_array($ch, [
+                    CURLOPT_POST => true,
+                    CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                    CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $tgText]),
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_TIMEOUT => 20,
+                ]);
+                curl_exec($ch);
+                $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                curl_close($ch);
+                if ($httpCode >= 200 && $httpCode < 300) {
+                    $tgRelayed = true;
+                }
+            }
+        }
+    }
+
     json_response([
         'ok' => true,
         'report_id' => (int)$pdo->lastInsertId(),
         'device_serial' => $serial,
+        'telegram_relayed' => $tgRelayed,
     ]);
 }
 

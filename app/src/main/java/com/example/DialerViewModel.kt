@@ -148,6 +148,7 @@ data class DialerUiState(
     val isBackingUpToDrive: Boolean = false,
     val uploadingRecordingPath: String? = null,
     val pendingDriveAuthIntent: PendingIntent? = null,
+    val pendingDriveSignInIntent: Intent? = null,
 
     // Settings & Permissions
     val autoRecordEnabled: Boolean = false,
@@ -293,6 +294,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 networkOnline = isNetworkAvailable()
             )
         }
+        if (IPDialPermissions.hasPhonePermissions(ctx) && IPDialFeatureStore.isBackgroundEnabled(ctx)) {
+            IPDialBackgroundService.start(ctx)
+        }
     }
 
     fun saveCustomSimNames(sim1Name: String, sim2Name: String) {
@@ -412,6 +416,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 stopRingtone()
                 IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
                 prepareVoiceAudio()
+                IPDialBackgroundService.startCallForeground(ctx)
                 val wasConnected = _uiState.value.isCallConnected
                 if (!wasConnected || callStartedAtMs <= 0L) {
                     callStartedAtMs = System.currentTimeMillis()
@@ -431,6 +436,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             lower.contains("call ended") || lower.contains("busy") || lower.contains("error") || lower.contains("failed") || lower.contains("terminated") -> {
                 stopRingtone()
                 IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
+                IPDialBackgroundService.stopCallForeground(ctx)
                 resetVoiceAudio()
                 callTimerJob?.cancel()
                 val snapshot = _uiState.value
@@ -613,6 +619,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun launchSimCall(number: String, slotIndex: Int) {
         try {
+            IPDialBackgroundService.startCallForeground(ctx)
             if (_uiState.value.autoRecordEnabled && IPDialPermissions.hasAudioPermission(ctx)) {
                 try {
                     IPDialCallRecorder.startRecording(ctx, number)
@@ -641,11 +648,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             activeCallLogged = false
             callStartedAtMs = 0L
             prepareVoiceAudio()
+            IPDialBackgroundService.startCallForeground(ctx)
 
             var recActive = false
             if (_uiState.value.autoRecordEnabled && IPDialPermissions.hasAudioPermission(ctx)) {
                 try {
-                    IPDialCallRecorder.startRecording(ctx, number)
+                    IPDialCallRecorder.startSipPcmSession(ctx, number)
                     recActive = true
                 } catch (_: Exception) {}
             }
@@ -670,6 +678,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         } catch (e: Exception) {
+            IPDialBackgroundService.stopCallForeground(ctx)
             resetVoiceAudio()
             showStatusMessage("SIP call failed: ${e.message}")
         }
@@ -679,11 +688,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         stopRingtone()
         IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
         prepareVoiceAudio()
+        IPDialBackgroundService.startCallForeground(ctx)
         var recActive = false
         val num = _uiState.value.activeCallNumber
         if (_uiState.value.autoRecordEnabled && IPDialPermissions.hasAudioPermission(ctx)) {
             try {
-                IPDialCallRecorder.startRecording(ctx, num)
+                IPDialCallRecorder.startSipPcmSession(ctx, num)
                 recActive = true
             } catch (_: Exception) {}
         }
@@ -705,6 +715,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun rejectIncomingSipCall() {
         stopRingtone()
         IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
+        IPDialBackgroundService.stopCallForeground(ctx)
         val snap = _uiState.value
         val num = snap.activeCallNumber
         if (!activeCallLogged && num.isNotBlank()) {
@@ -732,6 +743,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun hangupSipCall() {
         stopRingtone()
         IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
+        IPDialBackgroundService.stopCallForeground(ctx)
         resetVoiceAudio()
         callTimerJob?.cancel()
         val state = _uiState.value
@@ -820,7 +832,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             refreshRecordings()
         } else {
             try {
-                IPDialCallRecorder.startRecording(ctx, _uiState.value.activeCallNumber)
+                if (IPDialCore.sip(ctx).isInCall() || _uiState.value.callScreenMode == CallScreenMode.ACTIVE_SIP) {
+                    IPDialCallRecorder.startSipPcmSession(ctx, _uiState.value.activeCallNumber)
+                } else {
+                    IPDialCallRecorder.startRecording(ctx, _uiState.value.activeCallNumber)
+                }
                 _uiState.update { it.copy(isRecordingActive = true) }
             } catch (_: Exception) {}
         }
@@ -1185,16 +1201,18 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Optional Google Sign-In & Drive Backup
-    fun connectGoogleDrive(afterAuth: (() -> Unit)? = null) {
+    fun connectGoogleDrive(activityContext: Context? = null, afterAuth: (() -> Unit)? = null) {
         pendingDriveActionAfterAuth = afterAuth
-        IPDialGoogleDriveBackup.authorizeDrive(ctx, object : IPDialGoogleDriveBackup.AuthCallback {
+        val authCtx = activityContext ?: ctx
+        IPDialGoogleDriveBackup.authorizeDrive(authCtx, object : IPDialGoogleDriveBackup.AuthCallback {
             override fun onAuthorized(accessToken: String, email: String, displayName: String) {
                 _uiState.update {
                     it.copy(
                         googleSignedIn = true,
                         googleEmail = email,
                         googleName = displayName,
-                        pendingDriveAuthIntent = null
+                        pendingDriveAuthIntent = null,
+                        pendingDriveSignInIntent = null
                     )
                 }
                 showStatusMessage("Google Drive connected: $email")
@@ -1206,9 +1224,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(pendingDriveAuthIntent = pendingIntent) }
             }
 
+            override fun onResolutionIntentRequired(intent: Intent) {
+                _uiState.update { it.copy(pendingDriveSignInIntent = intent) }
+            }
+
             override fun onError(message: String) {
                 pendingDriveActionAfterAuth = null
-                showStatusMessage("Google sign-in: $message")
+                showStatusMessage("Google Drive: $message")
             }
         })
     }
@@ -1217,13 +1239,18 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(pendingDriveAuthIntent = null) }
     }
 
-    fun onGoogleDriveAuthResolution(data: Intent?) {
+    fun consumePendingDriveSignInIntent() {
+        _uiState.update { it.copy(pendingDriveSignInIntent = null) }
+    }
+
+    fun onGoogleDriveAuthResolution(data: Intent?, activityContext: Context? = null) {
         if (data == null) {
             pendingDriveActionAfterAuth = null
             showStatusMessage("Google sign-in cancelled")
             return
         }
-        IPDialGoogleDriveBackup.handleResolutionResult(ctx, data, object : IPDialGoogleDriveBackup.AuthCallback {
+        val authCtx = activityContext ?: ctx
+        IPDialGoogleDriveBackup.handleResolutionResult(authCtx, data, object : IPDialGoogleDriveBackup.AuthCallback {
             override fun onAuthorized(accessToken: String, email: String, displayName: String) {
                 _uiState.update {
                     it.copy(
@@ -1241,9 +1268,49 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(pendingDriveAuthIntent = pendingIntent) }
             }
 
+            override fun onResolutionIntentRequired(intent: Intent) {
+                _uiState.update { it.copy(pendingDriveSignInIntent = intent) }
+            }
+
             override fun onError(message: String) {
                 pendingDriveActionAfterAuth = null
-                showStatusMessage("Google sign-in failed: $message")
+                showStatusMessage("Google Drive failed: $message")
+            }
+        })
+    }
+
+    fun onGoogleSignInIntentResult(data: Intent?, activityContext: Context? = null) {
+        if (data == null) {
+            pendingDriveActionAfterAuth = null
+            showStatusMessage("Google sign-in cancelled")
+            return
+        }
+        val authCtx = activityContext ?: ctx
+        IPDialGoogleDriveBackup.handleLegacySignInResult(authCtx, data, object : IPDialGoogleDriveBackup.AuthCallback {
+            override fun onAuthorized(accessToken: String, email: String, displayName: String) {
+                _uiState.update {
+                    it.copy(
+                        googleSignedIn = true,
+                        googleEmail = email,
+                        googleName = displayName
+                    )
+                }
+                showStatusMessage("Google Drive connected: $email")
+                pendingDriveActionAfterAuth?.invoke()
+                pendingDriveActionAfterAuth = null
+            }
+
+            override fun onResolutionRequired(pendingIntent: PendingIntent) {
+                _uiState.update { it.copy(pendingDriveAuthIntent = pendingIntent) }
+            }
+
+            override fun onResolutionIntentRequired(intent: Intent) {
+                _uiState.update { it.copy(pendingDriveSignInIntent = intent) }
+            }
+
+            override fun onError(message: String) {
+                pendingDriveActionAfterAuth = null
+                showStatusMessage("Google Drive: $message")
             }
         })
     }
@@ -1260,13 +1327,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         showStatusMessage("Disconnected Google Drive")
     }
 
-    fun backupRecordingToDrive(entry: RecordingEntry) {
+    fun backupRecordingToDrive(entry: RecordingEntry, activityContext: Context? = null) {
         if (!_uiState.value.googleSignedIn) {
-            connectGoogleDrive { backupRecordingToDrive(entry) }
+            connectGoogleDrive(activityContext) { backupRecordingToDrive(entry, activityContext) }
             return
         }
+        val authCtx = activityContext ?: ctx
         _uiState.update { it.copy(uploadingRecordingPath = entry.file.absolutePath) }
-        IPDialGoogleDriveBackup.uploadRecording(ctx, entry.file, object : IPDialGoogleDriveBackup.UploadCallback {
+        IPDialGoogleDriveBackup.uploadRecording(authCtx, entry.file, object : IPDialGoogleDriveBackup.UploadCallback {
             override fun onSuccess(fileName: String, driveFileId: String) {
                 _uiState.update { it.copy(uploadingRecordingPath = null) }
                 showStatusMessage("Backed up $fileName to Google Drive")
@@ -1275,30 +1343,32 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             override fun onError(message: String) {
                 _uiState.update { it.copy(uploadingRecordingPath = null) }
                 if (message.contains("sign in", ignoreCase = true)) {
-                    connectGoogleDrive { backupRecordingToDrive(entry) }
+                    connectGoogleDrive(activityContext) { backupRecordingToDrive(entry, activityContext) }
                 } else {
-                    showStatusMessage("Drive backup failed: $message")
+                    showStatusMessage("Drive backup: $message")
                 }
             }
         })
     }
 
-    fun backupAllRecordingsToDrive() {
+    fun backupAllRecordingsToDrive(activityContext: Context? = null) {
         val list = _uiState.value.recordings
         if (list.isEmpty()) {
             showStatusMessage("No recordings to back up")
             return
         }
         if (!_uiState.value.googleSignedIn) {
-            connectGoogleDrive { backupAllRecordingsToDrive() }
+            connectGoogleDrive(activityContext) { backupAllRecordingsToDrive(activityContext) }
             return
         }
+        val authCtx = activityContext ?: ctx
         _uiState.update { it.copy(isBackingUpToDrive = true) }
-        IPDialGoogleDriveBackup.authorizeDrive(ctx, object : IPDialGoogleDriveBackup.AuthCallback {
+        IPDialGoogleDriveBackup.authorizeDrive(authCtx, object : IPDialGoogleDriveBackup.AuthCallback {
             override fun onAuthorized(accessToken: String, email: String, displayName: String) {
                 viewModelScope.launch(Dispatchers.IO) {
                     var okCount = 0
                     var failCount = 0
+                    var lastErr = ""
                     for (rec in list) {
                         val latch = java.util.concurrent.CountDownLatch(1)
                         IPDialGoogleDriveBackup.uploadRecordingWithToken(
@@ -1311,6 +1381,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
                                 override fun onError(message: String) {
                                     failCount++
+                                    lastErr = message
                                     latch.countDown()
                                 }
                             }
@@ -1319,8 +1390,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     mainHandler.post {
                         _uiState.update { it.copy(isBackingUpToDrive = false) }
-                        showStatusMessage("Backed up $okCount recording(s) to Google Drive" +
-                                if (failCount > 0) " ($failCount failed)" else "")
+                        showStatusMessage(
+                            "Backed up $okCount recording(s) to Google Drive" +
+                                    if (failCount > 0) " ($failCount failed: $lastErr)" else ""
+                        )
                     }
                 }
             }
@@ -1329,11 +1402,34 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isBackingUpToDrive = false, pendingDriveAuthIntent = pendingIntent) }
             }
 
+            override fun onResolutionIntentRequired(intent: Intent) {
+                _uiState.update { it.copy(isBackingUpToDrive = false, pendingDriveSignInIntent = intent) }
+            }
+
             override fun onError(message: String) {
                 _uiState.update { it.copy(isBackingUpToDrive = false) }
-                showStatusMessage("Google Drive error: $message")
+                showStatusMessage("Google Drive: $message")
             }
         })
+    }
+
+    fun saveRecordingToUri(entry: RecordingEntry, destUri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                ctx.contentResolver.openOutputStream(destUri)?.use { out ->
+                    entry.file.inputStream().use { inp ->
+                        inp.copyTo(out)
+                    }
+                } ?: throw Exception("Unable to open destination file")
+                mainHandler.post {
+                    showStatusMessage("Saved ${entry.file.name} to Google Drive / selected folder")
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    showStatusMessage("Save failed: ${e.message}")
+                }
+            }
+        }
     }
 
     // Settings toggles

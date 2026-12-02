@@ -7,7 +7,9 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 
 import java.net.DatagramPacket;
@@ -100,6 +102,13 @@ public class SipEngine {
     private Thread rtpSendThread;
     private Thread rtpReceiveThread;
     private Thread keepAliveThread;
+    private Thread ringbackThread;
+    private Thread earlyMediaThread;
+    private volatile boolean ringbackRunning;
+    private volatile boolean earlyMediaReceiving;
+    private DatagramSocket earlyMediaSocket;
+    private PowerManager.WakeLock cpuWakeLock;
+    private WifiManager.WifiLock wifiLock;
 
     private String incomingCallMsg;
     private String incomingCallId;
@@ -237,6 +246,10 @@ public class SipEngine {
         return registered;
     }
 
+    public boolean isInCall() {
+        return inCall;
+    }
+
     public void reconnect() {
         if (username == null || password == null || server == null) return;
         new Thread(new Runnable() {
@@ -364,6 +377,7 @@ public class SipEngine {
         if (peer == null || peer.trim().length() == 0)
             throw new Exception("Enter destination number");
 
+        stopRingback();
         currentTarget = normalizeUri(peer);
         remoteContactUri = null;
         dialogTo = null;
@@ -592,6 +606,7 @@ public class SipEngine {
         incomingDialogActive = false;
         inCall = false;
         stopAudio();
+        IPDialBackgroundService.stopCallForeground(context);
     }
 
     public void hangup() {
@@ -689,6 +704,7 @@ public class SipEngine {
         outgoingDialing = false;
         incomingDialogActive = false;
         isIncomingCallRing = false;
+        IPDialBackgroundService.stopCallForeground(context);
         status("Call ended");
         if (sipListener != null) {
             try { sipListener.onCallState("Call ended"); } catch (Exception ignored) {}
@@ -896,6 +912,10 @@ public class SipEngine {
             if (method.indexOf("REGISTER") >= 0) {
                 status("Registration in progress (" + code + ")");
             } else if ((code == 180 || code == 183) && outgoingDialing) {
+                if (code == 183) {
+                    parseRemoteSdp(msg);
+                }
+                startRingback(code == 183);
                 status("Ringing...");
                 if (sipListener != null) {
                     try { sipListener.onCallState("Ringing"); } catch (Exception ignored) {}
@@ -920,6 +940,7 @@ public class SipEngine {
             outgoingDialing = false;
             inCall = false;
             stopAudio();
+            IPDialBackgroundService.stopCallForeground(context);
             if (wasDialing) {
                 status("Call failed: SIP " + code + " " + reasonPhrase(code));
                 if (sipListener != null) {
@@ -1082,6 +1103,7 @@ public class SipEngine {
                 isIncomingCallRing = false;
                 inCall = false;
                 stopAudio();
+                IPDialBackgroundService.stopCallForeground(context);
                 status("Call ended");
                 if (sipListener != null) {
                     try { sipListener.onCallState("Call ended"); } catch (Exception ignored) {}
@@ -1110,6 +1132,7 @@ public class SipEngine {
                 isIncomingCallRing = false;
                 inCall = false;
                 stopAudio();
+                IPDialBackgroundService.stopCallForeground(context);
                 status("Call ended");
                 if (sipListener != null) {
                     try { sipListener.onCallState("Call ended"); } catch (Exception ignored) {}
@@ -1320,6 +1343,8 @@ public class SipEngine {
         }
 
         stopAudio();
+        acquireCallWakeLocks();
+        IPDialBackgroundService.startCallForeground(context);
 
         try {
             rtpSocket = new DatagramSocket(localRtpPort);
@@ -1382,9 +1407,13 @@ public class SipEngine {
 
             rtpSendThread = new Thread(new Runnable() {
                 @Override public void run() {
+                    try {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+                    } catch (Exception ignored) {}
                     int seq = 0;
                     long timestamp = 0;
                     byte[] pcm = new byte[320];
+                    byte[] silentPcm = new byte[320];
                     byte[] payload = new byte[160];
                     byte[] packet = new byte[172];
 
@@ -1395,8 +1424,10 @@ public class SipEngine {
 
                             if (muted) {
                                 for (int i = 0; i < 160; i++) payload[i] = (byte) 0xFF;
+                                IPDialCallRecorder.feedSipTxPcm(silentPcm, Math.min(n, silentPcm.length));
                             } else {
                                 pcm16ToPcmu(pcm, n, payload);
+                                IPDialCallRecorder.feedSipTxPcm(pcm, n);
                             }
 
                             packet[0] = (byte) 0x80;
@@ -1426,6 +1457,9 @@ public class SipEngine {
 
             rtpReceiveThread = new Thread(new Runnable() {
                 @Override public void run() {
+                    try {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+                    } catch (Exception ignored) {}
                     byte[] packet = new byte[2048];
 
                     while (inCall && rtpSocket != null && !rtpSocket.isClosed()) {
@@ -1437,6 +1471,7 @@ public class SipEngine {
 
                             byte[] pcm = new byte[(p.getLength() - 12) * 2];
                             pcMuToPcm16(packet, 12, pcm);
+                            IPDialCallRecorder.feedSipRxPcm(pcm, pcm.length);
 
                             if (player != null)
                                 player.write(pcm, 0, pcm.length);
@@ -1457,7 +1492,255 @@ public class SipEngine {
         }
     }
 
+    private void acquireCallWakeLocks() {
+        try {
+            if (cpuWakeLock == null) {
+                PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SalamCaller:SipVoiceCpu");
+                    cpuWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
+                cpuWakeLock.acquire(4L * 60L * 60L * 1000L);
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "SalamCaller:SipVoiceWifi");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseCallWakeLocks() {
+        try {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
+                cpuWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private synchronized void startRingback(boolean allowEarlyMedia) {
+        if (!outgoingDialing || inCall || dialCancelled) return;
+        if (!ringbackRunning) {
+            ringbackRunning = true;
+            earlyMediaReceiving = false;
+            IPDialCore.setSpeakerAudioEnabled(context, speaker);
+
+            ringbackThread = new Thread(new Runnable() {
+                @Override public void run() {
+                    AudioTrack toneTrack = null;
+                    try {
+                        int sampleRate = 8000;
+                        int minBuf = AudioTrack.getMinBufferSize(
+                                sampleRate,
+                                AudioFormat.CHANNEL_OUT_MONO,
+                                AudioFormat.ENCODING_PCM_16BIT
+                        );
+                        if (minBuf <= 0) minBuf = 1024;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            toneTrack = new AudioTrack.Builder()
+                                    .setAudioAttributes(new AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                            .build())
+                                    .setAudioFormat(new AudioFormat.Builder()
+                                            .setSampleRate(sampleRate)
+                                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                            .build())
+                                    .setBufferSizeInBytes(Math.max(minBuf, 1600))
+                                    .setTransferMode(AudioTrack.MODE_STREAM)
+                                    .build();
+                        } else {
+                            toneTrack = new AudioTrack(
+                                    AudioManager.STREAM_VOICE_CALL,
+                                    sampleRate,
+                                    AudioFormat.CHANNEL_OUT_MONO,
+                                    AudioFormat.ENCODING_PCM_16BIT,
+                                    Math.max(minBuf, 1600),
+                                    AudioTrack.MODE_STREAM
+                            );
+                        }
+                        toneTrack.play();
+
+                        // 20 ms chunks (160 samples): 1.0s tone (50 chunks) + 2.0s silence (100 chunks)
+                        byte[] toneChunk = new byte[320];
+                        byte[] silenceChunk = new byte[320];
+                        int totalToneSamples = sampleRate; // 1.0s
+                        int fadeSamples = 120; // 15ms smooth fade-in / fade-out
+                        int cycleChunk = 0;
+
+                        while (ringbackRunning && outgoingDialing && !inCall && !dialCancelled) {
+                            if (earlyMediaReceiving) {
+                                Thread.sleep(40L);
+                                continue;
+                            }
+                            if (cycleChunk < 50) {
+                                int baseSample = cycleChunk * 160;
+                                for (int i = 0; i < 160; i++) {
+                                    int sIdx = baseSample + i;
+                                    double env = 1.0;
+                                    if (sIdx < fadeSamples) {
+                                        env = 0.5 * (1.0 - Math.cos(Math.PI * sIdx / fadeSamples));
+                                    } else if (sIdx > totalToneSamples - fadeSamples) {
+                                        int rem = Math.max(0, totalToneSamples - sIdx);
+                                        env = 0.5 * (1.0 - Math.cos(Math.PI * rem / fadeSamples));
+                                    }
+                                    double t = sIdx / (double) sampleRate;
+                                    double wave = 0.5 * (Math.sin(2.0 * Math.PI * 440.0 * t)
+                                            + Math.sin(2.0 * Math.PI * 480.0 * t));
+                                    short pcm = (short) (wave * env * 9000.0);
+                                    toneChunk[i * 2] = (byte) (pcm & 0xff);
+                                    toneChunk[i * 2 + 1] = (byte) ((pcm >> 8) & 0xff);
+                                }
+                                toneTrack.write(toneChunk, 0, toneChunk.length);
+                            } else {
+                                toneTrack.write(silenceChunk, 0, silenceChunk.length);
+                            }
+                            cycleChunk = (cycleChunk + 1) % 150;
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (toneTrack != null) {
+                            try { toneTrack.stop(); } catch (Exception ignored) {}
+                            try { toneTrack.release(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            }, "SIP-RINGBACK");
+            ringbackThread.start();
+        }
+
+        if (allowEarlyMedia && earlyMediaThread == null
+                && remoteRtpIp != null && remoteRtpPort > 0 && localRtpPort > 0) {
+            final String rIp = remoteRtpIp;
+            final int rPort = remoteRtpPort;
+            final int lPort = localRtpPort;
+            earlyMediaThread = new Thread(new Runnable() {
+                @Override public void run() {
+                    AudioTrack earlyTrack = null;
+                    try {
+                        earlyMediaSocket = new DatagramSocket(lPort);
+                        earlyMediaSocket.setSoTimeout(400);
+
+                        // Send tiny silence RTP packet so NAT opens for carrier early media
+                        try {
+                            byte[] natPkt = new byte[172];
+                            natPkt[0] = (byte) 0x80;
+                            for (int i = 12; i < natPkt.length; i++) natPkt[i] = (byte) 0xFF;
+                            earlyMediaSocket.send(new DatagramPacket(
+                                    natPkt, natPkt.length, InetAddress.getByName(rIp), rPort));
+                        } catch (Exception ignored) {}
+
+                        int minPlay = AudioTrack.getMinBufferSize(
+                                8000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                        if (minPlay <= 0) minPlay = 1024;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            earlyTrack = new AudioTrack.Builder()
+                                    .setAudioAttributes(new AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                            .build())
+                                    .setAudioFormat(new AudioFormat.Builder()
+                                            .setSampleRate(8000)
+                                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                            .build())
+                                    .setBufferSizeInBytes(Math.max(minPlay * 2, 2048))
+                                    .setTransferMode(AudioTrack.MODE_STREAM)
+                                    .build();
+                        } else {
+                            earlyTrack = new AudioTrack(
+                                    AudioManager.STREAM_VOICE_CALL,
+                                    8000,
+                                    AudioFormat.CHANNEL_OUT_MONO,
+                                    AudioFormat.ENCODING_PCM_16BIT,
+                                    Math.max(minPlay * 2, 2048),
+                                    AudioTrack.MODE_STREAM
+                            );
+                        }
+                        earlyTrack.play();
+
+                        byte[] packet = new byte[2048];
+                        while (ringbackRunning && outgoingDialing && !inCall && !dialCancelled
+                                && earlyMediaSocket != null && !earlyMediaSocket.isClosed()) {
+                            try {
+                                DatagramPacket p = new DatagramPacket(packet, packet.length);
+                                earlyMediaSocket.receive(p);
+                                if (p.getLength() <= 12) continue;
+
+                                boolean hasSignal = false;
+                                for (int i = 12; i < p.getLength(); i++) {
+                                    byte b = packet[i];
+                                    if (b != (byte) 0xFF && b != (byte) 0x7F && b != 0x00) {
+                                        hasSignal = true;
+                                        break;
+                                    }
+                                }
+                                if (hasSignal) {
+                                    earlyMediaReceiving = true;
+                                }
+                                byte[] pcm = new byte[(p.getLength() - 12) * 2];
+                                pcMuToPcm16(packet, 12, pcm);
+                                earlyTrack.write(pcm, 0, pcm.length);
+                            } catch (java.net.SocketTimeoutException ignored) {
+                            } catch (Exception e) {
+                                break;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (earlyTrack != null) {
+                            try { earlyTrack.stop(); } catch (Exception ignored) {}
+                            try { earlyTrack.release(); } catch (Exception ignored) {}
+                        }
+                        if (earlyMediaSocket != null) {
+                            try { earlyMediaSocket.close(); } catch (Exception ignored) {}
+                            earlyMediaSocket = null;
+                        }
+                    }
+                }
+            }, "SIP-EARLY-MEDIA");
+            earlyMediaThread.start();
+        }
+    }
+
+    private synchronized void stopRingback() {
+        ringbackRunning = false;
+        earlyMediaReceiving = false;
+        if (earlyMediaSocket != null) {
+            try { earlyMediaSocket.close(); } catch (Exception ignored) {}
+            earlyMediaSocket = null;
+        }
+        if (earlyMediaThread != null) {
+            try { earlyMediaThread.join(180L); } catch (Exception ignored) {}
+            earlyMediaThread = null;
+        }
+        if (ringbackThread != null) {
+            try { ringbackThread.join(120L); } catch (Exception ignored) {}
+            ringbackThread = null;
+        }
+    }
+
     private void stopAudio() {
+        stopRingback();
         if (recorder != null) {
             try { recorder.stop(); } catch (Exception ignored) {}
             try { recorder.release(); } catch (Exception ignored) {}
@@ -1474,6 +1757,7 @@ public class SipEngine {
             try { rtpSocket.close(); } catch (Exception ignored) {}
             rtpSocket = null;
         }
+        releaseCallWakeLocks();
     }
 
     private void sendSip(String msg) throws Exception {

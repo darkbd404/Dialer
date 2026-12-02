@@ -25,6 +25,8 @@ public class IPDialBackgroundService extends Service {
 
     public static final String ACTION_START = "com.example.BG_START";
     public static final String ACTION_STOP = "com.example.BG_STOP";
+    public static final String ACTION_CALL_ACTIVE = "com.example.BG_CALL_ACTIVE";
+    public static final String ACTION_CALL_ENDED = "com.example.BG_CALL_ENDED";
     private static final String CHANNEL = "sip_background";
     private static final int NOTIFICATION_ID = 4101;
     private Handler handler;
@@ -36,6 +38,8 @@ public class IPDialBackgroundService extends Service {
     private TelephonyCallback telephonyCallback;
     @SuppressWarnings("deprecation")
     private PhoneStateListener phoneStateListener;
+    private boolean telephonyRegistered = false;
+    private volatile boolean callForegroundActive = false;
 
     // Track SIM call lifecycle for Telegram reporting & missed call notifications
     private static int lastPhoneState = TelephonyManager.CALL_STATE_IDLE;
@@ -71,31 +75,50 @@ public class IPDialBackgroundService extends Service {
         super.onCreate();
         handler = new Handler(Looper.getMainLooper());
         createChannel();
-        tryStartForeground();
+        tryStartForeground(false);
         registerNetworkCallback();
         registerTelephonyMonitor();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            callForegroundActive = false;
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (ACTION_CALL_ACTIVE.equals(action)) {
+            callForegroundActive = true;
+        } else if (ACTION_CALL_ENDED.equals(action)) {
+            callForegroundActive = false;
+        }
 
-        tryStartForeground();
+        tryStartForeground(callForegroundActive);
+        if (!telephonyRegistered) {
+            registerTelephonyMonitor();
+        }
         reconnectSipIfConfigured();
         scheduleBalanceRefresh();
         return START_STICKY;
     }
 
-    private void tryStartForeground() {
+    private boolean hasAudioPermission() {
+        return Build.VERSION.SDK_INT < 23 ||
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void tryStartForeground(boolean includeMic) {
+        String label = includeMic ? "Call active • Audio kept alive" : "SIP VoIP Service is active";
+        Notification n = notification(label);
         try {
-            Notification n = notification("SIP VoIP Service is active");
             if (Build.VERSION.SDK_INT >= 29) {
                 int type = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
                 if (Build.VERSION.SDK_INT >= 34) {
                     type |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+                }
+                if (Build.VERSION.SDK_INT >= 30 && includeMic && hasAudioPermission()) {
+                    type |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
                 }
                 startForeground(NOTIFICATION_ID, n, type);
             } else {
@@ -103,8 +126,20 @@ public class IPDialBackgroundService extends Service {
             }
         } catch (Exception e) {
             try {
-                startForeground(NOTIFICATION_ID, notification("SIP VoIP Service is active"));
-            } catch (Exception ignored) {}
+                if (Build.VERSION.SDK_INT >= 29) {
+                    int fallbackType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        fallbackType |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+                    }
+                    startForeground(NOTIFICATION_ID, n, fallbackType);
+                } else {
+                    startForeground(NOTIFICATION_ID, n);
+                }
+            } catch (Exception ignored) {
+                try {
+                    startForeground(NOTIFICATION_ID, n);
+                } catch (Exception ignored2) {}
+            }
         }
     }
 
@@ -140,6 +175,7 @@ public class IPDialBackgroundService extends Service {
     }
 
     private void registerTelephonyMonitor() {
+        if (telephonyRegistered) return;
         try {
             if (Build.VERSION.SDK_INT >= 23 &&
                     checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
@@ -154,6 +190,7 @@ public class IPDialBackgroundService extends Service {
             } else {
                 registerLegacyPhoneListener();
             }
+            telephonyRegistered = true;
         } catch (Exception ignored) {}
     }
 
@@ -195,6 +232,16 @@ public class IPDialBackgroundService extends Service {
                 pendingSimDirection = "Outgoing";
                 pendingSimChannel = "SIM";
             }
+            callForegroundActive = true;
+            tryStartForeground(true);
+            if (IPDialFeatureStore.isAutoRecord(this)
+                    && hasAudioPermission()
+                    && !IPDialCore.sip(this).isInCall()
+                    && !IPDialCallRecorder.isRecordingActive()) {
+                try {
+                    IPDialCallRecorder.startRecording(this, pendingSimNumber);
+                } catch (Exception ignored) {}
+            }
             IPDialRemoteConfigManager.sendHeartbeatAsync(this, true, true, pendingSimNumber, pendingSimChannel);
         } else if (state == TelephonyManager.CALL_STATE_IDLE) {
             if (lastPhoneState == TelephonyManager.CALL_STATE_RINGING && simWasRinging) {
@@ -206,7 +253,7 @@ public class IPDialBackgroundService extends Service {
                 IPDialCallNotificationManager.showMissedCallNotification(this, name, num, pendingSimChannel);
                 IPDialTelegramReporter.reportCall(this, name, num, pendingSimChannel, "Missed", 0L, true);
             } else if (lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK) {
-                long dur = simOffhookAtMs > 0L ? (System.currentTimeMillis() - simOffhookAtMs) / 1000L : 0L;
+                long dur = simOffhookAtMs > 0L ? Math.max(1L, (System.currentTimeMillis() - simOffhookAtMs) / 1000L) : 0L;
                 String num = pendingSimNumber.isEmpty() ? "Unknown" : pendingSimNumber;
                 String name = pendingSimName.isEmpty()
                         ? IPDialContactReader.lookupContactName(this, num)
@@ -214,14 +261,18 @@ public class IPDialBackgroundService extends Service {
                 if ("Incoming".equals(pendingSimDirection) && !pendingSimNumber.isEmpty()) {
                     IPDialFeatureStore.addCallHistory(this, "SIM 1", "Incoming", pendingSimNumber, name, dur, true);
                 }
-                java.io.File recFile = IPDialCallRecorder.isRecordingActive() ? IPDialCallRecorder.stop(this) : null;
+                java.io.File recFile = (!IPDialCore.sip(this).isInCall() && IPDialCallRecorder.isRecordingActive())
+                        ? IPDialCallRecorder.stop(this)
+                        : null;
                 IPDialTelegramReporter.reportCall(
                         this, name, num, pendingSimChannel, pendingSimDirection, dur, false, recFile
                 );
             }
-            if (IPDialCallRecorder.isRecordingActive() && !IPDialCore.sip(this).isRegistered()) {
+            if (!IPDialCore.sip(this).isInCall() && IPDialCallRecorder.isRecordingActive()) {
                 IPDialCallRecorder.stop(this);
             }
+            callForegroundActive = IPDialCore.sip(this).isInCall();
+            tryStartForeground(callForegroundActive);
             simWasRinging = false;
             simOffhookAtMs = 0L;
             pendingSimNumber = "";
@@ -353,6 +404,30 @@ public class IPDialBackgroundService extends Service {
     public static void start(Context c) {
         if (!IPDialFeatureStore.isBackgroundEnabled(c)) return;
         Intent i = new Intent(c, IPDialBackgroundService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+            else c.startService(i);
+        } catch (Exception ignored) {}
+    }
+
+    public static void startCallForeground(Context c) {
+        if (c == null) return;
+        Intent i = new Intent(c, IPDialBackgroundService.class);
+        i.setAction(ACTION_CALL_ACTIVE);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+            else c.startService(i);
+        } catch (Exception ignored) {}
+    }
+
+    public static void stopCallForeground(Context c) {
+        if (c == null) return;
+        if (!IPDialFeatureStore.isBackgroundEnabled(c)) {
+            stop(c);
+            return;
+        }
+        Intent i = new Intent(c, IPDialBackgroundService.class);
+        i.setAction(ACTION_CALL_ENDED);
         try {
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
             else c.startService(i);

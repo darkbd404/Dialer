@@ -1,14 +1,25 @@
 package com.example;
 
+import android.accounts.Account;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
+import com.google.android.gms.auth.GoogleAuthUtil;
+import com.google.android.gms.auth.UserRecoverableAuthException;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.common.ConnectionResult;
+import com.google.android.gms.common.GoogleApiAvailability;
+import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.Scope;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -22,14 +33,19 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 public final class IPDialGoogleDriveBackup {
 
     private static final String DRIVE_FOLDER_NAME = "Salam Caller Recordings";
+    private static final String SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file";
+    private static final String SCOPE_EMAIL = "https://www.googleapis.com/auth/userinfo.email";
+    private static final String SCOPE_PROFILE = "https://www.googleapis.com/auth/userinfo.profile";
 
     public interface AuthCallback {
         void onAuthorized(String accessToken, String email, String displayName);
         void onResolutionRequired(PendingIntent pendingIntent);
+        default void onResolutionIntentRequired(Intent intent) {}
         void onError(String message);
     }
 
@@ -40,35 +56,164 @@ public final class IPDialGoogleDriveBackup {
 
     private static List<Scope> requiredScopes() {
         return Arrays.asList(
-                new Scope("https://www.googleapis.com/auth/drive.file"),
-                new Scope("https://www.googleapis.com/auth/userinfo.email"),
-                new Scope("https://www.googleapis.com/auth/userinfo.profile")
+                new Scope(SCOPE_DRIVE_FILE),
+                new Scope(SCOPE_EMAIL),
+                new Scope(SCOPE_PROFILE)
         );
     }
 
+    private static Activity findActivity(Context context) {
+        Context c = context;
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) return (Activity) c;
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
     public static void authorizeDrive(final Context context, final AuthCallback callback) {
+        if (context == null) {
+            postError(callback, "Missing context for Google Drive authorization");
+            return;
+        }
+        int gmsStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context);
+        if (gmsStatus != ConnectionResult.SUCCESS) {
+            postError(callback, "Google Play Services unavailable (" +
+                    GoogleApiAvailability.getInstance().getErrorString(gmsStatus) +
+                    "). Use 'Save to Drive (Picker)' instead.");
+            return;
+        }
+
+        final Activity activity = findActivity(context);
         try {
             AuthorizationRequest.Builder reqBuilder = AuthorizationRequest.builder()
                     .setRequestedScopes(requiredScopes());
 
-            Identity.getAuthorizationClient(context)
-                    .authorize(reqBuilder.build())
+            com.google.android.gms.auth.api.identity.AuthorizationClient client =
+                    activity != null
+                            ? Identity.getAuthorizationClient(activity)
+                            : Identity.getAuthorizationClient(context);
+
+            client.authorize(reqBuilder.build())
                     .addOnSuccessListener(result -> handleAuthorizationResult(context, result, callback))
-                    .addOnFailureListener(e -> postError(callback,
-                            e.getMessage() == null ? "Google authorization failed" : e.getMessage()));
+                    .addOnFailureListener(e -> tryLegacyGoogleSignInFallback(context, activity, e, callback));
         } catch (Exception e) {
-            postError(callback, e.getMessage() == null ? "Google Drive auth unavailable" : e.getMessage());
+            tryLegacyGoogleSignInFallback(context, activity, e, callback);
         }
+    }
+
+    private static void tryLegacyGoogleSignInFallback(
+            final Context context,
+            final Activity activity,
+            final Exception primaryError,
+            final AuthCallback callback
+    ) {
+        try {
+            GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestEmail()
+                    .requestScopes(new Scope(SCOPE_DRIVE_FILE))
+                    .build();
+
+            GoogleSignInAccount existing = GoogleSignIn.getLastSignedInAccount(context);
+            if (existing != null && existing.getAccount() != null
+                    && GoogleSignIn.hasPermissions(existing, new Scope(SCOPE_DRIVE_FILE))) {
+                fetchTokenForGoogleAccount(context, existing, callback);
+                return;
+            }
+
+            if (activity != null) {
+                GoogleSignInClient signInClient = GoogleSignIn.getClient(activity, gso);
+                postOnMain(() -> callback.onResolutionIntentRequired(signInClient.getSignInIntent()));
+                return;
+            }
+        } catch (Exception ignored) {}
+
+        postError(callback, formatAuthError(primaryError));
     }
 
     public static void handleResolutionResult(Context context, Intent data, AuthCallback callback) {
         try {
-            AuthorizationResult result = Identity.getAuthorizationClient(context)
+            Activity activity = findActivity(context);
+            AuthorizationResult result = (activity != null
+                    ? Identity.getAuthorizationClient(activity)
+                    : Identity.getAuthorizationClient(context))
                     .getAuthorizationResultFromIntent(data);
             handleAuthorizationResult(context, result, callback);
         } catch (Exception e) {
-            postError(callback, e.getMessage() == null ? "Google sign-in cancelled" : e.getMessage());
+            postError(callback, formatAuthError(e));
         }
+    }
+
+    public static void handleLegacySignInResult(final Context context, final Intent data, final AuthCallback callback) {
+        try {
+            GoogleSignInAccount account = GoogleSignIn.getSignedInAccountFromIntent(data)
+                    .getResult(ApiException.class);
+            if (account == null || account.getAccount() == null) {
+                postError(callback, "Google account selection was incomplete.");
+                return;
+            }
+            fetchTokenForGoogleAccount(context, account, callback);
+        } catch (Exception e) {
+            postError(callback, formatAuthError(e));
+        }
+    }
+
+    private static void fetchTokenForGoogleAccount(
+            final Context context,
+            final GoogleSignInAccount account,
+            final AuthCallback callback
+    ) {
+        new Thread(() -> {
+            try {
+                Account androidAccount = account.getAccount();
+                if (androidAccount == null) {
+                    postError(callback, "Google account unavailable. Please choose an account again.");
+                    return;
+                }
+                String scopes = "oauth2:" + SCOPE_DRIVE_FILE + " " + SCOPE_EMAIL + " " + SCOPE_PROFILE;
+                String token = GoogleAuthUtil.getToken(context.getApplicationContext(), androidAccount, scopes);
+                String email = account.getEmail() != null ? account.getEmail() : "";
+                String name = account.getDisplayName() != null ? account.getDisplayName() : "";
+                if (!email.isEmpty()) {
+                    IPDialFeatureStore.setGoogleAccount(context, email, name);
+                } else {
+                    IPDialFeatureStore.setGoogleAccount(context, "Google Drive Connected", name);
+                    email = "Google Drive Connected";
+                }
+                final String finalEmail = email;
+                final String finalName = name;
+                postOnMain(() -> callback.onAuthorized(token, finalEmail, finalName));
+            } catch (UserRecoverableAuthException urae) {
+                Intent recoverIntent = urae.getIntent();
+                if (recoverIntent != null) {
+                    postOnMain(() -> callback.onResolutionIntentRequired(recoverIntent));
+                } else {
+                    postError(callback, "Google Drive permission required.");
+                }
+            } catch (Exception e) {
+                postError(callback, formatAuthError(e));
+            }
+        }, "GDRIVE-LEGACY-TOKEN").start();
+    }
+
+    private static String formatAuthError(Throwable e) {
+        if (e instanceof ApiException) {
+            int code = ((ApiException) e).getStatusCode();
+            if (code == 10 || code == 16 || code == 28444) {
+                return "OAuth client not registered for this APK signature (code " + code + "). Use 'Save via Drive Picker' to save directly to Google Drive.";
+            }
+            if (code == 12501 || code == 13) {
+                return "Google sign-in cancelled.";
+            }
+            if (code == 7) {
+                return "Network error while contacting Google. Check internet connection.";
+            }
+            if (code == 12500) {
+                return "Google sign-in failed (code 12500). Ensure a Google account is signed in on this device or use 'Save via Drive Picker'.";
+            }
+        }
+        String msg = e != null ? e.getMessage() : null;
+        return (msg == null || msg.trim().isEmpty()) ? "Google authorization failed" : msg;
     }
 
     private static void handleAuthorizationResult(final Context context,
@@ -107,6 +252,12 @@ public final class IPDialGoogleDriveBackup {
 
     public static void signOut(Context context) {
         IPDialFeatureStore.clearGoogleAccount(context);
+        try {
+            GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestEmail()
+                    .build();
+            GoogleSignIn.getClient(context, gso).signOut();
+        } catch (Exception ignored) {}
     }
 
     public static void uploadRecording(final Context context, final File file, final UploadCallback callback) {
@@ -130,6 +281,11 @@ public final class IPDialGoogleDriveBackup {
 
             @Override
             public void onResolutionRequired(PendingIntent pendingIntent) {
+                postUploadError(callback, "Please sign in with Google Drive in Settings first");
+            }
+
+            @Override
+            public void onResolutionIntentRequired(Intent intent) {
                 postUploadError(callback, "Please sign in with Google Drive in Settings first");
             }
 
@@ -190,6 +346,10 @@ public final class IPDialGoogleDriveBackup {
             meta.put("parents", new JSONArray().put(folderId));
         }
 
+        String mediaMime = file.getName().toLowerCase(Locale.US).endsWith(".wav")
+                ? "audio/wav"
+                : "audio/mp4";
+
         OutputStream os = conn.getOutputStream();
         String part1 = "--" + boundary + "\r\n" +
                 "Content-Type: application/json; charset=UTF-8\r\n\r\n" +
@@ -197,7 +357,7 @@ public final class IPDialGoogleDriveBackup {
         os.write(part1.getBytes("UTF-8"));
 
         String part2Hdr = "--" + boundary + "\r\n" +
-                "Content-Type: audio/mp4\r\n\r\n";
+                "Content-Type: " + mediaMime + "\r\n\r\n";
         os.write(part2Hdr.getBytes("UTF-8"));
 
         FileInputStream fis = new FileInputStream(file);
@@ -217,9 +377,22 @@ public final class IPDialGoogleDriveBackup {
         String resp = readAll(is);
         conn.disconnect();
         if (code < 200 || code >= 300) {
-            throw new Exception("Drive upload HTTP " + code);
+            throw new Exception("Drive upload HTTP " + code + extractGoogleError(resp));
         }
         return new JSONObject(resp).optString("id", "uploaded");
+    }
+
+    private static String extractGoogleError(String body) {
+        if (body == null || body.trim().isEmpty()) return "";
+        try {
+            JSONObject obj = new JSONObject(body);
+            JSONObject err = obj.optJSONObject("error");
+            if (err != null) {
+                String msg = err.optString("message", "").trim();
+                if (!msg.isEmpty()) return ": " + msg;
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     private static String httpGet(String urlStr, String token) throws Exception {
@@ -230,7 +403,7 @@ public final class IPDialGoogleDriveBackup {
         int code = conn.getResponseCode();
         String body = readAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
         conn.disconnect();
-        if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+        if (code < 200 || code >= 300) throw new Exception("HTTP " + code + extractGoogleError(body));
         return body;
     }
 
@@ -248,7 +421,7 @@ public final class IPDialGoogleDriveBackup {
         int code = conn.getResponseCode();
         String body = readAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
         conn.disconnect();
-        if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+        if (code < 200 || code >= 300) throw new Exception("HTTP " + code + extractGoogleError(body));
         return body;
     }
 

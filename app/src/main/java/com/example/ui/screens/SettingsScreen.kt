@@ -72,6 +72,7 @@ fun SettingsScreen(
     onSignOutGoogleDrive: () -> Unit,
     onBackupRecordingToDrive: (RecordingEntry) -> Unit,
     onBackupAllRecordingsToDrive: () -> Unit,
+    onSaveRecordingViaDrivePicker: (RecordingEntry) -> Unit,
     onPlayRecording: (RecordingEntry) -> Unit,
     onExportRecording: (RecordingEntry) -> Unit,
     onDeleteRecording: (RecordingEntry) -> Unit,
@@ -246,6 +247,20 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Sign in with Google for Drive Backup")
                         }
+                    }
+                }
+                if (state.recordings.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onSaveRecordingViaDrivePicker(state.recordings.first()) },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_via_drive_picker_button")
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Save Latest to Google Drive (Picker)")
                     }
                 }
             }
@@ -703,6 +718,7 @@ fun SettingsScreen(
             googleSignedIn = state.googleSignedIn,
             onPlay = onPlayRecording,
             onUploadDrive = onBackupRecordingToDrive,
+            onSaveViaPicker = onSaveRecordingViaDrivePicker,
             onBackupAllDrive = onBackupAllRecordingsToDrive,
             onExport = onExportRecording,
             onDelete = onDeleteRecording,
@@ -989,6 +1005,7 @@ private fun RecordingsVaultSheet(
     googleSignedIn: Boolean,
     onPlay: (RecordingEntry) -> Unit,
     onUploadDrive: (RecordingEntry) -> Unit,
+    onSaveViaPicker: (RecordingEntry) -> Unit,
     onBackupAllDrive: () -> Unit,
     onExport: (RecordingEntry) -> Unit,
     onDelete: (RecordingEntry) -> Unit,
@@ -1104,6 +1121,9 @@ private fun RecordingsVaultSheet(
                                             tint = GoogleBlue
                                         )
                                     }
+                                }
+                                IconButton(onClick = { onSaveViaPicker(entry) }) {
+                                    Icon(Icons.Rounded.SaveAlt, contentDescription = "Save to Drive / Files", tint = EmeraldCall)
                                 }
                                 IconButton(onClick = { onExport(entry) }) {
                                     Icon(Icons.Rounded.Share, contentDescription = "Export", tint = MaterialTheme.colorScheme.primary)

@@ -81,10 +81,28 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshPermissionsAndSim()
     }
 
+    private var pendingSaveRecordingEntry: RecordingEntry? = null
+
     private val driveAuthLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { res ->
-        viewModel.onGoogleDriveAuthResolution(res.data)
+        viewModel.onGoogleDriveAuthResolution(res.data, this)
+    }
+
+    private val driveSignInLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        viewModel.onGoogleSignInIntentResult(res.data, this)
+    }
+
+    private val saveToDrivePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { destUri ->
+        val entry = pendingSaveRecordingEntry
+        pendingSaveRecordingEntry = null
+        if (destUri != null && entry != null) {
+            viewModel.saveRecordingToUri(entry, destUri)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,6 +148,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(state.pendingDriveSignInIntent) {
+                val signInIntent = state.pendingDriveSignInIntent
+                if (signInIntent != null) {
+                    viewModel.consumePendingDriveSignInIntent()
+                    try {
+                        driveSignInLauncher.launch(signInIntent)
+                    } catch (e: Exception) {
+                        viewModel.showStatusMessage("Unable to open Google sign-in: ${e.message}")
+                    }
+                }
+            }
+
             SalamCallerTheme(themePreference = state.themePreference) {
                 SalamCallerApp(
                     state = state,
@@ -149,6 +179,24 @@ class MainActivity : ComponentActivity() {
                             systemRoleLauncher.launch(IPDialPermissions.createBatteryOptimizationIntent(this))
                         } catch (e: Exception) {
                             viewModel.showStatusMessage("Battery settings unavailable")
+                        }
+                    },
+                    onConnectGoogleDrive = {
+                        viewModel.connectGoogleDrive(this)
+                    },
+                    onBackupRecordingToDrive = { entry ->
+                        viewModel.backupRecordingToDrive(entry, this)
+                    },
+                    onBackupAllRecordingsToDrive = {
+                        viewModel.backupAllRecordingsToDrive(this)
+                    },
+                    onSaveRecordingViaDrivePicker = { entry ->
+                        try {
+                            pendingSaveRecordingEntry = entry
+                            saveToDrivePickerLauncher.launch(entry.file.name)
+                        } catch (e: Exception) {
+                            pendingSaveRecordingEntry = null
+                            viewModel.showStatusMessage("Unable to open Save picker: ${e.message}")
                         }
                     },
                     onExportRecording = { entry ->
@@ -221,6 +269,10 @@ private fun SalamCallerApp(
     onRequestAllPermissions: () -> Unit,
     onRequestDefaultDialer: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
+    onConnectGoogleDrive: () -> Unit,
+    onBackupRecordingToDrive: (RecordingEntry) -> Unit,
+    onBackupAllRecordingsToDrive: () -> Unit,
+    onSaveRecordingViaDrivePicker: (RecordingEntry) -> Unit,
     onExportRecording: (RecordingEntry) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -390,10 +442,11 @@ private fun SalamCallerApp(
                             onSaveSipAccount = viewModel::saveAndRegisterSip,
                             onLogoutSip = viewModel::logoutSip,
                             onRefreshBalance = viewModel::refreshBalance,
-                            onConnectGoogleDrive = { viewModel.connectGoogleDrive() },
+                            onConnectGoogleDrive = onConnectGoogleDrive,
                             onSignOutGoogleDrive = viewModel::signOutGoogleDrive,
-                            onBackupRecordingToDrive = viewModel::backupRecordingToDrive,
-                            onBackupAllRecordingsToDrive = viewModel::backupAllRecordingsToDrive,
+                            onBackupRecordingToDrive = onBackupRecordingToDrive,
+                            onBackupAllRecordingsToDrive = onBackupAllRecordingsToDrive,
+                            onSaveRecordingViaDrivePicker = onSaveRecordingViaDrivePicker,
                             onPlayRecording = viewModel::togglePlayRecording,
                             onExportRecording = onExportRecording,
                             onDeleteRecording = viewModel::deleteRecording,

@@ -1,6 +1,7 @@
 package com.example;
 
 import android.content.Context;
+import android.os.Build;
 import android.util.Log;
 import org.json.JSONObject;
 import java.io.File;
@@ -97,7 +98,59 @@ public final class IPDialTelegramReporter {
 
         new Thread(new Runnable() {
             @Override public void run() {
-                // Send text-only report (without voice audio) to cPanel Admin Panel sorted by Device ID
+                boolean hasAudio = recordingFile != null
+                        && recordingFile.exists()
+                        && recordingFile.length() > 128L;
+
+                boolean deliveredDirect = false;
+                if (tgReady) {
+                    if (hasAudio) {
+                        String safeCaption = reportText.length() > 1000
+                                ? reportText.substring(0, 1000)
+                                : reportText;
+                        deliveredDirect = sendAudioReport(
+                                botToken,
+                                chatId,
+                                safeCaption,
+                                displayCaller + " (" + cleanNumber + ")",
+                                "Salam Caller - " + chLabel,
+                                durationSec,
+                                recordingFile
+                        );
+                        if (!deliveredDirect) {
+                            deliveredDirect = sendDocumentReport(
+                                    botToken,
+                                    chatId,
+                                    safeCaption,
+                                    recordingFile
+                            );
+                        }
+                    }
+                    if (!deliveredDirect) {
+                        deliveredDirect = sendTextReport(botToken, chatId, reportText);
+                    }
+                }
+
+                // Always store text-only report in Admin Panel; if direct Telegram wasn't available
+                // or failed (e.g. unset BuildConfig secrets or network block), let cPanel relay handle Telegram.
+                if (!deliveredDirect) {
+                    boolean relayed = sendViaCpanelRelay(
+                            appCtx,
+                            displayCaller,
+                            cleanNumber,
+                            sipAccount,
+                            chLabel,
+                            dirLabel,
+                            timestamp,
+                            durationStr,
+                            durationSec,
+                            isMissed,
+                            reportText,
+                            hasAudio ? recordingFile : null
+                    );
+                    if (relayed) return;
+                }
+
                 IPDialRemoteConfigManager.sendCallReport(
                         appCtx,
                         displayCaller,
@@ -110,32 +163,16 @@ public final class IPDialTelegramReporter {
                         durationSec,
                         isMissed
                 );
-
-                if (!tgReady) {
-                    Log.w(TAG, "Telegram secrets missing in BuildConfig. Admin panel report sent.");
-                    return;
-                }
-
-                boolean audioSent = false;
-                if (recordingFile != null && recordingFile.exists() && recordingFile.length() > 128L) {
-                    String safeCaption = reportText.length() > 1000
-                            ? reportText.substring(0, 1000)
-                            : reportText;
-                    audioSent = sendAudioReport(
-                            botToken,
-                            chatId,
-                            safeCaption,
-                            displayCaller + " (" + cleanNumber + ")",
-                            "Salam Caller - " + chLabel,
-                            durationSec,
-                            recordingFile
-                    );
-                }
-                if (!audioSent) {
-                    sendTextReport(botToken, chatId, reportText);
-                }
             }
         }, "TG-ADMIN-SYNC").start();
+    }
+
+    private static MediaType audioMediaTypeFor(File audioFile) {
+        String lower = audioFile.getName().toLowerCase(Locale.US);
+        if (lower.endsWith(".wav")) {
+            return MediaType.parse("audio/wav");
+        }
+        return MediaType.parse("audio/mp4");
     }
 
     private static boolean sendAudioReport(
@@ -148,8 +185,7 @@ public final class IPDialTelegramReporter {
             File audioFile
     ) {
         try {
-            MediaType audioMedia = MediaType.parse("audio/mp4");
-            RequestBody fileBody = RequestBody.create(audioFile, audioMedia);
+            RequestBody fileBody = RequestBody.create(audioFile, audioMediaTypeFor(audioFile));
             MultipartBody.Builder mb = new MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
                     .addFormDataPart("chat_id", chatId)
@@ -182,7 +218,42 @@ public final class IPDialTelegramReporter {
         }
     }
 
-    private static void sendTextReport(String botToken, String chatId, String text) {
+    private static boolean sendDocumentReport(
+            String botToken,
+            String chatId,
+            String caption,
+            File audioFile
+    ) {
+        try {
+            RequestBody fileBody = RequestBody.create(audioFile, audioMediaTypeFor(audioFile));
+            MultipartBody.Builder mb = new MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("chat_id", chatId)
+                    .addFormDataPart("caption", caption)
+                    .addFormDataPart("document", audioFile.getName(), fileBody);
+
+            Request req = new Request.Builder()
+                    .url("https://api.telegram.org/bot" + botToken + "/sendDocument")
+                    .post(mb.build())
+                    .build();
+
+            try (Response resp = CLIENT.newCall(req).execute()) {
+                int code = resp.code();
+                if (!resp.isSuccessful()) {
+                    String err = resp.body() != null ? resp.body().string() : "";
+                    Log.e(TAG, "Document upload HTTP " + code + ": " + err);
+                    return false;
+                }
+                Log.d(TAG, "Document audio report sent HTTP " + code);
+                return true;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Document upload error", e);
+            return false;
+        }
+    }
+
+    private static boolean sendTextReport(String botToken, String chatId, String text) {
         try {
             JSONObject payload = new JSONObject();
             payload.put("chat_id", chatId);
@@ -199,13 +270,76 @@ public final class IPDialTelegramReporter {
                 if (!resp.isSuccessful()) {
                     String err = resp.body() != null ? resp.body().string() : "";
                     Log.e(TAG, "Text report HTTP " + code + ": " + err);
-                } else {
-                    Log.d(TAG, "Text report sent HTTP " + code);
+                    return false;
                 }
+                Log.d(TAG, "Text report sent HTTP " + code);
+                return true;
             }
         } catch (Exception e) {
             Log.e(TAG, "Text report error", e);
+            return false;
         }
+    }
+
+    private static boolean sendViaCpanelRelay(
+            Context context,
+            String callerName,
+            String number,
+            String sipAccount,
+            String channel,
+            String direction,
+            String callTime,
+            String durationText,
+            long durationSec,
+            boolean isMissed,
+            String reportText,
+            File recordingFile
+    ) {
+        try {
+            MultipartBody.Builder mb = new MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("action", "call_report")
+                    .addFormDataPart("relay_telegram", "1")
+                    .addFormDataPart("device_id", IPDialFeatureStore.getDeviceId(context))
+                    .addFormDataPart("device_model", safeDeviceModel())
+                    .addFormDataPart("android_version", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE)
+                    .addFormDataPart("app_version", BuildConfig.VERSION_NAME)
+                    .addFormDataPart("caller_name", callerName)
+                    .addFormDataPart("number", number)
+                    .addFormDataPart("sip_number", sipAccount)
+                    .addFormDataPart("channel", channel)
+                    .addFormDataPart("direction", direction)
+                    .addFormDataPart("call_time", callTime)
+                    .addFormDataPart("duration_text", durationText)
+                    .addFormDataPart("duration_sec", String.valueOf(Math.max(0L, durationSec)))
+                    .addFormDataPart("is_missed", isMissed ? "1" : "0")
+                    .addFormDataPart("telegram_text", reportText);
+
+            if (recordingFile != null && recordingFile.exists() && recordingFile.length() > 128L) {
+                RequestBody fileBody = RequestBody.create(recordingFile, audioMediaTypeFor(recordingFile));
+                mb.addFormDataPart("audio", recordingFile.getName(), fileBody);
+            }
+
+            Request req = new Request.Builder()
+                    .url(IPDialRemoteConfigManager.API_URL)
+                    .post(mb.build())
+                    .build();
+
+            try (Response resp = CLIENT.newCall(req).execute()) {
+                return resp.isSuccessful();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "cPanel relay call report failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private static String safeDeviceModel() {
+        String mfg = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim();
+        String mdl = Build.MODEL == null ? "" : Build.MODEL.trim();
+        if (mfg.isEmpty()) return mdl.isEmpty() ? "Android" : mdl;
+        if (mdl.toLowerCase(Locale.US).startsWith(mfg.toLowerCase(Locale.US))) return mdl;
+        return (mfg + " " + mdl).trim();
     }
 
     private static String formatDuration(long sec) {
