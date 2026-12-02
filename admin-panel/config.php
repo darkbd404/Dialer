@@ -190,11 +190,30 @@ function init_schema(PDO $pdo): void
         );
     ");
 
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS live_chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            sender_role TEXT NOT NULL DEFAULT 'user',
+            sender_label TEXT NOT NULL DEFAULT '',
+            message_text TEXT NOT NULL DEFAULT '',
+            file_name TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL DEFAULT '',
+            file_mime TEXT NOT NULL DEFAULT '',
+            file_size INTEGER NOT NULL DEFAULT 0,
+            is_read_by_admin INTEGER NOT NULL DEFAULT 0,
+            is_read_by_user INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+    ");
+
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_reports_device ON call_reports(device_serial, id DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen_at DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_contacts_device ON device_contacts(device_id, contact_name);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sip_accounts_device ON device_sip_accounts(device_id, is_active DESC, id DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_dynamic_items_sort ON app_dynamic_items(sort_order ASC, id ASC);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_chat_device_id ON live_chat_messages(device_id, id ASC);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_chat_unread_admin ON live_chat_messages(sender_role, is_read_by_admin);');
 
     $defaults = [
         'maintenance_enabled' => '0',
@@ -216,6 +235,7 @@ function init_schema(PDO $pdo): void
         'feature_messaging_enabled' => '1',
         'feature_force_record' => '0',
         'balance_api_template' => 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
+        'sip_recharge_url_template' => 'https://{domain}/#recharge',
         'feature_controls_json' => json_encode(default_feature_controls(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}',
         'dev_about_enabled' => '1',
         'dev_mobile_call' => '1',
@@ -240,6 +260,7 @@ function init_schema(PDO $pdo): void
 function default_feature_controls(): array
 {
     $defs = [
+        'live_chat_admin' => 'Live Chat Admin',
         'sip_profile' => 'SIP Profile',
         'balance_show' => 'API to Balance Show',
         'balance_recharge' => 'Balance Recharge',
@@ -263,6 +284,103 @@ function default_feature_controls(): array
         ];
     }
     return $out;
+}
+
+function get_chat_upload_dir(): string
+{
+    $dir = SALAM_DATA_DIR . '/chat_uploads';
+    if (!is_dir($dir)) {
+        mkdir($dir, 0750, true);
+    }
+    $htaccess = $dir . '/.htaccess';
+    if (!file_exists($htaccess)) {
+        @file_put_contents($htaccess, "Options -Indexes\n<FilesMatch \"\\.(php|phtml|php5|phar|cgi|pl)$\">\n    Require all denied\n</FilesMatch>\n");
+    }
+    return $dir;
+}
+
+function save_chat_upload(array $file): ?array
+{
+    if (empty($file['tmp_name']) || !is_uploaded_file((string)$file['tmp_name'])) {
+        return null;
+    }
+    $size = (int)($file['size'] ?? 0);
+    if ($size <= 0 || $size > 15 * 1024 * 1024) {
+        return null;
+    }
+    $origName = basename(trim((string)($file['name'] ?? 'attachment')));
+    $safeDisplayName = preg_replace('/[^a-zA-Z0-9._ -]/', '_', $origName);
+    if (!is_string($safeDisplayName) || $safeDisplayName === '') {
+        $safeDisplayName = 'file_' . time();
+    }
+    $ext = strtolower((string)pathinfo($safeDisplayName, PATHINFO_EXTENSION));
+    $blockedExts = ['php', 'phtml', 'php3', 'php4', 'php5', 'phar', 'cgi', 'pl', 'sh', 'exe', 'bat'];
+    $storeExt = ($ext !== '' && !in_array($ext, $blockedExts, true) && strlen($ext) <= 10) ? $ext : 'bin';
+    $storedName = bin2hex(random_bytes(16)) . '.' . $storeExt;
+    $dest = get_chat_upload_dir() . '/' . $storedName;
+    if (!move_uploaded_file((string)$file['tmp_name'], $dest)) {
+        return null;
+    }
+    $mime = trim((string)($file['type'] ?? 'application/octet-stream'));
+    if (function_exists('finfo_open')) {
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+        if ($finfo !== false) {
+            $detected = finfo_file($finfo, $dest);
+            if (is_string($detected) && $detected !== '') {
+                $mime = $detected;
+            }
+            finfo_close($finfo);
+        }
+    }
+    if ($mime === '' || stripos($mime, 'php') !== false) {
+        $mime = 'application/octet-stream';
+    }
+    return [
+        'file_name' => substr($safeDisplayName, 0, 140),
+        'file_path' => $storedName,
+        'file_mime' => substr($mime, 0, 100),
+        'file_size' => $size,
+    ];
+}
+
+function delete_chat_stored_file(?string $storedName): void
+{
+    $clean = basename(trim((string)$storedName));
+    if ($clean === '' || $clean === '.' || $clean === '..') {
+        return;
+    }
+    $full = get_chat_upload_dir() . '/' . $clean;
+    if (is_file($full)) {
+        @unlink($full);
+    }
+}
+
+function format_chat_row(array $row, bool $forAdmin = false): array
+{
+    $id = (int)$row['id'];
+    $devId = (string)$row['device_id'];
+    $hasFile = ((string)($row['file_path'] ?? '')) !== '';
+    $fileUrl = '';
+    if ($hasFile) {
+        $fileUrl = $forAdmin
+            ? ('chat_file.php?id=' . $id . '&admin=1')
+            : ('https://www.salam.whf.bz/Salam_Caller/chat_file.php?id=' . $id . '&device_id=' . rawurlencode($devId));
+    }
+    return [
+        'id' => $id,
+        'device_id' => $devId,
+        'sender_role' => (string)$row['sender_role'],
+        'sender_label' => (string)$row['sender_label'],
+        'message_text' => (string)$row['message_text'],
+        'file_name' => (string)($row['file_name'] ?? ''),
+        'file_mime' => (string)($row['file_mime'] ?? ''),
+        'file_size' => (int)($row['file_size'] ?? 0),
+        'has_file' => $hasFile,
+        'file_url' => $fileUrl,
+        'is_read_by_admin' => ((int)($row['is_read_by_admin'] ?? 0)) === 1,
+        'is_read_by_user' => ((int)($row['is_read_by_user'] ?? 0)) === 1,
+        'created_at' => (int)($row['created_at'] ?? 0),
+    ];
 }
 
 function get_feature_controls(PDO $pdo): array

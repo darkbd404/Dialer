@@ -24,6 +24,154 @@ public final class IPDialBalanceManager {
         void onResult(boolean ok, String balance, String currency, String rawPreview);
     }
 
+    public interface VoucherListener {
+        void onComplete(boolean ok, String message, String newBalance, String currency);
+    }
+
+    public static String resolveRechargePortalUrl(Context context) {
+        String server = IPDialFeatureStore.getSipServer(context).trim();
+        String user = IPDialFeatureStore.getSipUser(context);
+        String pass = IPDialFeatureStore.getSipPass(context);
+        int port = IPDialFeatureStore.getSipPort(context);
+        String tpl = IPDialToolsStore.getRemoteRechargeUrlTemplate(context);
+        if (tpl == null || tpl.trim().isEmpty()) {
+            tpl = IPDialToolsStore.DEFAULT_SIP_RECHARGE_URL_TEMPLATE;
+        }
+        String effectiveDomain = server.isEmpty()
+                ? "sip.amarip.net"
+                : ((server.toLowerCase(Locale.US).contains("webvoice") || server.contains("103.129.202.202"))
+                ? "billing.webvoice.net"
+                : server);
+        return expandTemplate(tpl, effectiveDomain, user, port, pass);
+    }
+
+    public static void rechargeVoucherOnSipServer(
+            final Context context,
+            final String voucherPin,
+            final VoucherListener listener
+    ) {
+        final String cleanPin = voucherPin == null ? "" : voucherPin.trim();
+        final String user = IPDialFeatureStore.getSipUser(context);
+        final String pass = IPDialFeatureStore.getSipPass(context);
+        final String server = IPDialFeatureStore.getSipServer(context).trim();
+        if (cleanPin.isEmpty()) {
+            postVoucher(listener, false, "Enter your SIP Voucher PIN", "", "");
+            return;
+        }
+        if (user.isEmpty() || pass.isEmpty() || server.isEmpty()) {
+            postVoucher(listener, false, "Sign in to a SIP account first", "", "");
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String lowerSrv = server.toLowerCase(Locale.US);
+                    String baseUrl = (lowerSrv.contains("webvoice") || lowerSrv.contains("103.129.202.202"))
+                            ? "https://billing.webvoice.net"
+                            : "https://" + server;
+
+                    String token = "";
+                    try {
+                        String loginBody = fetchPostJsonLogin(baseUrl + "/api/mobile/login", user, pass);
+                        JSONObject lo = new JSONObject(loginBody);
+                        token = first(lo, "token", "access_token");
+                        if (token == null) {
+                            JSONObject data = lo.optJSONObject("data");
+                            if (data != null) token = first(data, "token", "access_token");
+                        }
+                    } catch (Exception ignored) {}
+
+                    String[] endpoints = new String[] {
+                        baseUrl + "/api/mobile/voucher",
+                        baseUrl + "/api/mobile/recharge",
+                        baseUrl + "/api/voucher",
+                        baseUrl + "/api/recharge"
+                    };
+
+                    String lastErr = "";
+                    for (String ep : endpoints) {
+                        try {
+                            JSONObject body = new JSONObject();
+                            body.put("username", user);
+                            body.put("password", pass);
+                            body.put("pin", cleanPin);
+                            body.put("voucher", cleanPin);
+                            body.put("code", cleanPin);
+                            String resp = fetchPostJsonWithToken(ep, body, token == null ? "" : token);
+                            if (resp != null && !resp.trim().isEmpty()) {
+                                String trimmed = resp.trim();
+                                if (trimmed.startsWith("{")) {
+                                    JSONObject jo = new JSONObject(trimmed);
+                                    boolean ok = !jo.has("error") && jo.optBoolean("ok", true) && jo.optBoolean("success", true);
+                                    String msg = first(jo, "message", "msg", "status", "error");
+                                    ParsedBalance pb = parseBalanceResponse(trimmed);
+                                    if (ok || pb.found) {
+                                        if (pb.found) {
+                                            IPDialFeatureStore.setBalance(context, pb.balance, pb.currency);
+                                        }
+                                        postVoucher(
+                                                listener,
+                                                true,
+                                                msg != null ? msg : "SIP voucher recharge completed",
+                                                pb.found ? pb.balance : "",
+                                                pb.currency
+                                        );
+                                        return;
+                                    } else if (msg != null && !msg.isEmpty()) {
+                                        lastErr = msg;
+                                    }
+                                }
+                            }
+                        } catch (Exception ex) {
+                            lastErr = ex.getMessage() != null ? ex.getMessage() : "";
+                        }
+                    }
+
+                    String fallbackMsg = !lastErr.isEmpty()
+                            ? (lastErr + " — You can also recharge directly in the SIP Portal tab.")
+                            : "SIP server requires web portal recharge. Open the SIP Portal tab (" + resolveRechargePortalUrl(context) + ").";
+                    postVoucher(listener, false, fallbackMsg, "", "");
+                } catch (Exception e) {
+                    postVoucher(listener, false, "Unable to contact SIP recharge server: " + e.getMessage(), "", "");
+                }
+            }
+        }, "SIP-VOUCHER-RECHARGE").start();
+    }
+
+    private static String fetchPostJsonWithToken(String apiUrl, JSONObject bodyObj, String token) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(apiUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "application/json");
+            if (token != null && !token.trim().isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token.trim());
+            }
+            conn.setDoOutput(true);
+            OutputStream os = conn.getOutputStream();
+            os.write(bodyObj.toString().getBytes("UTF-8"));
+            os.close();
+            int code = conn.getResponseCode();
+            InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            String body = read(in);
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+            return body;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static void postVoucher(final VoucherListener l, final boolean ok, final String msg, final String bal, final String cur) {
+        if (l == null) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() { l.onComplete(ok, msg, bal, cur); }
+        });
+    }
+
     public static void refresh(final Context context, final Listener listener) {
         final String customEndpoint = IPDialFeatureStore.getBalanceApi(context);
         final String token = IPDialFeatureStore.getBalanceToken(context);

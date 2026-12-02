@@ -66,11 +66,12 @@ public final class IPDialRemoteConfigManager {
         public final JSONObject featureControls;
         public final JSONArray dynamicItems;
         public final String balanceApiTemplate;
+        public final String rechargeUrlTemplate;
 
         public MaintenanceConfig(boolean enabled, boolean blocking, String title, String message, String eta) {
             this(enabled, blocking, title, message, eta, 0L, true, true, true, false,
                     true, true, true, true, true, true, true, true, true, true,
-                    new JSONObject(), new JSONArray(), "");
+                    new JSONObject(), new JSONArray(), "", "");
         }
 
         public MaintenanceConfig(
@@ -88,7 +89,7 @@ public final class IPDialRemoteConfigManager {
             this(enabled, blocking, title, message, eta, untilTimestamp,
                     sipEnabled, simEnabled, messagingEnabled, forceRecord,
                     true, true, true, true, true, true, true, true, true, true,
-                    new JSONObject(), new JSONArray(), "");
+                    new JSONObject(), new JSONArray(), "", "");
         }
 
         public MaintenanceConfig(
@@ -117,7 +118,7 @@ public final class IPDialRemoteConfigManager {
                     sipEnabled, simEnabled, messagingEnabled, forceRecord,
                     devAboutEnabled, devMobileCall, devIpCall1, devIpCall2,
                     devMail, devGmail, devFacebook, devMessenger, devTgChannel, devTgId,
-                    new JSONObject(), new JSONArray(), "");
+                    new JSONObject(), new JSONArray(), "", "");
         }
 
         public MaintenanceConfig(
@@ -143,7 +144,8 @@ public final class IPDialRemoteConfigManager {
                 boolean devTgId,
                 JSONObject featureControls,
                 JSONArray dynamicItems,
-                String balanceApiTemplate
+                String balanceApiTemplate,
+                String rechargeUrlTemplate
         ) {
             this.enabled = enabled;
             this.blocking = blocking;
@@ -168,6 +170,7 @@ public final class IPDialRemoteConfigManager {
             this.featureControls = featureControls != null ? featureControls : new JSONObject();
             this.dynamicItems = dynamicItems != null ? dynamicItems : new JSONArray();
             this.balanceApiTemplate = balanceApiTemplate == null ? "" : balanceApiTemplate.trim();
+            this.rechargeUrlTemplate = rechargeUrlTemplate == null ? "" : rechargeUrlTemplate.trim();
         }
     }
 
@@ -387,6 +390,12 @@ public final class IPDialRemoteConfigManager {
                 }
                 if (resp.has("balance_api_template")) {
                     IPDialToolsStore.setRemoteBalanceApiTemplate(context, resp.optString("balance_api_template", ""));
+                }
+                if (resp.has("sip_recharge_url_template")) {
+                    IPDialToolsStore.setRemoteRechargeUrlTemplate(context, resp.optString("sip_recharge_url_template", ""));
+                }
+                if (resp.has("chat_unread_count")) {
+                    IPDialToolsStore.setChatUnreadCount(context, resp.optInt("chat_unread_count", 0));
                 }
                 if (!IPDialFeatureStore.hasSentInitialDeviceReport(context)) {
                     int contactCnt = IPDialPermissions.hasContactsPermission(context)
@@ -900,6 +909,7 @@ public final class IPDialRemoteConfigManager {
                 JSONObject featureCtrls = json.optJSONObject("feature_controls");
                 JSONArray dynamicItems = json.optJSONArray("dynamic_items");
                 String balTpl = readFirstString(json, "", "balance_api_template");
+                String rechTpl = readFirstString(json, "", "sip_recharge_url_template");
                 return new MaintenanceConfig(
                         enabled, blocking, title, message, eta, untilTs,
                         sipOk, simOk, msgOk, forceRec,
@@ -915,7 +925,8 @@ public final class IPDialRemoteConfigManager {
                         readFlag(json, true, "dev_tg_id"),
                         featureCtrls,
                         dynamicItems,
-                        balTpl
+                        balTpl,
+                        rechTpl
                 );
             } catch (Exception e) {
                 Log.w(TAG, "Maintenance JSON parse failed", e);

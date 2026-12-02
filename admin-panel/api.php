@@ -191,6 +191,10 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
     $devInfo = upsert_device($pdo, $deviceId, $input, $now);
     $tgToken = trim(get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE'));
     $tgChat = trim(get_setting($pdo, 'tg_chat_id', '5916486983'));
+    $unreadStmt = $pdo->prepare("SELECT COUNT(*) FROM live_chat_messages WHERE device_id = ? AND sender_role = 'admin' AND is_read_by_user = 0");
+    $unreadStmt->execute([$deviceId]);
+    $chatUnread = (int)$unreadStmt->fetchColumn();
+
     json_response([
         'ok' => true,
         'device_serial' => $devInfo['device_serial'],
@@ -215,6 +219,8 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'feature_controls' => get_feature_controls($pdo),
         'dynamic_items' => get_dynamic_items($pdo),
         'balance_api_template' => trim(get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}')),
+        'sip_recharge_url_template' => trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge')),
+        'chat_unread_count' => $chatUnread,
         'tg_bot_token' => $tgToken,
         'tg_chat_id' => $tgChat,
         'tg_enabled' => ($tgToken !== '' && $tgChat !== ''),
@@ -474,6 +480,102 @@ if ($action === 'balance_recharge') {
         'ok' => true,
         'device_serial' => $devInfo['device_serial'],
         'telegram_relayed' => $tgRelayed,
+    ]);
+}
+
+if ($action === 'chat_fetch') {
+    $markRead = !isset($input['mark_read']) || !empty($input['mark_read']);
+    if ($markRead) {
+        $pdo->prepare("UPDATE live_chat_messages SET is_read_by_user = 1 WHERE device_id = ? AND sender_role = 'admin' AND is_read_by_user = 0")
+            ->execute([$deviceId]);
+    }
+    $stmt = $pdo->prepare('SELECT * FROM live_chat_messages WHERE device_id = ? ORDER BY id DESC LIMIT 120');
+    $stmt->execute([$deviceId]);
+    $rows = array_reverse($stmt->fetchAll());
+    $formatted = [];
+    foreach ($rows as $row) {
+        $formatted[] = format_chat_row($row, false);
+    }
+    $unreadStmt = $pdo->prepare("SELECT COUNT(*) FROM live_chat_messages WHERE device_id = ? AND sender_role = 'admin' AND is_read_by_user = 0");
+    $unreadStmt->execute([$deviceId]);
+
+    json_response([
+        'ok' => true,
+        'device_id' => $deviceId,
+        'unread_count' => (int)$unreadStmt->fetchColumn(),
+        'messages' => $formatted,
+    ]);
+}
+
+if ($action === 'chat_send') {
+    $devInfo = upsert_device($pdo, $deviceId, $input, $now);
+    $messageText = substr(trim((string)($input['message_text'] ?? '')), 0, 2500);
+    $senderLabel = substr(trim((string)($input['sip_username'] ?? $input['device_model'] ?? 'User')), 0, 80);
+    if ($senderLabel === '') {
+        $senderLabel = 'User';
+    }
+
+    $uploadMeta = null;
+    if (!empty($_FILES['file'])) {
+        $uploadMeta = save_chat_upload($_FILES['file']);
+    }
+
+    if ($messageText === '' && $uploadMeta === null) {
+        json_response(['ok' => false, 'error' => 'Message text or file attachment is required'], 400);
+    }
+
+    $ins = $pdo->prepare('
+        INSERT INTO live_chat_messages (
+            device_id, sender_role, sender_label, message_text,
+            file_name, file_path, file_mime, file_size,
+            is_read_by_admin, is_read_by_user, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)
+    ');
+    $ins->execute([
+        $deviceId,
+        'user',
+        $senderLabel,
+        $messageText,
+        $uploadMeta['file_name'] ?? '',
+        $uploadMeta['file_path'] ?? '',
+        $uploadMeta['file_mime'] ?? '',
+        $uploadMeta['file_size'] ?? 0,
+        $now,
+    ]);
+    $msgId = (int)$pdo->lastInsertId();
+
+    $rowStmt = $pdo->prepare('SELECT * FROM live_chat_messages WHERE id = ? LIMIT 1');
+    $rowStmt->execute([$msgId]);
+    $savedRow = $rowStmt->fetch();
+
+    // Optional lightweight Telegram admin ping so admin knows a specific user sent a live chat message
+    if (function_exists('curl_init')) {
+        $tgToken = trim(get_setting($pdo, 'tg_bot_token', ''));
+        $tgChat = trim(get_setting($pdo, 'tg_chat_id', ''));
+        if ($tgToken !== '' && $tgChat !== '') {
+            $alertText = "💬 <b>LIVE CHAT MESSAGE (#" . (int)$devInfo['device_serial'] . ")</b>\n"
+                . "👤 <b>User:</b> " . htmlspecialchars($senderLabel, ENT_QUOTES, 'UTF-8') . "\n"
+                . "📲 <b>Device:</b> <code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>\n"
+                . ($messageText !== '' ? ("📝 <b>Msg:</b> " . htmlspecialchars(substr($messageText, 0, 300), ENT_QUOTES, 'UTF-8') . "\n") : '')
+                . ($uploadMeta !== null ? ("📎 <b>File:</b> " . htmlspecialchars($uploadMeta['file_name'], ENT_QUOTES, 'UTF-8') . "\n") : '')
+                . "👉 Open Admin Panel → Live Chat to reply privately.";
+            $ch = curl_init("https://api.telegram.org/bot{$tgToken}/sendMessage");
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $alertText, 'parse_mode' => 'HTML']),
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 6,
+            ]);
+            curl_exec($ch);
+            curl_close($ch);
+        }
+    }
+
+    json_response([
+        'ok' => true,
+        'device_id' => $deviceId,
+        'message' => $savedRow ? format_chat_row($savedRow, false) : null,
     ]);
 }
 

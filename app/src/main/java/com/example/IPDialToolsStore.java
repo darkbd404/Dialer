@@ -12,6 +12,8 @@ public final class IPDialToolsStore {
     private static final String PREF = "sip_tools_store";
     public static final String DEFAULT_BALANCE_API_TEMPLATE =
             "https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}";
+    public static final String DEFAULT_SIP_RECHARGE_URL_TEMPLATE =
+            "https://{domain}/#recharge";
 
     private static SharedPreferences p(Context c) {
         return c.getSharedPreferences(PREF, Context.MODE_PRIVATE);
@@ -252,6 +254,45 @@ public final class IPDialToolsStore {
         if (c == null) return DEFAULT_BALANCE_API_TEMPLATE;
         String saved = p(c).getString("remote_balance_api_template", "").trim();
         return saved.isEmpty() ? DEFAULT_BALANCE_API_TEMPLATE : saved;
+    }
+
+    public static void setRemoteRechargeUrlTemplate(Context c, String template) {
+        if (c == null) return;
+        String clean = template == null ? "" : template.trim();
+        p(c).edit().putString("remote_recharge_url_template", clean).apply();
+    }
+
+    public static String getRemoteRechargeUrlTemplate(Context c) {
+        if (c == null) return DEFAULT_SIP_RECHARGE_URL_TEMPLATE;
+        String saved = p(c).getString("remote_recharge_url_template", "").trim();
+        return saved.isEmpty() ? DEFAULT_SIP_RECHARGE_URL_TEMPLATE : saved;
+    }
+
+    // ---------------- Live Chat Admin Cache ----------------
+
+    public static void setChatUnreadCount(Context c, int count) {
+        if (c == null) return;
+        p(c).edit().putInt("chat_unread_count", Math.max(0, count)).apply();
+    }
+
+    public static int getChatUnreadCount(Context c) {
+        return c == null ? 0 : Math.max(0, p(c).getInt("chat_unread_count", 0));
+    }
+
+    public static synchronized void setCachedChatMessagesJson(Context c, String jsonStr) {
+        if (c == null) return;
+        String safe = (jsonStr != null && jsonStr.trim().startsWith("[")) ? jsonStr.trim() : "[]";
+        p(c).edit().putString("chat_messages_cache", safe).apply();
+    }
+
+    public static synchronized JSONArray getCachedChatMessagesJson(Context c) {
+        if (c == null) return new JSONArray();
+        try {
+            String raw = p(c).getString("chat_messages_cache", "[]");
+            return raw.trim().startsWith("[") ? new JSONArray(raw) : new JSONArray();
+        } catch (Exception e) {
+            return new JSONArray();
+        }
     }
 
     private IPDialToolsStore() {}

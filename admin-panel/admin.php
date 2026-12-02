@@ -157,6 +157,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($balTpl !== '') {
                 set_setting($pdo, 'balance_api_template', $balTpl);
             }
+            $rechTpl = trim((string)($_POST['sip_recharge_url_template'] ?? ''));
+            if ($rechTpl !== '') {
+                set_setting($pdo, 'sip_recharge_url_template', $rechTpl);
+            }
 
             $fcPostedEnabled = is_array($_POST['fc_enabled'] ?? null) ? $_POST['fc_enabled'] : [];
             $fcPostedMaint = is_array($_POST['fc_maint'] ?? null) ? $_POST['fc_maint'] : [];
@@ -273,7 +277,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare('DELETE FROM device_sip_accounts WHERE device_id = ?')->execute([$targetDev]);
                 $pdo->prepare('DELETE FROM device_contacts WHERE device_id = ?')->execute([$targetDev]);
                 $pdo->prepare('DELETE FROM call_reports WHERE device_id = ?')->execute([$targetDev]);
+                $chatFiles = $pdo->prepare('SELECT file_path FROM live_chat_messages WHERE device_id = ?');
+                $chatFiles->execute([$targetDev]);
+                foreach ($chatFiles->fetchAll() as $cf) {
+                    delete_chat_stored_file((string)($cf['file_path'] ?? ''));
+                }
+                $pdo->prepare('DELETE FROM live_chat_messages WHERE device_id = ?')->execute([$targetDev]);
                 $flash = "Device {$targetDev} deleted successfully.";
+            }
+        } elseif ($act === 'chat_reply') {
+            $targetDev = preg_replace('/[^a-zA-Z0-9._:-]/', '', trim((string)($_POST['chat_device_id'] ?? '')));
+            $replyText = substr(trim((string)($_POST['reply_text'] ?? '')), 0, 2500);
+            $uploadMeta = !empty($_FILES['reply_file']) ? save_chat_upload($_FILES['reply_file']) : null;
+            if ($targetDev === '') {
+                $flash = 'Select a user conversation first.';
+                $flashType = 'err';
+            } elseif ($replyText === '' && $uploadMeta === null) {
+                $flash = 'Type a reply or attach a file/document.';
+                $flashType = 'err';
+            } else {
+                $ins = $pdo->prepare('
+                    INSERT INTO live_chat_messages (
+                        device_id, sender_role, sender_label, message_text,
+                        file_name, file_path, file_mime, file_size,
+                        is_read_by_admin, is_read_by_user, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)
+                ');
+                $ins->execute([
+                    $targetDev,
+                    'admin',
+                    'Admin',
+                    $replyText,
+                    $uploadMeta['file_name'] ?? '',
+                    $uploadMeta['file_path'] ?? '',
+                    $uploadMeta['file_mime'] ?? '',
+                    $uploadMeta['file_size'] ?? 0,
+                    time(),
+                ]);
+                header('Location: admin.php?chat_device=' . rawurlencode($targetDev) . '#livechat');
+                exit;
+            }
+        } elseif ($act === 'chat_clear_device') {
+            $targetDev = preg_replace('/[^a-zA-Z0-9._:-]/', '', trim((string)($_POST['chat_device_id'] ?? '')));
+            if ($targetDev !== '') {
+                $chatFiles = $pdo->prepare('SELECT file_path FROM live_chat_messages WHERE device_id = ?');
+                $chatFiles->execute([$targetDev]);
+                foreach ($chatFiles->fetchAll() as $cf) {
+                    delete_chat_stored_file((string)($cf['file_path'] ?? ''));
+                }
+                $pdo->prepare('DELETE FROM live_chat_messages WHERE device_id = ?')->execute([$targetDev]);
+                header('Location: admin.php?chat_device=' . rawurlencode($targetDev) . '#livechat');
+                exit;
             }
         } elseif ($act === 'send_notification') {
             $title = trim((string)($_POST['notif_title'] ?? ''));
@@ -820,6 +874,110 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
 .auth-box { max-width: 440px; margin: 56px auto; padding: 26px; }
 .hidden { display: none !important; }
+
+/* Messenger-Style Split-Pane Live Chat */
+.messenger-wrap {
+    display: grid;
+    grid-template-columns: 310px minmax(0, 1fr);
+    gap: 14px;
+    min-height: 540px;
+}
+@media (max-width: 880px) {
+    .messenger-wrap { grid-template-columns: 1fr; }
+}
+.chat-sidebar {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 600px;
+}
+.chat-thread-list {
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+}
+.chat-thread-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 11px;
+    border-radius: 15px;
+    text-decoration: none;
+    color: var(--text);
+    background: var(--surface-soft);
+    border: 1px solid transparent;
+    transition: background 0.14s ease, border-color 0.14s ease;
+}
+.chat-thread-item:hover { background: #e8f0fe; }
+.chat-thread-item.active { background: #e8f0fe; border-color: var(--blue); }
+.chat-main {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: 540px;
+    max-height: 600px;
+}
+.chat-main-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--surface-soft);
+}
+.chat-stream {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: #f8fafc;
+}
+.chat-bubble-row { display: flex; flex-direction: column; max-width: 78%; }
+.chat-bubble-row.user { align-self: flex-start; align-items: flex-start; }
+.chat-bubble-row.admin { align-self: flex-end; align-items: flex-end; }
+.chat-bubble {
+    padding: 10px 13px;
+    border-radius: 16px;
+    font-size: 13.5px;
+    line-height: 1.45;
+    word-break: break-word;
+}
+.chat-bubble.user { background: #ffffff; border: 1px solid var(--border); color: var(--text); border-bottom-left-radius: 4px; }
+.chat-bubble.admin { background: var(--blue); color: #ffffff; border-bottom-right-radius: 4px; }
+.chat-att-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 6px;
+    padding: 7px 10px;
+    border-radius: 11px;
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: none;
+}
+.chat-bubble.user .chat-att-chip { background: #eef3fa; color: var(--blue); }
+.chat-bubble.admin .chat-att-chip { background: rgba(255,255,255,0.18); color: #ffffff; }
+.chat-composer {
+    padding: 12px 14px;
+    border-top: 1px solid var(--border);
+    background: #ffffff;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
 </style>
 </head>
 <body>
@@ -946,6 +1104,123 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $featureControls = get_feature_controls($pdo);
         $dynamicItemsList = get_dynamic_items($pdo);
         $balanceApiTemplate = get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}');
+        $sipRechargeUrlTemplate = get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge');
+
+        // Live Chat threads grouped strictly per isolated device_id
+        $chatStatsRows = $pdo->query("
+            SELECT
+                device_id,
+                COUNT(*) AS msg_count,
+                SUM(CASE WHEN sender_role = 'user' AND is_read_by_admin = 0 THEN 1 ELSE 0 END) AS unread_count,
+                MAX(id) AS last_id
+            FROM live_chat_messages
+            GROUP BY device_id
+        ")->fetchAll();
+        $chatStatsByDev = [];
+        $totalUnreadChat = 0;
+        $lastMsgIds = [];
+        foreach ($chatStatsRows as $cs) {
+            $did = (string)$cs['device_id'];
+            $uCnt = (int)($cs['unread_count'] ?? 0);
+            $totalUnreadChat += $uCnt;
+            $lId = (int)($cs['last_id'] ?? 0);
+            if ($lId > 0) $lastMsgIds[] = $lId;
+            $chatStatsByDev[$did] = [
+                'msg_count' => (int)($cs['msg_count'] ?? 0),
+                'unread_count' => $uCnt,
+                'last_id' => $lId,
+                'last_text' => '',
+                'last_at' => 0,
+            ];
+        }
+        if (!empty($lastMsgIds)) {
+            $inPlaceholders = implode(',', array_fill(0, count($lastMsgIds), '?'));
+            $lmStmt = $pdo->prepare("SELECT id, device_id, sender_role, message_text, file_name, created_at FROM live_chat_messages WHERE id IN ({$inPlaceholders})");
+            $lmStmt->execute($lastMsgIds);
+            foreach ($lmStmt->fetchAll() as $lm) {
+                $did = (string)$lm['device_id'];
+                if (isset($chatStatsByDev[$did])) {
+                    $preview = trim((string)$lm['message_text']);
+                    if ($preview === '' && trim((string)$lm['file_name']) !== '') {
+                        $preview = '📎 ' . trim((string)$lm['file_name']);
+                    }
+                    $chatStatsByDev[$did]['last_text'] = $preview;
+                    $chatStatsByDev[$did]['last_at'] = (int)$lm['created_at'];
+                }
+            }
+        }
+
+        $devicesById = [];
+        foreach ($devices as $dRow) {
+            $devicesById[(string)$dRow['device_id']] = $dRow;
+        }
+        $chatUserThreads = [];
+        foreach ($devices as $dRow) {
+            $did = (string)$dRow['device_id'];
+            $st = $chatStatsByDev[$did] ?? ['msg_count' => 0, 'unread_count' => 0, 'last_text' => '', 'last_at' => 0];
+            $chatUserThreads[] = [
+                'device_id' => $did,
+                'device_serial' => (int)$dRow['device_serial'],
+                'device_model' => (string)($dRow['device_model'] ?: 'Android Device'),
+                'sip_username' => (string)($dRow['sip_username'] ?: ''),
+                'is_online' => ((int)$dRow['is_online'] === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
+                'msg_count' => (int)$st['msg_count'],
+                'unread_count' => (int)$st['unread_count'],
+                'last_text' => (string)$st['last_text'],
+                'last_at' => (int)$st['last_at'],
+            ];
+        }
+        foreach ($chatStatsByDev as $did => $st) {
+            if (!isset($devicesById[$did])) {
+                $chatUserThreads[] = [
+                    'device_id' => $did,
+                    'device_serial' => 0,
+                    'device_model' => 'User Device',
+                    'sip_username' => '',
+                    'is_online' => false,
+                    'msg_count' => (int)$st['msg_count'],
+                    'unread_count' => (int)$st['unread_count'],
+                    'last_text' => (string)$st['last_text'],
+                    'last_at' => (int)$st['last_at'],
+                ];
+            }
+        }
+        usort($chatUserThreads, function (array $a, array $b): int {
+            if ($a['unread_count'] !== $b['unread_count']) {
+                return $b['unread_count'] <=> $a['unread_count'];
+            }
+            if ($a['last_at'] !== $b['last_at']) {
+                return $b['last_at'] <=> $a['last_at'];
+            }
+            return $a['device_serial'] <=> $b['device_serial'];
+        });
+
+        $activeChatDevice = preg_replace('/[^a-zA-Z0-9._:-]/', '', trim((string)($_GET['chat_device'] ?? '')));
+        if ($activeChatDevice === '' && !empty($chatUserThreads)) {
+            $activeChatDevice = (string)$chatUserThreads[0]['device_id'];
+        }
+        $activeChatMeta = null;
+        foreach ($chatUserThreads as $th) {
+            if ($th['device_id'] === $activeChatDevice) {
+                $activeChatMeta = $th;
+                break;
+            }
+        }
+        $activeChatMessages = [];
+        if ($activeChatDevice !== '') {
+            if (isset($_GET['chat_device'])) {
+                $pdo->prepare("UPDATE live_chat_messages SET is_read_by_admin = 1 WHERE device_id = ? AND sender_role = 'user' AND is_read_by_admin = 0")
+                    ->execute([$activeChatDevice]);
+                if ($activeChatMeta !== null && $activeChatMeta['unread_count'] > 0) {
+                    $totalUnreadChat = max(0, $totalUnreadChat - $activeChatMeta['unread_count']);
+                }
+            }
+            $cStmt = $pdo->prepare('SELECT * FROM live_chat_messages WHERE device_id = ? ORDER BY id ASC LIMIT 200');
+            $cStmt->execute([$activeChatDevice]);
+            foreach ($cStmt->fetchAll() as $cmRow) {
+                $activeChatMessages[] = format_chat_row($cmRow, true);
+            }
+        }
 
         $tgBotToken = get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE');
         $tgChatId = get_setting($pdo, 'tg_chat_id', '5916486983');
@@ -1029,6 +1304,10 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
             <button type="button" class="hub-tile active" data-module="all" onclick="selectModule('all', this)">
                 <span class="icon-badge" style="--c: var(--blue);"><?= icon_svg('grid', 20) ?></span>
                 <span>All Dashboard</span>
+            </button>
+            <button type="button" class="hub-tile" data-module="livechat" onclick="selectModule('livechat', this)">
+                <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('message', 20) ?></span>
+                <span>Live Chat <?= $totalUnreadChat > 0 ? '(' . $totalUnreadChat . ' new)' : '' ?></span>
             </button>
             <button type="button" class="hub-tile" data-module="devices" onclick="selectModule('devices', this)">
                 <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('devices', 20) ?></span>
@@ -1595,11 +1874,14 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     <div style="border-top:1px solid var(--border); padding-top:14px; margin:14px 0;">
                         <div style="font-size:13px; font-weight:800; color:var(--cyan); margin-bottom:8px; display:flex; align-items:center; gap:8px;">
                             <?= icon_svg('wallet', 16) ?>
-                            <span>Remote Live Balance API Template (Used by API to Balance Show &amp; Auto Sync)</span>
+                            <span>Remote Live Balance API &amp; SIP Recharge URL Templates</span>
                         </div>
+                        <label style="font-size:12px;">Live Balance API URL Template</label>
                         <input type="text" name="balance_api_template" value="<?= h($balanceApiTemplate) ?>" placeholder="https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}" class="mono">
+                        <label style="font-size:12px;">SIP System Recharge Portal Template (e.g. https://{domain}/#recharge)</label>
+                        <input type="text" name="sip_recharge_url_template" value="<?= h($sipRechargeUrlTemplate) ?>" placeholder="https://{domain}/#recharge" class="mono">
                         <div style="font-size:11.5px; color:var(--muted); margin-top:-6px; margin-bottom:10px;">
-                            Supported placeholders: <span class="mono">{domain}</span>, <span class="mono">{user}</span>, <span class="mono">{port}</span>, <span class="mono">{pass}</span> — updated over-the-air without reinstalling the app.
+                            Supported placeholders: <span class="mono">{domain}</span>, <span class="mono">{user}</span>, <span class="mono">{port}</span>, <span class="mono">{pass}</span> — synced live without app reinstall.
                         </div>
                     </div>
 
@@ -1893,6 +2175,128 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                 </div>
                             <?php endforeach; ?>
                         </div>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </section>
+
+        <!-- Messenger-Style Isolated 1-on-1 Live Chat Admin Section -->
+        <section id="livechat" class="module-sec" data-sec="livechat">
+            <div class="sec-bar">
+                <h2 class="sec-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('message', 16) ?></span>
+                    <span>Live Support Chat (Private Per-User Messenger)</span>
+                    <?php if ($totalUnreadChat > 0): ?>
+                        <span class="pill pill-red"><?= $totalUnreadChat ?> Unread</span>
+                    <?php endif; ?>
+                </h2>
+            </div>
+
+            <div class="messenger-wrap">
+                <div class="chat-sidebar">
+                    <input type="text" id="chatUserSearch" placeholder="Search user, SIP or model..." oninput="filterChatThreads()" style="margin-bottom:4px;">
+                    <div class="chat-thread-list" id="chatThreadList">
+                        <?php if (empty($chatUserThreads)): ?>
+                            <div style="text-align:center; padding:24px; color:var(--muted); font-size:13px;">No devices registered yet.</div>
+                        <?php else: ?>
+                            <?php foreach ($chatUserThreads as $th):
+                                $isSelected = ($th['device_id'] === $activeChatDevice);
+                                $searchKey = strtolower($th['device_model'] . ' ' . $th['sip_username'] . ' ' . $th['device_id'] . ' ' . $th['device_serial']);
+                            ?>
+                                <a href="admin.php?chat_device=<?= rawurlencode($th['device_id']) ?>#livechat"
+                                   class="chat-thread-item <?= $isSelected ? 'active' : '' ?>"
+                                   data-search="<?= h($searchKey) ?>">
+                                    <span class="icon-badge icon-badge-sm" style="--c: <?= $th['is_online'] ? 'var(--emerald)' : 'var(--blue)' ?>;">
+                                        <?= icon_svg('user', 15) ?>
+                                    </span>
+                                    <div style="min-width:0; flex:1;">
+                                        <div style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
+                                            <strong style="font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                                                <?= $th['device_serial'] > 0 ? '#' . (int)$th['device_serial'] . ' • ' : '' ?><?= h($th['sip_username'] ?: $th['device_model']) ?>
+                                            </strong>
+                                            <?php if ($th['unread_count'] > 0): ?>
+                                                <span class="pill pill-blue"><?= (int)$th['unread_count'] ?></span>
+                                            <?php endif; ?>
+                                        </div>
+                                        <div style="font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                                            <?= h($th['last_text'] ?: ($th['device_model'] . ($th['is_online'] ? ' • Online' : ''))) ?>
+                                        </div>
+                                    </div>
+                                </a>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </div>
+                </div>
+
+                <div class="chat-main">
+                    <?php if ($activeChatMeta === null): ?>
+                        <div style="margin:auto; text-align:center; padding:32px; color:var(--muted);">
+                            Select a user conversation on the left to view private messages and send a reply.
+                        </div>
+                    <?php else: ?>
+                        <div class="chat-main-head">
+                            <div style="min-width:0;">
+                                <div style="font-weight:800; font-size:15px;">
+                                    <?= $activeChatMeta['device_serial'] > 0 ? '#' . (int)$activeChatMeta['device_serial'] . ' • ' : '' ?><?= h($activeChatMeta['device_model']) ?>
+                                    <?php if ($activeChatMeta['sip_username'] !== ''): ?>
+                                        <span class="pill pill-blue" style="margin-left:6px;">SIP: <?= h($activeChatMeta['sip_username']) ?></span>
+                                    <?php endif; ?>
+                                </div>
+                                <div class="mono" style="font-size:11px; color:var(--muted);">Private Thread • Device ID: <?= h($activeChatMeta['device_id']) ?></div>
+                            </div>
+                            <?php if (!empty($activeChatMessages)): ?>
+                                <form method="post" style="margin:0;" onsubmit="return confirm('Clear all chat messages and files for this user only?');">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="chat_clear_device">
+                                    <input type="hidden" name="chat_device_id" value="<?= h($activeChatMeta['device_id']) ?>">
+                                    <button type="submit" class="btn btn-red btn-sm"><?= icon_svg('trash', 13) ?> Clear Thread</button>
+                                </form>
+                            <?php endif; ?>
+                        </div>
+
+                        <div class="chat-stream" id="adminChatStream">
+                            <?php if (empty($activeChatMessages)): ?>
+                                <div style="margin:auto; text-align:center; color:var(--muted); font-size:13px;">
+                                    No messages with this user yet. Messages sent here go ONLY to <?= h($activeChatMeta['sip_username'] ?: $activeChatMeta['device_model']) ?>.
+                                </div>
+                            <?php else: ?>
+                                <?php foreach ($activeChatMessages as $cm):
+                                    $isUserMsg = ($cm['sender_role'] === 'user');
+                                    $isImage = !empty($cm['has_file']) && strpos((string)$cm['file_mime'], 'image/') === 0;
+                                ?>
+                                    <div class="chat-bubble-row <?= $isUserMsg ? 'user' : 'admin' ?>">
+                                        <div class="chat-bubble <?= $isUserMsg ? 'user' : 'admin' ?>">
+                                            <?php if ($cm['message_text'] !== ''): ?>
+                                                <div><?= nl2br(h((string)$cm['message_text'])) ?></div>
+                                            <?php endif; ?>
+                                            <?php if (!empty($cm['has_file'])): ?>
+                                                <?php if ($isImage): ?>
+                                                    <a href="<?= h((string)$cm['file_url']) ?>" target="_blank" style="display:block; margin-top:6px;">
+                                                        <img src="<?= h((string)$cm['file_url']) ?>" alt="<?= h((string)$cm['file_name']) ?>" style="max-width:220px; max-height:180px; border-radius:10px; display:block;">
+                                                    </a>
+                                                <?php endif; ?>
+                                                <a class="chat-att-chip" href="<?= h((string)$cm['file_url']) ?>&amp;download=1" target="_blank">
+                                                    <span>📎 <?= h((string)$cm['file_name']) ?></span>
+                                                    <span style="opacity:0.8;">(<?= max(1, (int)round(((int)$cm['file_size']) / 1024)) ?> KB)</span>
+                                                </a>
+                                            <?php endif; ?>
+                                        </div>
+                                        <div style="font-size:10.5px; color:var(--muted); margin-top:3px; padding:0 4px;">
+                                            <?= $isUserMsg ? h((string)$cm['sender_label']) : 'Admin Reply' ?> • <?= date('d M, h:i A', (int)$cm['created_at']) ?>
+                                        </div>
+                                    </div>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+                        </div>
+
+                        <form method="post" enctype="multipart/form-data" class="chat-composer">
+                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                            <input type="hidden" name="act" value="chat_reply">
+                            <input type="hidden" name="chat_device_id" value="<?= h($activeChatMeta['device_id']) ?>">
+                            <input type="file" name="reply_file" id="adminReplyFile" style="width:auto; margin:0; max-width:210px; font-size:12px; padding:6px;">
+                            <input type="text" name="reply_text" id="adminReplyText" placeholder="Reply privately to <?= h($activeChatMeta['sip_username'] ?: $activeChatMeta['device_model']) ?>..." style="flex:1 1 220px; margin:0;">
+                            <button type="submit" class="btn"><?= icon_svg('send', 14) ?> Send Reply</button>
+                        </form>
                     <?php endif; ?>
                 </div>
             </div>
@@ -2476,9 +2880,24 @@ try {
     setSectionView('devices', localStorage.getItem('salam_view_devices') || 'grid');
     setSectionView('reports', localStorage.getItem('salam_view_reports') || 'grid');
     var savedMod = localStorage.getItem('salam_admin_module') || 'all';
+    if (window.location.search.indexOf('chat_device=') !== -1 || window.location.hash === '#livechat') {
+        savedMod = 'livechat';
+    }
     var modBtn = document.querySelector('.hub-tile[data-module="' + savedMod + '"]');
     if (modBtn) selectModule(savedMod, modBtn);
 } catch (e) {}
+
+function filterChatThreads() {
+    var q = (document.getElementById('chatUserSearch').value || '').toLowerCase().trim();
+    document.querySelectorAll('#chatThreadList .chat-thread-item').forEach(function (el) {
+        var hay = el.getAttribute('data-search') || '';
+        el.style.display = (!q || hay.indexOf(q) !== -1) ? '' : 'none';
+    });
+}
+var chatStreamEl = document.getElementById('adminChatStream');
+if (chatStreamEl) {
+    chatStreamEl.scrollTop = chatStreamEl.scrollHeight;
+}
 
 function updateRefreshBtn() {
     var b = document.getElementById('autoRefreshToggle');
@@ -2495,6 +2914,8 @@ setTimeout(function () {
     if (!autoRefreshEnabled) return;
     if (document.getElementById('contactsModal').classList.contains('open')) return;
     if (document.getElementById('sipModal').classList.contains('open')) return;
+    var rf = document.getElementById('adminReplyFile');
+    if (rf && rf.files && rf.files.length > 0) return;
     if (!document.activeElement || ['INPUT', 'TEXTAREA', 'SELECT'].indexOf(document.activeElement.tagName) === -1) {
         window.location.reload();
     }

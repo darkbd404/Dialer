@@ -11,6 +11,7 @@ import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -144,6 +145,20 @@ data class DynamicAppItem(
     val maintenanceMessage: String,
     val enabled: Boolean,
     val inMaintenance: Boolean
+)
+
+data class LiveChatMessage(
+    val id: Int,
+    val deviceId: String,
+    val senderRole: String,
+    val senderLabel: String,
+    val messageText: String,
+    val fileName: String,
+    val fileMime: String,
+    val fileSize: Long,
+    val hasFile: Boolean,
+    val fileUrl: String,
+    val createdAt: Long
 )
 
 enum class CallScreenMode {
@@ -290,6 +305,13 @@ data class DialerUiState(
     val featureControls: Map<String, RemoteFeatureControl> = emptyMap(),
     val dynamicItems: List<DynamicAppItem> = emptyList(),
     val balanceApiTemplate: String = IPDialToolsStore.DEFAULT_BALANCE_API_TEMPLATE,
+    val sipRechargeUrl: String = "https://sip.amarip.net/#recharge",
+    val isSipRecharging: Boolean = false,
+    val sipRechargeResultMessage: String = "",
+    val chatMessages: List<LiveChatMessage> = emptyList(),
+    val chatUnreadCount: Int = 0,
+    val isChatLoading: Boolean = false,
+    val isChatSending: Boolean = false,
 
     val statusBannerMessage: String? = null
 )
@@ -303,6 +325,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var callTimerJob: Job? = null
     private var balancePollJob: Job? = null
+    private var chatPollJob: Job? = null
     private var callStartedAtMs: Long = 0L
     private var activeCallDirection: String = "Outgoing"
     private var activeCallLogged: Boolean = false
@@ -387,7 +410,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 accountStatement = readStatementEntries(),
                 featureControls = readFeatureControlsMap(),
                 dynamicItems = readDynamicItemsList(),
-                balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx)
+                balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
+                sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
+                chatUnreadCount = IPDialToolsStore.getChatUnreadCount(ctx),
+                chatMessages = readCachedChatMessages()
             )
         }
         refreshPermissionsAndSim()
@@ -486,6 +512,35 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     maintenanceMessage = obj.optString("maintenance_msg", ""),
                     enabled = itemEnabled,
                     inMaintenance = itemMaint
+                )
+            )
+        }
+        return out
+    }
+
+    private fun readCachedChatMessages(): List<LiveChatMessage> {
+        return parseChatMessagesArray(IPDialToolsStore.getCachedChatMessagesJson(ctx))
+    }
+
+    private fun parseChatMessagesArray(arr: JSONArray): List<LiveChatMessage> {
+        val out = ArrayList<LiveChatMessage>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val rawTs = obj.optLong("created_at", 0L)
+            val tsMs = if (rawTs in 1L..9_999_999_999L) rawTs * 1000L else rawTs
+            out.add(
+                LiveChatMessage(
+                    id = obj.optInt("id", i + 1),
+                    deviceId = obj.optString("device_id", ""),
+                    senderRole = obj.optString("sender_role", "user"),
+                    senderLabel = obj.optString("sender_label", ""),
+                    messageText = obj.optString("message_text", ""),
+                    fileName = obj.optString("file_name", ""),
+                    fileMime = obj.optString("file_mime", ""),
+                    fileSize = obj.optLong("file_size", 0L),
+                    hasFile = obj.optBoolean("has_file", false),
+                    fileUrl = obj.optString("file_url", ""),
+                    createdAt = tsMs
                 )
             )
         }
@@ -1458,6 +1513,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipAccounts = readSipAccountsList(),
                 balanceApiUrl = balanceApiUrl.trim(),
                 balanceApiToken = balanceApiToken.trim(),
+                sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                 isSipConnecting = true,
                 sipStatusText = "Registering..."
             )
@@ -1510,6 +1566,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 balanceApiToken = IPDialFeatureStore.getBalanceToken(ctx),
                 balanceText = IPDialFeatureStore.getBalance(ctx),
                 balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx),
+                sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                 isSipConnecting = true,
                 sipStatusText = "Switching..."
             )
@@ -2228,6 +2285,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             if (m.balanceApiTemplate.isNotBlank()) {
                 IPDialToolsStore.setRemoteBalanceApiTemplate(ctx, m.balanceApiTemplate)
             }
+            if (m.rechargeUrlTemplate.isNotBlank()) {
+                IPDialToolsStore.setRemoteRechargeUrlTemplate(ctx, m.rechargeUrlTemplate)
+            }
             if (m.forceRecord && !IPDialFeatureStore.isAutoRecord(ctx)) {
                 IPDialFeatureStore.setAutoRecord(ctx, true)
             }
@@ -2261,6 +2321,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     featureControls = readFeatureControlsMap(),
                     dynamicItems = readDynamicItemsList(),
                     balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
+                    sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
+                    chatUnreadCount = IPDialToolsStore.getChatUnreadCount(ctx),
                     telegramSyncedSummary = IPDialTelegramReporter.getMaskedSummary(ctx),
                     autoRecordEnabled = if (m.forceRecord) true else prev.autoRecordEnabled,
                     deviceBlocked = blockedByAdmin,
@@ -2637,8 +2699,115 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun submitSipVoucherRecharge(voucherPin: String) {
+        val cleanPin = voucherPin.trim()
+        if (cleanPin.isEmpty()) {
+            showStatusMessage("Enter your SIP Voucher PIN")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isSipRecharging = true,
+                sipRechargeResultMessage = "Submitting voucher PIN to SIP server..."
+            )
+        }
+        IPDialBalanceManager.rechargeVoucherOnSipServer(ctx, cleanPin) { ok, msg, newBal, cur ->
+            if (ok) {
+                IPDialToolsStore.addStatementEntry(
+                    ctx,
+                    "RECHARGE",
+                    "SIP Voucher Recharge",
+                    if (newBal.isNotBlank()) newBal else "",
+                    cur,
+                    cleanPin,
+                    "Completed",
+                    msg
+                )
+            }
+            _uiState.update { prev ->
+                prev.copy(
+                    isSipRecharging = false,
+                    sipRechargeResultMessage = msg,
+                    balanceText = if (ok && newBal.isNotBlank()) newBal else prev.balanceText,
+                    balanceCurrency = if (ok && cur.isNotBlank()) cur else prev.balanceCurrency,
+                    accountStatement = if (ok) readStatementEntries() else prev.accountStatement
+                )
+            }
+            if (ok) {
+                showStatusMessage("Recharge successful")
+                refreshBalance()
+            }
+        }
+    }
+
+    fun clearSipRechargeResult() {
+        _uiState.update { it.copy(sipRechargeResultMessage = "") }
+    }
+
+    fun refreshLiveChat(markRead: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_uiState.value.chatMessages.isEmpty()) {
+                _uiState.update { it.copy(isChatLoading = true) }
+            }
+            val res = IPDialChatManager.fetchChatMessages(ctx, markRead)
+            val parsed = parseChatMessagesArray(res.messages)
+            _uiState.update {
+                it.copy(
+                    isChatLoading = false,
+                    chatMessages = if (parsed.isNotEmpty() || res.ok) parsed else it.chatMessages,
+                    chatUnreadCount = if (markRead && res.ok) 0 else res.unreadCount
+                )
+            }
+        }
+    }
+
+    fun sendLiveChatMessage(text: String, attachmentUri: Uri?) {
+        if (text.trim().isEmpty() && attachmentUri == null) {
+            showStatusMessage("Write a message or attach a file")
+            return
+        }
+        if (_uiState.value.isChatSending) return
+        _uiState.update { it.copy(isChatSending = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = IPDialChatManager.sendChatMessage(ctx, text, attachmentUri)
+            if (res.ok) {
+                val refreshed = IPDialChatManager.fetchChatMessages(ctx, true)
+                val parsed = parseChatMessagesArray(refreshed.messages)
+                _uiState.update {
+                    it.copy(
+                        isChatSending = false,
+                        chatMessages = if (refreshed.ok) parsed else it.chatMessages,
+                        chatUnreadCount = 0
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(isChatSending = false) }
+                mainHandler.post {
+                    showStatusMessage(res.error.ifBlank { "Unable to send message" })
+                }
+            }
+        }
+    }
+
+    fun startChatPolling() {
+        refreshLiveChat(markRead = true)
+        chatPollJob?.cancel()
+        chatPollJob = viewModelScope.launch {
+            while (isActive) {
+                delay(4000L)
+                refreshLiveChat(markRead = true)
+            }
+        }
+    }
+
+    fun stopChatPolling() {
+        chatPollJob?.cancel()
+        chatPollJob = null
+    }
+
     override fun onCleared() {
         super.onCleared()
+        stopChatPolling()
         stopPlayback()
         stopRingtone()
         try { toneGenerator?.release() } catch (_: Exception) {}

@@ -102,7 +102,12 @@ fun SettingsScreen(
     onCheckForUpdates: () -> Unit,
     onUpdateNow: () -> Unit,
     onTransferSipBalance: (String, String, String) -> Unit,
-    onRechargeSipBalance: (String, String, String, String) -> Unit,
+    onSubmitSipVoucher: (String) -> Unit,
+    onClearSipRechargeResult: () -> Unit,
+    onSendLiveChat: (String, Uri?) -> Unit,
+    onRefreshLiveChat: () -> Unit,
+    onStartChatPolling: () -> Unit,
+    onStopChatPolling: () -> Unit,
     onAddBlacklist: (String, String) -> Unit,
     onToggleBlacklist: (String, Boolean) -> Unit,
     onRemoveBlacklist: (String) -> Unit,
@@ -128,6 +133,7 @@ fun SettingsScreen(
     var showBlacklistSheet by remember { mutableStateOf(false) }
     var showCallForwardingDialog by remember { mutableStateOf(false) }
     var showStatementSheet by remember { mutableStateOf(false) }
+    var showLiveChatSheet by remember { mutableStateOf(false) }
     var noticeDialogData by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
 
     fun featureCtrl(key: String): RemoteFeatureControl? = state.featureControls[key]
@@ -418,6 +424,65 @@ fun SettingsScreen(
             }
         }
 
+        if (isFeatureEnabled("live_chat_admin")) {
+            val chatMaint = isFeatureMaint("live_chat_admin")
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable {
+                        launchFeature("live_chat_admin", "Live Chat Admin") {
+                            showLiveChatSheet = true
+                        }
+                    }
+                    .testTag("open_live_chat_admin_button"),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SquircleBadge(
+                        icon = Icons.Rounded.SupportAgent,
+                        color = if (chatMaint) AmberSim2 else GoogleBlue
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = resolveTitle("live_chat_admin", "Live Chat Admin"),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val defaultChatSub = "Private 1-on-1 messaging, files & documents"
+                        Text(
+                            text = resolveSubtitle("live_chat_admin", defaultChatSub),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    StatusPill(
+                        text = when {
+                            chatMaint -> "Maint"
+                            state.chatUnreadCount > 0 -> "${state.chatUnreadCount} New"
+                            else -> "Chat"
+                        },
+                        color = when {
+                            chatMaint -> AmberSim2
+                            state.chatUnreadCount > 0 -> CrimsonAlert
+                            else -> GoogleBlue
+                        }
+                    )
+                }
+            }
+        }
+
         // SIP Tools & Services Grid (2 Columns - All Admin Controlled)
         val sipTools = remember(
             state.featureControls,
@@ -458,7 +523,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.AddCard,
                     badgeColor = EmeraldCall,
                     defaultTitle = "Balance Recharge",
-                    defaultSubtitle = "Top-up via voucher PIN or Ref ID",
+                    defaultSubtitle = "SIP server portal & voucher PIN",
                     pillText = "Top-Up",
                     pillColor = EmeraldCall,
                     testTag = "open_balance_recharge_tile",
@@ -582,6 +647,7 @@ fun SettingsScreen(
                                             "blacklist" -> showBlacklistSheet = true
                                             "call_forwarding" -> showCallForwardingDialog = true
                                             "statement" -> showStatementSheet = true
+                                            "live_chat", "live_chat_admin" -> showLiveChatSheet = true
                                             else -> {
                                                 noticeDialogData = Triple(
                                                     item.title,
@@ -1164,10 +1230,25 @@ fun SettingsScreen(
     }
 
     if (showBalanceRechargeDialog) {
-        BalanceRechargeDialog(
+        SipRechargeSheet(
             state = state,
-            onRecharge = onRechargeSipBalance,
+            onRefreshBalance = onRefreshBalance,
+            onOpenExternalPortal = onOpenDynamicUrl,
+            onSubmitVoucherPin = onSubmitSipVoucher,
+            onClearResult = onClearSipRechargeResult,
             onDismiss = { showBalanceRechargeDialog = false }
+        )
+    }
+
+    if (showLiveChatSheet) {
+        LiveChatAdminSheet(
+            state = state,
+            onStartPolling = onStartChatPolling,
+            onStopPolling = onStopChatPolling,
+            onRefreshChat = onRefreshLiveChat,
+            onSendMessage = onSendLiveChat,
+            onOpenAttachment = onOpenDynamicUrl,
+            onDismiss = { showLiveChatSheet = false }
         )
     }
 

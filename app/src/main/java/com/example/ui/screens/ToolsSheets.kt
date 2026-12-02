@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,12 +15,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,16 +32,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.AccountStatementEntry
 import com.example.BlacklistEntry
 import com.example.DialerUiState
+import com.example.IPDialChatManager
 import com.example.IPDialFeatureStore
+import com.example.LiveChatMessage
 import com.example.formatTimestampShort
 import com.example.ui.theme.*
 
@@ -317,124 +331,298 @@ private fun ProfileDetailRow(label: String, value: String) {
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BalanceRechargeDialog(
+fun SipRechargeSheet(
     state: DialerUiState,
-    onRecharge: (method: String, voucherOrRef: String, amount: String, note: String) -> Unit,
+    onRefreshBalance: () -> Unit,
+    onOpenExternalPortal: (String) -> Unit,
+    onSubmitVoucherPin: (String) -> Unit,
+    onClearResult: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val methods = listOf("Voucher PIN", "bKash / Nagad", "Card / Top-Up")
-    var selectedMethod by remember { mutableStateOf(methods.first()) }
-    var refInput by remember { mutableStateOf("") }
-    var amountInput by remember { mutableStateOf("") }
-    var noteInput by remember { mutableStateOf("") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: SIP Portal, 1: Voucher PIN
+    var voucherPin by remember { mutableStateOf("") }
+    var pageLoadingProgress by remember { mutableIntStateOf(0) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    AlertDialog(
+    DisposableEffect(Unit) {
+        onDispose {
+            onClearResult()
+            try { webViewRef?.destroy() } catch (_: Exception) {}
+            webViewRef = null
+        }
+    }
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("SIP Balance Recharge") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("SIP Balance Recharge", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = if (state.sipUsername.isNotBlank()) {
+                            "${state.sipUsername}@${state.sipServer}"
+                        } else {
+                            "SIP server billing portal"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onRefreshBalance,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .testTag("recharge_sync_balance_button")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (state.isBalanceSyncing) "Syncing" else "Sync Bal")
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = EmeraldCall.copy(alpha = 0.12f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LIVE SIP BALANCE",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = EmeraldCall
+                    )
+                    Text(
+                        text = if (state.balanceText.isNotBlank()) {
+                            "${state.balanceText} ${state.balanceCurrency}".trim()
+                        } else {
+                            "Tap Sync Bal"
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = EmeraldCall
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    label = { Text("SIP Portal (#recharge)") },
+                    leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("recharge_tab_portal")
+                )
+                FilterChip(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    label = { Text("Voucher PIN") },
+                    leadingIcon = { Icon(Icons.Rounded.ConfirmationNumber, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("recharge_tab_voucher")
+                )
+            }
+
+            if (selectedTab == 0) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = EmeraldCall.copy(alpha = 0.12f)
+                    color = MaterialTheme.colorScheme.surface
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = state.sipUsername.ifBlank { "No SIP Account" },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = EmeraldCall,
+                            modifier = Modifier.size(15.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (state.balanceText.isNotBlank()) "${state.balanceText} ${state.balanceCurrency}".trim() else "Balance N/A",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = EmeraldCall
+                            text = state.sipRechargeUrl,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        IconButton(
+                            onClick = { webViewRef?.reload() },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Reload portal", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = { onOpenExternalPortal(state.sipRechargeUrl) },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("recharge_open_browser_button")
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open in browser", modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
 
-                Text(
-                    text = "Recharge Method",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
+                if (pageLoadingProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { pageLoadingProgress / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.White,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .height(420.dp)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
                 ) {
-                    methods.forEach { m ->
-                        FilterChip(
-                            selected = selectedMethod == m,
-                            onClick = { selectedMethod = m },
-                            label = { Text(m) }
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.builtInZoomControls = true
+                                settings.displayZoomControls = false
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        pageLoadingProgress = newProgress
+                                    }
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        return false
+                                    }
+                                }
+                                loadUrl(state.sipRechargeUrl)
+                                webViewRef = this
+                            }
+                        },
+                        update = { wv ->
+                            if (wv.url.isNullOrBlank()) {
+                                wv.loadUrl(state.sipRechargeUrl)
+                            }
+                        }
+                    )
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Redeem SIP Server Voucher PIN",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
+                        Text(
+                            text = "Submit your SIP recharge card PIN directly to your active server (${state.sipServer.ifBlank { "sip.amarip.net" }}). Live balance updates right after approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = voucherPin,
+                            onValueChange = { voucherPin = it },
+                            label = { Text("Voucher PIN / Recharge Code") },
+                            placeholder = { Text("Enter SIP voucher PIN") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sip_voucher_pin_input")
+                        )
+                        if (state.sipRechargeResultMessage.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = state.sipRechargeResultMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { selectedTab = 0 },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Text("Use Portal")
+                            }
+                            Button(
+                                onClick = { onSubmitVoucherPin(voucherPin) },
+                                enabled = !state.isSipRecharging && voucherPin.trim().isNotEmpty(),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("submit_sip_voucher_button")
+                            ) {
+                                if (state.isSipRecharging) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Text("Redeem PIN")
+                                }
+                            }
+                        }
                     }
                 }
-
-                OutlinedTextField(
-                    value = refInput,
-                    onValueChange = { refInput = it },
-                    label = {
-                        Text(
-                            if (selectedMethod == "Voucher PIN") "Voucher PIN / Card Code"
-                            else "Transaction ID / Reference"
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("recharge_ref_input")
-                )
-
-                OutlinedTextField(
-                    value = amountInput,
-                    onValueChange = { amountInput = it },
-                    label = { Text("Amount (${state.balanceCurrency.ifBlank { "Credit" }})") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("recharge_amount_input")
-                )
-
-                OutlinedTextField(
-                    value = noteInput,
-                    onValueChange = { noteInput = it },
-                    label = { Text("Note (Optional)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("recharge_note_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onRecharge(selectedMethod, refInput, amountInput, noteInput)
-                    onDismiss()
-                },
-                modifier = Modifier.testTag("confirm_balance_recharge_button")
-            ) {
-                Text("Recharge Now")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -1143,5 +1331,426 @@ fun parseDynamicColorHex(hex: String, fallback: Color = GoogleBlue): Color {
         }
     } catch (_: Exception) {
         fallback
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LiveChatAdminSheet(
+    state: DialerUiState,
+    onStartPolling: () -> Unit,
+    onStopPolling: () -> Unit,
+    onRefreshChat: () -> Unit,
+    onSendMessage: (text: String, attachmentUri: Uri?) -> Unit,
+    onOpenAttachment: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    var messageInput by remember { mutableStateOf("") }
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingFileName by remember { mutableStateOf("") }
+
+    val documentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingUri = uri
+            pendingFileName = IPDialChatManager.resolveDisplayName(context.contentResolver, uri)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        onStartPolling()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onStopPolling()
+        }
+    }
+
+    LaunchedEffect(state.chatMessages.size) {
+        if (state.chatMessages.isNotEmpty()) {
+            listState.animateScrollToItem(state.chatMessages.lastIndex)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 420.dp, max = 660.dp)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp)
+        ) {
+            // Top Messenger Bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(GoogleBlue.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SupportAgent,
+                        contentDescription = null,
+                        tint = GoogleBlue,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Live Chat with Admin",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = EmeraldCall.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "Private 1-on-1",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = EmeraldCall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (state.sipUsername.isNotBlank()) {
+                            "Private thread • ${state.sipUsername}@${state.sipServer}"
+                        } else {
+                            "Encrypted direct device-to-admin channel"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onRefreshChat,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("chat_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh messages",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close chat"
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+            )
+
+            // Isolated Conversation Stream
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                when {
+                    state.isChatLoading && state.chatMessages.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    state.chatMessages.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(GoogleBlue.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ChatBubbleOutline,
+                                    contentDescription = null,
+                                    tint = GoogleBlue,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Start a Private Support Chat",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Send messages, screenshots, PDFs, or documents directly to Admin. Only your device and Admin can see this conversation.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(vertical = 8.dp)
+                        ) {
+                            items(state.chatMessages, key = { it.id }) { msg ->
+                                ChatMessageBubbleItem(
+                                    msg = msg,
+                                    onOpenAttachment = onOpenAttachment
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Selected Document Preview
+            if (pendingUri != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = GoogleBlue.copy(alpha = 0.1f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.AttachFile,
+                            contentDescription = null,
+                            tint = GoogleBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = pendingFileName.ifBlank { "Selected document" },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                pendingUri = null
+                                pendingFileName = ""
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Remove attachment",
+                                tint = CrimsonAlert,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Composer Bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalIconButton(
+                    onClick = { documentPicker.launch(arrayOf("*/*")) },
+                    enabled = !state.isChatSending,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("chat_attach_file_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AttachFile,
+                        contentDescription = "Attach file or document"
+                    )
+                }
+
+                OutlinedTextField(
+                    value = messageInput,
+                    onValueChange = { messageInput = it },
+                    placeholder = { Text("Write message or attach file...") },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("chat_message_input")
+                )
+
+                FilledIconButton(
+                    onClick = {
+                        val txt = messageInput
+                        val uri = pendingUri
+                        if (txt.trim().isNotEmpty() || uri != null) {
+                            onSendMessage(txt, uri)
+                            messageInput = ""
+                            pendingUri = null
+                            pendingFileName = ""
+                        }
+                    },
+                    enabled = !state.isChatSending && (messageInput.trim().isNotEmpty() || pendingUri != null),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("chat_send_button")
+                ) {
+                    if (state.isChatSending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send message"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatMessageBubbleItem(
+    msg: LiveChatMessage,
+    onOpenAttachment: (String) -> Unit
+) {
+    val isUser = !msg.senderRole.equals("admin", ignoreCase = true)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+    ) {
+        Surface(
+            shape = RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (isUser) 18.dp else 4.dp,
+                bottomEnd = if (isUser) 4.dp else 18.dp
+            ),
+            color = if (isUser) GoogleBlue else MaterialTheme.colorScheme.surface,
+            border = if (isUser) null else androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+            ),
+            modifier = Modifier.widthIn(max = 290.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (isUser) "You" else msg.senderLabel.ifBlank { "Admin Support" },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (isUser) Color.White.copy(alpha = 0.85f) else EmeraldCall
+                )
+
+                if (msg.messageText.isNotBlank()) {
+                    Text(
+                        text = msg.messageText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isUser) Color.White else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                if (msg.hasFile && msg.fileUrl.isNotBlank()) {
+                    val mimeLower = msg.fileMime.lowercase()
+                    val fileIcon = when {
+                        mimeLower.startsWith("image/") -> Icons.Rounded.Image
+                        mimeLower.contains("pdf") -> Icons.Rounded.PictureAsPdf
+                        else -> Icons.Rounded.Description
+                    }
+                    val sizeText = when {
+                        msg.fileSize >= 1024L * 1024L -> String.format("%.1f MB", msg.fileSize / (1024f * 1024f))
+                        msg.fileSize >= 1024L -> "${(msg.fileSize / 1024L)} KB"
+                        msg.fileSize > 0L -> "${msg.fileSize} B"
+                        else -> "Document"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isUser) Color.White.copy(alpha = 0.18f) else GoogleBlue.copy(alpha = 0.1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenAttachment(msg.fileUrl) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = fileIcon,
+                                contentDescription = "Open attachment",
+                                tint = if (isUser) Color.White else GoogleBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = msg.fileName.ifBlank { "Attachment" },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isUser) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$sizeText • Tap to view/download",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isUser) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = if (isUser) Color.White else GoogleBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = formatTimestampShort(msg.createdAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isUser) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
