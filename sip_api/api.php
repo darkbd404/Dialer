@@ -6,9 +6,9 @@ declare(strict_types=1);
  *
  * Supported Browser / App URL formats:
  *   1) Colon format:
- *      https://www.salam.whf.bz/sip_api/api.php?domain:sip.amarip.net:user:09649230864:port:5060:pass:Salam864@
+ *      https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}
  *   2) Standard query format:
- *      https://www.salam.whf.bz/sip_api/api.php?domain=sip.amarip.net&user=09649230864&port=5060&pass=Salam864@
+ *      https://www.salam.whf.bz/sip_api/api.php?domain={domain}&user={user}&port={port}&pass={pass}
  *   3) Add :format:html (or &format=html) to view a styled browser card instead of raw JSON.
  */
 
@@ -24,9 +24,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
 
 /**
  * Parses colon-separated query strings like:
- * ?domain:sip.amarip.net:user:09649230864:port:5060:pass:Salam864@
+ * ?domain:{domain}:user:{user}:port:{port}:pass:{pass}
  * while safely preserving special characters (@, !, #, +, :) inside passwords.
  */
+function get_developer_info(): array
+{
+    return [
+        'name'     => '👤ABDUS•SALAM',
+        'phone'    => '✆ 09696590864',
+        'telegram' => '🛡️ https://t.me/Salam230864',
+        'email'    => '📧 ict.division@salam.whf.bz',
+        'gmail'    => '📧 salam230864@gmail.com',
+    ];
+}
+
 function parse_sip_request_params(): array
 {
     $params = [
@@ -429,8 +440,8 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
                     'balance_text' => '',
                     'currency'     => '',
                     'error'        => $msg,
-                    'endpoint'     => $url,
                     'checked_at'   => date('Y-m-d H:i:s'),
+                    'developer'    => get_developer_info(),
                 ];
             }
 
@@ -438,7 +449,7 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
                 if ($res['error'] !== '') {
                     $lastError = $res['error'];
                 } elseif ($res['code'] > 0) {
-                    $lastError = "HTTP {$res['code']} from {$url}";
+                    $lastError = "HTTP {$res['code']} from SIP server";
                 }
                 continue;
             }
@@ -459,8 +470,8 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
                         'balance_text' => '',
                         'currency'     => '',
                         'error'        => $parsed['message'] ?: 'Login rejected by SIP server',
-                        'endpoint'     => $url,
                         'checked_at'   => date('Y-m-d H:i:s'),
+                        'developer'    => get_developer_info(),
                     ];
                 }
 
@@ -479,7 +490,6 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
                                     if ($fParsed['currency'] !== '') {
                                         $parsed['currency'] = $fParsed['currency'];
                                     }
-                                    $url = $baseUrl . $followPath;
                                     break;
                                 }
                             }
@@ -503,8 +513,8 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
                         'balance'      => $bal,
                         'balance_text' => $balText,
                         'currency'     => $cur,
-                        'endpoint'     => $url,
                         'checked_at'   => date('Y-m-d H:i:s'),
+                        'developer'    => get_developer_info(),
                     ];
                 }
             }
@@ -515,19 +525,20 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
     $sipProbe = probe_sip_register($domain, $port, $user, $pass);
 
     return [
-        'ok'            => false,
-        'status'        => !empty($sipProbe['auth_valid']) ? 'balance_api_unavailable' : 'error',
-        'domain'        => $domain,
-        'user'          => $user,
-        'port'          => $port,
-        'balance'       => null,
-        'balance_text'  => '',
-        'currency'      => '',
-        'sip_reachable' => $sipProbe['reachable'],
-        'sip_auth_valid'=> $sipProbe['auth_valid'] ?? null,
-        'sip_status'    => $sipProbe['message'],
-        'error'         => $lastError,
-        'checked_at'    => date('Y-m-d H:i:s'),
+        'ok'             => false,
+        'status'         => !empty($sipProbe['auth_valid']) ? 'balance_api_unavailable' : 'error',
+        'domain'         => $domain,
+        'user'           => $user,
+        'port'           => $port,
+        'balance'        => null,
+        'balance_text'   => '',
+        'currency'       => '',
+        'sip_reachable'  => $sipProbe['reachable'],
+        'sip_auth_valid' => $sipProbe['auth_valid'] ?? null,
+        'sip_status'     => $sipProbe['message'],
+        'error'          => $lastError,
+        'checked_at'     => date('Y-m-d H:i:s'),
+        'developer'      => get_developer_info(),
     ];
 }
 
@@ -581,17 +592,27 @@ function render_html_response(?array $result, array $input): void
 
     <form method="get" onsubmit="event.preventDefault(); const f=this; location.href='?domain:'+encodeURIComponent(f.domain.value)+':user:'+encodeURIComponent(f.user.value)+':port:'+encodeURIComponent(f.port.value)+':pass:'+encodeURIComponent(f.pass.value)+':format:html';">
         <label>SIP Domain</label>
-        <input name="domain" required placeholder="sip.amarip.net" value="<?= $d ?>">
+        <input name="domain" required placeholder="SIP Domain" value="<?= $d ?>">
         <label>SIP User</label>
-        <input name="user" required placeholder="09649230864" value="<?= $u ?>">
+        <input name="user" required placeholder="SIP Username" value="<?= $u ?>">
         <label>SIP Port</label>
         <input name="port" type="number" required value="<?= $p ?: 5060 ?>">
         <label>SIP Password</label>
-        <input name="pass" type="password" required placeholder="Password">
+        <input name="pass" type="password" required placeholder="SIP Password">
         <button type="submit">Check Live Balance</button>
     </form>
 
-    <code>Example JSON URL:<br>?domain:sip.amarip.net:user:09649230864:port:5060:pass:YOUR_PASS</code>
+    <code>API URL Format:<br>https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}</code>
+
+    <?php $dev = get_developer_info(); ?>
+    <div style="margin-top:16px; padding-top:12px; border-top:1px solid #334155; font-size:12px; color:#94a3b8; line-height:1.7;">
+        <div style="color:#38bdf8; font-weight:700; margin-bottom:4px;">Developer</div>
+        <div><?= htmlspecialchars($dev['name'], ENT_QUOTES, 'UTF-8') ?></div>
+        <div><?= htmlspecialchars($dev['phone'], ENT_QUOTES, 'UTF-8') ?></div>
+        <div><?= htmlspecialchars($dev['telegram'], ENT_QUOTES, 'UTF-8') ?></div>
+        <div><?= htmlspecialchars($dev['email'], ENT_QUOTES, 'UTF-8') ?></div>
+        <div><?= htmlspecialchars($dev['gmail'], ENT_QUOTES, 'UTF-8') ?></div>
+    </div>
 </div>
 </body>
 </html>
@@ -610,8 +631,9 @@ if ($safeDomain === '' || $params['user'] === '' || $params['pass'] === '') {
     $errPayload = [
         'ok'           => false,
         'status'       => 'invalid_parameters',
-        'error'        => 'Required format: ?domain:SIP_DOMAIN:user:SIP_USER:port:5060:pass:SIP_PASS',
+        'error'        => 'Required format: https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
         'checked_at'   => date('Y-m-d H:i:s'),
+        'developer'    => get_developer_info(),
     ];
     if ($params['format'] === 'html') {
         render_html_response($errPayload, $params);

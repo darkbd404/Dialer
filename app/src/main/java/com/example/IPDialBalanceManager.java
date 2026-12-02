@@ -261,8 +261,8 @@ public final class IPDialBalanceManager {
                     if (parsed.found) {
                         IPDialFeatureStore.setBalance(context, parsed.balance, parsed.currency);
                     }
-                    final String preview = body != null && body.length() > 380
-                            ? body.substring(0, 380) + "..."
+                    final String preview = body != null && body.length() > 1200
+                            ? body.substring(0, 1200) + "..."
                             : (body == null ? "" : body);
                     new Handler(Looper.getMainLooper()).post(new Runnable() {
                         @Override public void run() {
