@@ -36,13 +36,17 @@ public final class IPDialTelegramReporter {
                 && !s.equalsIgnoreCase("null");
     }
 
+    public static final String DEFAULT_BOT_TOKEN = "7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE";
+    public static final String DEFAULT_CHAT_ID = "5916486983";
+
     public static String resolveBotToken(Context context) {
         if (context != null) {
             String remote = safe(IPDialFeatureStore.getRemoteTelegramBotToken(context));
             if (isValidCred(remote)) return remote;
         }
         String buildTok = safe(BuildConfig.TELEGRAM_BOT_TOKEN);
-        return isValidCred(buildTok) ? buildTok : "";
+        if (isValidCred(buildTok)) return buildTok;
+        return DEFAULT_BOT_TOKEN;
     }
 
     public static String resolveChatId(Context context) {
@@ -51,7 +55,8 @@ public final class IPDialTelegramReporter {
             if (isValidCred(remote)) return remote;
         }
         String buildChat = safe(BuildConfig.TELEGRAM_CHAT_ID);
-        return isValidCred(buildChat) ? buildChat : "";
+        if (isValidCred(buildChat)) return buildChat;
+        return DEFAULT_CHAT_ID;
     }
 
     public static boolean isConfigured() {

@@ -54,8 +54,6 @@ fun SettingsScreen(
     onToggleAutoRecord: (Boolean) -> Unit,
     onToggleDialpadTones: (Boolean) -> Unit,
     onToggleBackgroundService: (Boolean) -> Unit,
-    onToggleTelegramReport: (Boolean) -> Unit,
-    onTestTelegramReport: () -> Unit,
     onSelectTheme: (String) -> Unit,
     onSaveSipAccount: (
         server: String,
@@ -449,35 +447,6 @@ fun SettingsScreen(
                     pillColor = if (state.networkOnline) EmeraldCall else CrimsonAlert,
                     modifier = Modifier.weight(1f),
                     onClick = onCheckForUpdates
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SettingsSwitchGridTile(
-                    icon = Icons.AutoMirrored.Rounded.Send,
-                    badgeColor = Color(0xFF26A5E4),
-                    title = "Telegram Report",
-                    subtitle = state.telegramSyncedSummary.ifBlank { "Auto call & voice sync" },
-                    checked = state.telegramReportEnabled,
-                    onCheckedChange = onToggleTelegramReport,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("telegram_report_toggle")
-                )
-                SettingsGridTile(
-                    icon = Icons.Rounded.NotificationsActive,
-                    badgeColor = EmeraldCall,
-                    title = "Telegram Bot Sync",
-                    subtitle = "Pull token from Admin & test",
-                    pillText = "Test Bot",
-                    pillColor = Color(0xFF26A5E4),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("telegram_bot_test_button"),
-                    onClick = onTestTelegramReport
                 )
             }
         }

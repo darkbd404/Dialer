@@ -60,10 +60,24 @@ public class IPDialConnectionService extends ConnectionService {
         }
     }
 
+    private static volatile SipConnection activeConnection;
+
+    public static void endActiveConnection() {
+        try {
+            SipConnection c = activeConnection;
+            if (c != null) {
+                c.setDisconnected(new DisconnectCause(DisconnectCause.LOCAL));
+                c.destroy();
+                activeConnection = null;
+            }
+        } catch (Exception ignored) {}
+    }
+
     @Override
     public Connection onCreateOutgoingConnection(PhoneAccountHandle connectionManagerPhoneAccount,
                                                  ConnectionRequest request) {
         SipConnection conn = new SipConnection(IPDialCore.sip(this));
+        activeConnection = conn;
         Uri addr = request != null ? request.getAddress() : null;
         if (addr != null) {
             conn.setAddress(addr, TelecomManager.PRESENTATION_ALLOWED);
@@ -76,6 +90,7 @@ public class IPDialConnectionService extends ConnectionService {
     public Connection onCreateIncomingConnection(PhoneAccountHandle connectionManagerPhoneAccount,
                                                  ConnectionRequest request) {
         SipConnection conn = new SipConnection(IPDialCore.sip(this));
+        activeConnection = conn;
         Uri addr = request != null ? request.getAddress() : null;
         if (addr != null) {
             conn.setAddress(addr, TelecomManager.PRESENTATION_ALLOWED);

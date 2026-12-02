@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import androidx.core.app.NotificationCompat;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
@@ -358,28 +359,18 @@ public class IPDialBackgroundService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT |
                 (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            return new Notification.Builder(this, CHANNEL)
-                    .setSmallIcon(R.drawable.ic_stat_call)
-                    .setColor(0xFF0B57D0)
-                    .setContentTitle("Salam Caller • SIP Active")
-                    .setContentText(text)
-                    .setContentIntent(pi)
-                    .setOngoing(true)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .setCategory(Notification.CATEGORY_SERVICE)
-                    .build();
-        } else {
-            return new Notification.Builder(this)
-                    .setSmallIcon(R.drawable.ic_stat_call)
-                    .setColor(0xFF0B57D0)
-                    .setContentTitle("Salam Caller • SIP Active")
-                    .setContentText(text)
-                    .setContentIntent(pi)
-                    .setOngoing(true)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .build();
-        }
+        return new NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_call)
+                .setColor(0xFF0B57D0)
+                .setColorized(false)
+                .setContentTitle("Salam Caller • SIP Active")
+                .setContentText(text)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .build();
     }
 
     private void createChannel() {

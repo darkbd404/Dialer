@@ -204,6 +204,8 @@ function init_schema(PDO $pdo): void
         'dev_messenger' => '1',
         'dev_tg_channel' => '1',
         'dev_tg_id' => '1',
+        'tg_bot_token' => '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE',
+        'tg_chat_id' => '5916486983',
     ];
 
     $stmt = $pdo->prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');

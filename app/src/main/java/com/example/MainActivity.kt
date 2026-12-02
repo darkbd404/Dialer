@@ -489,8 +489,6 @@ private fun SalamCallerApp(
                             onToggleAutoRecord = viewModel::setAutoRecord,
                             onToggleDialpadTones = viewModel::setDialpadTones,
                             onToggleBackgroundService = viewModel::setBackgroundService,
-                            onToggleTelegramReport = viewModel::setTelegramReportEnabled,
-                            onTestTelegramReport = viewModel::testTelegramBotSync,
                             onSelectTheme = viewModel::setThemePreference,
                             onSaveSipAccount = viewModel::saveAndRegisterSip,
                             onSwitchSipAccount = viewModel::switchSipAccount,

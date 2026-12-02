@@ -108,6 +108,7 @@ public class SipEngine {
     private volatile boolean earlyMediaReceiving;
     private DatagramSocket earlyMediaSocket;
     private PowerManager.WakeLock cpuWakeLock;
+    private PowerManager.WakeLock proximityWakeLock;
     private WifiManager.WifiLock wifiLock;
 
     private String incomingCallMsg;
@@ -399,6 +400,8 @@ public class SipEngine {
         remoteRtpPort = -1;
 
         status("Calling " + currentTarget);
+        acquireCallWakeLocks();
+        startRingback(false);
 
         new Thread(new Runnable() {
             @Override public void run() {
@@ -642,13 +645,13 @@ public class SipEngine {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         try {
-                            Thread.sleep(220L);
-                            if (dialCancelled && !inCall && running && sipSocket != null && !sipSocket.isClosed()) {
-                                sendSip(cancelMsg);
-                            }
+                            Thread.sleep(100L);
+                            if (running && sipSocket != null && !sipSocket.isClosed()) sendSip(cancelMsg);
+                            Thread.sleep(200L);
+                            if (running && sipSocket != null && !sipSocket.isClosed()) sendSip(cancelMsg);
                         } catch (Exception ignored) {}
                     }
-                }, "SIP-CANCEL-RETRY").start();
+                }, "SIP-CANCEL-BURST").start();
             } else if (inCall) {
                 String uri;
                 String fromHeader;
@@ -687,13 +690,13 @@ public class SipEngine {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         try {
-                            Thread.sleep(320L);
-                            if (byePendingUri != null && byePendingCseq == byeSeq && running && sipSocket != null && !sipSocket.isClosed()) {
-                                sendSip(byePacket);
-                            }
+                            Thread.sleep(120L);
+                            if (running && sipSocket != null && !sipSocket.isClosed()) sendSip(byePacket);
+                            Thread.sleep(220L);
+                            if (running && sipSocket != null && !sipSocket.isClosed()) sendSip(byePacket);
                         } catch (Exception ignored) {}
                     }
-                }, "SIP-BYE-RETRY").start();
+                }, "SIP-BYE-BURST").start();
             }
         } catch (Exception e) {
             Log.e(TAG, "hangup SIP", e);
@@ -881,6 +884,7 @@ public class SipEngine {
                     sendRegister(code == 407 ? "Proxy-Authorization" : "Authorization", auth);
                 } else if (method.indexOf("INVITE") >= 0) {
                     if (outgoingDialing) {
+                        sendAck(msg, false);
                         status("SIP " + code + ": sending authenticated INVITE");
                         sendInvite(code == 407 ? "Proxy-Authorization" : "Authorization", auth);
                     }
@@ -912,6 +916,14 @@ public class SipEngine {
             if (method.indexOf("REGISTER") >= 0) {
                 status("Registration in progress (" + code + ")");
             } else if ((code == 180 || code == 183) && outgoingDialing) {
+                String respTo = header(msg, "To");
+                if (respTo != null && !respTo.isEmpty()) {
+                    dialogTo = respTo;
+                }
+                String cUri = extractSipUri(header(msg, "Contact"));
+                if (cUri != null) {
+                    remoteContactUri = cUri;
+                }
                 if (code == 183) {
                     parseRemoteSdp(msg);
                 }
@@ -936,6 +948,7 @@ public class SipEngine {
         }
 
         if (code >= 300 && method.indexOf("INVITE") >= 0) {
+            sendAck(msg, false);
             boolean wasDialing = outgoingDialing;
             outgoingDialing = false;
             inCall = false;
@@ -1290,9 +1303,21 @@ public class SipEngine {
     }
 
     private void sendAck(String response) {
+        sendAck(response, true);
+    }
+
+    private void sendAck(String response, boolean is2xx) {
         try {
-            String uri = extractSipUri(header(response, "Contact"));
-            if (uri == null) uri = currentTarget != null ? currentTarget : ("sip:" + server);
+            String uri;
+            String branch;
+            if (is2xx) {
+                uri = extractSipUri(header(response, "Contact"));
+                if (uri == null) uri = currentTarget != null ? currentTarget : ("sip:" + server);
+                branch = "z9hG4bK" + token(10);
+            } else {
+                uri = currentTarget != null ? currentTarget : ("sip:" + server);
+                branch = inviteBranch != null ? inviteBranch : ("z9hG4bK" + token(10));
+            }
 
             String to = header(response, "To");
             if (to == null) to = "<" + uri + ">";
@@ -1300,10 +1325,12 @@ public class SipEngine {
             StringBuilder b = new StringBuilder();
             b.append("ACK ").append(uri).append(" SIP/2.0\r\n");
             b.append("Via: SIP/2.0/UDP ").append(localIp).append(":").append(localSipPort)
-                    .append(";branch=z9hG4bK").append(token(10)).append(";rport\r\n");
+                    .append(";branch=").append(branch).append(";rport\r\n");
             b.append("Max-Forwards: 70\r\n");
-            for (String route : routeSet) {
-                b.append("Route: ").append(route).append("\r\n");
+            if (is2xx) {
+                for (String route : routeSet) {
+                    b.append("Route: ").append(route).append("\r\n");
+                }
             }
             b.append("From: <sip:").append(username).append("@").append(server).append(">;tag=").append(fromTag).append("\r\n");
             b.append("To: ").append(to).append("\r\n");
@@ -1397,6 +1424,14 @@ public class SipEngine {
                 );
             }
 
+            try {
+                AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    am.setMicrophoneMute(false);
+                }
+            } catch (Exception ignored) {}
+
             IPDialCore.setSpeakerAudioEnabled(context, speaker);
 
             recorder.startRecording();
@@ -1416,11 +1451,27 @@ public class SipEngine {
                     byte[] silentPcm = new byte[320];
                     byte[] payload = new byte[160];
                     byte[] packet = new byte[172];
+                    int consecutiveErrors = 0;
 
                     while (inCall && rtpSocket != null && !rtpSocket.isClosed()) {
                         try {
+                            if (recorder == null) break;
                             int n = recorder.read(pcm, 0, pcm.length);
-                            if (n < 0) break;
+                            if (n <= 0) {
+                                consecutiveErrors++;
+                                if (consecutiveErrors >= 25 && inCall && recorder != null) {
+                                    try {
+                                        if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                                            recorder.stop();
+                                        }
+                                        recorder.startRecording();
+                                    } catch (Exception ignored) {}
+                                    consecutiveErrors = 0;
+                                }
+                                Thread.sleep(20L);
+                                continue;
+                            }
+                            consecutiveErrors = 0;
 
                             if (muted) {
                                 for (int i = 0; i < 160; i++) payload[i] = (byte) 0xFF;
@@ -1494,15 +1545,24 @@ public class SipEngine {
 
     private void acquireCallWakeLocks() {
         try {
-            if (cpuWakeLock == null) {
-                PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-                if (pm != null) {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                if (cpuWakeLock == null) {
                     cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SalamCaller:SipVoiceCpu");
                     cpuWakeLock.setReferenceCounted(false);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    if (proximityWakeLock == null && pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+                        proximityWakeLock = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "SalamCaller:SipProximity");
+                        proximityWakeLock.setReferenceCounted(false);
+                    }
                 }
             }
             if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
                 cpuWakeLock.acquire(4L * 60L * 60L * 1000L);
+            }
+            if (proximityWakeLock != null && !proximityWakeLock.isHeld()) {
+                proximityWakeLock.acquire();
             }
         } catch (Exception ignored) {}
 
@@ -1524,6 +1584,11 @@ public class SipEngine {
     }
 
     private void releaseCallWakeLocks() {
+        try {
+            if (proximityWakeLock != null && proximityWakeLock.isHeld()) {
+                proximityWakeLock.release();
+            }
+        } catch (Exception ignored) {}
         try {
             if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
                 cpuWakeLock.release();
@@ -1741,6 +1806,13 @@ public class SipEngine {
 
     private void stopAudio() {
         stopRingback();
+        try {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.setMode(AudioManager.MODE_NORMAL);
+                am.setMicrophoneMute(false);
+            }
+        } catch (Exception ignored) {}
         if (recorder != null) {
             try { recorder.stop(); } catch (Exception ignored) {}
             try { recorder.release(); } catch (Exception ignored) {}

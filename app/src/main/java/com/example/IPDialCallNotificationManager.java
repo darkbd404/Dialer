@@ -11,6 +11,8 @@ import android.media.RingtoneManager;
 import android.os.Build;
 import android.util.Log;
 
+import androidx.core.app.NotificationCompat;
+
 public final class IPDialCallNotificationManager {
 
     private static final String TAG = "SALAM_NOTIFY";
@@ -72,19 +74,18 @@ public final class IPDialCallNotificationManager {
             rejectIntent.putExtra("incoming_action", "REJECT");
             PendingIntent rejectPi = PendingIntent.getActivity(c, 4303, rejectIntent, piFlags);
 
-            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                    ? new Notification.Builder(c, INCOMING_CHANNEL_ID)
-                    : new Notification.Builder(c);
-
-            b.setSmallIcon(R.drawable.ic_stat_call)
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, INCOMING_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_call)
                     .setColor(0xFF0B57D0)
+                    .setColorized(false)
                     .setContentTitle("Incoming SIP Call • " + displayTitle)
                     .setContentText(numberSub)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(displayTitle + "\n" + numberSub))
                     .setOngoing(true)
                     .setAutoCancel(false)
-                    .setPriority(Notification.PRIORITY_MAX)
-                    .setCategory(Notification.CATEGORY_CALL)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(fullScreenPi)
                     .setFullScreenIntent(fullScreenPi, true)
                     .addAction(android.R.drawable.sym_action_call, "Answer", answerPi)
@@ -131,17 +132,16 @@ public final class IPDialCallNotificationManager {
             open.putExtra("open_tab", 0);
             PendingIntent pi = PendingIntent.getActivity(c, 4401, open, piFlags);
 
-            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                    ? new Notification.Builder(c, MISSED_CHANNEL_ID)
-                    : new Notification.Builder(c);
-
-            b.setSmallIcon(R.drawable.ic_stat_missed)
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, MISSED_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_missed)
                     .setColor(0xFFD93025)
+                    .setColorized(false)
                     .setContentTitle("Missed Call (" + (channelLabel == null ? "SIP" : channelLabel) + ")")
                     .setContentText(display)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(display))
                     .setAutoCancel(true)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .setCategory(Notification.CATEGORY_MISSED_CALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
                     .setContentIntent(pi);
 
             int notifId = MISSED_NOTIFICATION_BASE_ID + (int) (System.currentTimeMillis() % 50);
@@ -178,17 +178,16 @@ public final class IPDialCallNotificationManager {
             open.putExtra("open_tab", 3);
             PendingIntent pi = PendingIntent.getActivity(c, 4501, open, piFlags);
 
-            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                    ? new Notification.Builder(c, channelId)
-                    : new Notification.Builder(c);
-
-            b.setSmallIcon(R.drawable.ic_stat_message)
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_message)
                     .setColor(0xFF0B57D0)
+                    .setColorized(false)
                     .setContentTitle(title)
                     .setContentText(messageBody == null ? "" : messageBody)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(messageBody == null ? "" : messageBody))
                     .setAutoCancel(true)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                     .setContentIntent(pi);
 
             int notifId = 4500 + (int) (System.currentTimeMillis() % 50);
@@ -236,21 +235,19 @@ public final class IPDialCallNotificationManager {
             }
             PendingIntent pi = PendingIntent.getActivity(c, 4600 + (adminNotifId % 100), targetIntent, piFlags);
 
-            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                    ? new Notification.Builder(c, channelId)
-                    : new Notification.Builder(c);
-
             String finalTitle = (title == null || title.trim().isEmpty()) ? "Salam Caller Notice" : title.trim();
             String finalMsg = message == null ? "" : message.trim();
 
-            b.setSmallIcon(R.drawable.ic_stat_message)
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_message)
                     .setColor(0xFF0B57D0)
+                    .setColorized(false)
                     .setContentTitle(finalTitle)
                     .setContentText(finalMsg)
-                    .setStyle(new Notification.BigTextStyle().bigText(finalMsg))
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(finalMsg))
                     .setAutoCancel(true)
-                    .setPriority(Notification.PRIORITY_HIGH)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(pi);
 
             nm.notify(4600 + Math.abs(adminNotifId % 90), b.build());

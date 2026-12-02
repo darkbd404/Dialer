@@ -904,6 +904,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
             activeCallLogged = true
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try { IPDialConnectionService.endActiveConnection() } catch (_: Exception) {}
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try { IPDialCore.sip(ctx).hangup() } catch (_: Exception) {}
         }

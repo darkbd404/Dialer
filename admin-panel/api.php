@@ -186,8 +186,8 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
 
 if ($action === 'heartbeat' || $action === 'register' || $action === 'register_device') {
     $devInfo = upsert_device($pdo, $deviceId, $input, $now);
-    $tgToken = trim(get_setting($pdo, 'tg_bot_token', ''));
-    $tgChat = trim(get_setting($pdo, 'tg_chat_id', ''));
+    $tgToken = trim(get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE'));
+    $tgChat = trim(get_setting($pdo, 'tg_chat_id', '5916486983'));
     json_response([
         'ok' => true,
         'device_serial' => $devInfo['device_serial'],

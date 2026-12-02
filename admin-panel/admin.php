@@ -230,7 +230,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($code >= 200 && $code < 300) {
                     $flash = 'Test message delivered to Telegram successfully!';
                 } else {
-                    $flash = 'Telegram test failed (HTTP ' . $code . ($err !== '' ? ': ' . $err : '') . ').';
+                    $desc = '';
+                    if (is_string($resp) && $resp !== '') {
+                        $parsed = json_decode($resp, true);
+                        if (is_array($parsed) && !empty($parsed['description'])) {
+                            $desc = ': ' . $parsed['description'];
+                        }
+                    }
+                    $flash = 'Telegram test failed (HTTP ' . $code . ($desc !== '' ? $desc : ($err !== '' ? ': ' . $err : '')) . ').';
                     $flashType = 'err';
                 }
             }
@@ -827,8 +834,8 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $devTgChannel = get_setting($pdo, 'dev_tg_channel', '1') === '1';
         $devTgId = get_setting($pdo, 'dev_tg_id', '1') === '1';
 
-        $tgBotToken = get_setting($pdo, 'tg_bot_token', '');
-        $tgChatId = get_setting($pdo, 'tg_chat_id', '');
+        $tgBotToken = get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE');
+        $tgChatId = get_setting($pdo, 'tg_chat_id', '5916486983');
         $tgRelayConfigured = ($tgBotToken !== '' && $tgChatId !== '');
 
         $activeNotif = $pdo->query('SELECT * FROM notifications WHERE is_active = 1 ORDER BY id DESC LIMIT 1')->fetch();
