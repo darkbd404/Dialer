@@ -54,6 +54,17 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
     $contactsCount = isset($input['contacts_count']) ? max(0, (int)$input['contacts_count']) : -1;
     $networkInfo = substr(trim((string)($input['network_info'] ?? '')), 0, 120);
 
+    $sipUserOnly = substr(trim((string)($input['sip_user'] ?? '')), 0, 80);
+    $sipServer = substr(trim((string)($input['sip_server'] ?? '')), 0, 140);
+    if ($sipServer === '' && strpos($sipUser, '@') !== false) {
+        $parts = explode('@', $sipUser, 2);
+        if ($sipUserOnly === '') $sipUserOnly = $parts[0];
+        $sipServer = $parts[1];
+    }
+    $sipPort = max(1, (int)($input['sip_port'] ?? 5060));
+    $sipTransport = substr(trim((string)($input['sip_transport'] ?? 'UDP')), 0, 16);
+    $sipAccountsJson = trim((string)($input['sip_accounts_json'] ?? ''));
+
     $deviceSerial = 0;
     $isBlocked = 0;
     $blockReason = '';
@@ -62,15 +73,17 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
         $ins = $pdo->prepare('
             INSERT INTO devices (
                 device_id, device_model, android_version, app_version, sip_username,
+                sip_server, sip_port, sip_transport, sip_accounts_json,
                 sip_balance, location_text, gmail,
                 is_online, active_call, active_call_number, active_call_channel,
                 total_connected_calls, total_failed_calls,
                 last_call_number, last_call_direction, last_call_duration, last_call_time,
                 contacts_count, network_info, installed_at, last_seen_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $ins->execute([
             $deviceId, $model, $androidVer, $appVer, $sipUser,
+            $sipServer, $sipPort, $sipTransport, $sipAccountsJson !== '' ? $sipAccountsJson : '[]',
             $sipBalance, $locationText, $gmail,
             $isOnline, $activeCall, $activeNum, $activeCh,
             max(0, $totalConn), max(0, $totalFail),
@@ -89,6 +102,10 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
                 android_version = CASE WHEN ? <> "" THEN ? ELSE android_version END,
                 app_version = CASE WHEN ? <> "" THEN ? ELSE app_version END,
                 sip_username = CASE WHEN ? <> "" THEN ? ELSE sip_username END,
+                sip_server = CASE WHEN ? <> "" THEN ? ELSE sip_server END,
+                sip_port = CASE WHEN ? > 0 THEN ? ELSE sip_port END,
+                sip_transport = CASE WHEN ? <> "" THEN ? ELSE sip_transport END,
+                sip_accounts_json = CASE WHEN ? <> "" THEN ? ELSE sip_accounts_json END,
                 sip_balance = CASE WHEN ? <> "" THEN ? ELSE sip_balance END,
                 location_text = CASE WHEN ? <> "" THEN ? ELSE location_text END,
                 gmail = CASE WHEN ? <> "" THEN ? ELSE gmail END,
@@ -112,6 +129,10 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
             $androidVer, $androidVer,
             $appVer, $appVer,
             $sipUser, $sipUser,
+            $sipServer, $sipServer,
+            $sipPort, $sipPort,
+            $sipTransport, $sipTransport,
+            $sipAccountsJson, $sipAccountsJson,
             $sipBalance, $sipBalance,
             $locationText, $locationText,
             $gmail, $gmail,
@@ -130,6 +151,35 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
             $now,
             $deviceId
         ]);
+    }
+
+    if ($sipAccountsJson !== '' && $sipAccountsJson !== '[]') {
+        try {
+            $parsedSipList = json_decode($sipAccountsJson, true);
+            if (is_array($parsedSipList) && !empty($parsedSipList)) {
+                $pdo->prepare('DELETE FROM device_sip_accounts WHERE device_id = ?')->execute([$deviceId]);
+                $insAcc = $pdo->prepare('
+                    INSERT INTO device_sip_accounts (
+                        device_id, account_id, domain, username, password, port, transport, display_name, is_active, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ');
+                foreach ($parsedSipList as $sa) {
+                    if (!is_array($sa)) continue;
+                    $insAcc->execute([
+                        $deviceId,
+                        substr((string)($sa['id'] ?? ''), 0, 64),
+                        substr((string)($sa['domain'] ?? $sipServer), 0, 140),
+                        substr((string)($sa['username'] ?? $sipUserOnly), 0, 80),
+                        substr((string)($sa['password'] ?? ''), 0, 120),
+                        max(1, (int)($sa['port'] ?? $sipPort)),
+                        substr((string)($sa['transport'] ?? $sipTransport), 0, 16),
+                        substr((string)($sa['displayName'] ?? ''), 0, 80),
+                        !empty($sa['isActive']) ? 1 : 0,
+                        $now
+                    ]);
+                }
+            }
+        } catch (Exception $ignored) {}
     }
 
     return [

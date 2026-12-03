@@ -44,6 +44,7 @@ function icon_svg(string $name, int $size = 18): string
         'link' => '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
         'eye' => '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
         'check' => '<polyline points="20 6 9 17 4 12"/>',
+        'copy' => '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     ];
     $body = $paths[$name] ?? $paths['grid'];
     return '<svg width="' . $s . '" height="' . $s . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . $body . '</svg>';
@@ -122,8 +123,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($act === 'save_update') {
             $enabled = !empty($_POST['update_enabled']) ? '1' : '0';
             $force = !empty($_POST['update_force']) ? '1' : '0';
-            $verCode = max(1, (int)($_POST['update_version_code'] ?? 1));
-            $verName = trim((string)($_POST['update_version_name'] ?? '1.0'));
+            $verCode = max(1, (int)($_POST['update_version_code'] ?? 3));
+            $verName = trim((string)($_POST['update_version_name'] ?? '3.0'));
             $title = trim((string)($_POST['update_title'] ?? 'New Update Available'));
             $message = trim((string)($_POST['update_message'] ?? ''));
             $rawUrl = trim((string)($_POST['update_download_url'] ?? ''));
@@ -1159,6 +1160,132 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
     gap: 9px;
 }
 
+/* Device & SIP Inspector Modal */
+.inspector-modal {
+    width: 100%;
+    max-width: 840px;
+    max-height: 90vh;
+    background: #fff;
+    border-radius: 24px;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    box-shadow: 0 25px 60px -12px rgba(15, 23, 42, 0.35);
+    overflow: hidden;
+}
+.inspector-body {
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding-right: 4px;
+}
+.ins-section-title {
+    font-size: 13px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0 2px;
+}
+.ins-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 10px;
+}
+.ins-cell {
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    transition: border-color 0.15s, background-color 0.15s;
+}
+.ins-cell:hover {
+    border-color: rgba(11, 87, 208, 0.35);
+    background: #f8fafc;
+}
+.ins-cell-full {
+    grid-column: 1 / -1;
+}
+.ins-cell-left {
+    min-width: 0;
+    flex: 1;
+}
+.ins-cell-lbl {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    margin-bottom: 2px;
+}
+.ins-cell-val {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    word-break: break-all;
+}
+.copy-btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--blue);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all 0.15s ease;
+}
+.copy-btn-icon:hover {
+    background: var(--blue);
+    color: #fff;
+    border-color: var(--blue);
+}
+.copy-btn-icon.copied {
+    background: var(--emerald) !important;
+    color: #fff !important;
+    border-color: var(--emerald) !important;
+}
+
+/* Floating copy toast */
+.copy-toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    z-index: 2000;
+    background: #0f172a;
+    color: #fff;
+    padding: 12px 20px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.25);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    opacity: 0;
+    transform: translateY(12px);
+    pointer-events: none;
+    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.copy-toast.show {
+    opacity: 1;
+    transform: translateY(0);
+}
+
 .alert { padding: 12px 16px; border-radius: 16px; margin-bottom: 14px; font-weight: 700; font-size: 13.5px; }
 .alert-ok { background: rgba(30,142,62,0.12); color: #15803d; }
 .alert-err { background: rgba(217,48,37,0.12); color: #b91c1c; }
@@ -1377,8 +1504,8 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
         $updEnabled = get_setting($pdo, 'update_enabled', '0') === '1';
         $updForce = get_setting($pdo, 'update_force', '0') === '1';
-        $updCode = get_setting($pdo, 'update_version_code', '1');
-        $updName = get_setting($pdo, 'update_version_name', '1.0');
+        $updCode = get_setting($pdo, 'update_version_code', '3');
+        $updName = get_setting($pdo, 'update_version_name', '3.0');
         $updTitle = get_setting($pdo, 'update_title', 'New Update Available');
         $updMsg = get_setting($pdo, 'update_message', '');
         $updUrl = get_setting($pdo, 'update_download_url', '');
@@ -1408,6 +1535,55 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
         // Query devices BEFORE building chat threads so model/SIP/serial always hydrate!
         $devices = $pdo->query('SELECT * FROM devices ORDER BY device_serial ASC')->fetchAll();
+
+        // Hydrate all SIP accounts per device for the inspector
+        $sipAccRows = $pdo->query('SELECT * FROM device_sip_accounts ORDER BY is_active DESC, id ASC')->fetchAll();
+        $sipAccountsByDevice = [];
+        foreach ($sipAccRows as $sa) {
+            $did = (string)$sa['device_id'];
+            $sipAccountsByDevice[$did][] = $sa;
+        }
+
+        $devicesInspectorData = [];
+        foreach ($devices as $dRow) {
+            $did = (string)$dRow['device_id'];
+            $sipList = $sipAccountsByDevice[$did] ?? [];
+            if (empty($sipList) && !empty($dRow['sip_accounts_json'])) {
+                $parsed = json_decode((string)$dRow['sip_accounts_json'], true);
+                if (is_array($parsed)) {
+                    $sipList = $parsed;
+                }
+            }
+            $devicesInspectorData[$did] = [
+                'device_id' => $did,
+                'device_serial' => (int)$dRow['device_serial'],
+                'device_model' => (string)($dRow['device_model'] ?: 'Android Device'),
+                'device_manufacturer' => (string)($dRow['device_manufacturer'] ?? ''),
+                'android_version' => (string)($dRow['android_version'] ?? ''),
+                'app_version' => (string)($dRow['app_version'] ?: '3.0'),
+                'ip_address' => (string)($dRow['ip_address'] ?: '—'),
+                'network_info' => (string)($dRow['network_info'] ?: '—'),
+                'sip_username' => (string)($dRow['sip_username'] ?? ''),
+                'sip_server' => (string)($dRow['sip_server'] ?: 'sip.amarip.net'),
+                'sip_port' => (int)($dRow['sip_port'] ?: 5060),
+                'sip_transport' => (string)($dRow['sip_transport'] ?: 'UDP'),
+                'sip_balance' => (string)($dRow['sip_balance'] ?: '—'),
+                'is_online' => ((int)$dRow['is_online'] === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
+                'last_seen_at' => (int)$dRow['last_seen_at'],
+                'last_seen_human' => (int)$dRow['last_seen_at'] > 0 ? date('d M Y, h:i:s A', (int)$dRow['last_seen_at']) : 'Never',
+                'registered_at_human' => (int)($dRow['registered_at'] ?? 0) > 0 ? date('d M Y, h:i:s A', (int)$dRow['registered_at']) : '—',
+                'active_call' => ((int)($dRow['active_call'] ?? 0) === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
+                'active_call_number' => (string)($dRow['active_call_number'] ?? ''),
+                'active_call_channel' => (string)($dRow['active_call_channel'] ?? ''),
+                'last_call_number' => (string)($dRow['last_call_number'] ?? ''),
+                'last_call_direction' => (string)($dRow['last_call_direction'] ?? ''),
+                'last_call_duration' => (string)($dRow['last_call_duration'] ?? ''),
+                'last_call_time' => (string)($dRow['last_call_time'] ?? ''),
+                'contacts_count' => (int)($dRow['contacts_count'] ?? 0),
+                'gmail' => (string)($dRow['gmail'] ?? ''),
+                'sip_accounts' => $sipList,
+            ];
+        }
 
         // Live Chat threads grouped strictly per isolated device_id
         $chatStatsRows = $pdo->query("
@@ -1706,7 +1882,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <button type="button" class="btn btn-soft btn-sm" onclick="copyText(<?= h((string)json_encode($devId)) ?>, this)">Copy</button>
                                 </div>
 
-                                <div class="info-tile">
+                                <div class="info-tile" style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to view &amp; copy SIP profile">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--cyan);"><?= icon_svg('globe', 15) ?></span>
                                     <div style="min-width:0; flex:1;">
                                         <div class="info-lbl">Active SIP Handle</div>
@@ -1714,14 +1890,20 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                             <?= h((string)($d['sip_username'] ?: 'Not configured')) ?>
                                         </div>
                                     </div>
+                                    <?php if (!empty($d['sip_username'])): ?>
+                                        <button type="button" class="btn btn-soft btn-sm" onclick="event.stopPropagation(); copyValueWithToast(<?= h((string)json_encode((string)$d['sip_username'])) ?>, 'SIP Handle', this)" title="Copy SIP Handle"><?= icon_svg('copy', 13) ?></button>
+                                    <?php endif; ?>
                                 </div>
 
-                                <div class="info-tile">
+                                <div class="info-tile" style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to inspect balance">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('wallet', 15) ?></span>
-                                    <div style="min-width:0;">
+                                    <div style="min-width:0; flex:1;">
                                         <div class="info-lbl">SIP Balance</div>
                                         <div class="info-val"><?= h((string)($d['sip_balance'] ?: '—')) ?></div>
                                     </div>
+                                    <?php if (!empty($d['sip_balance']) && $d['sip_balance'] !== '—'): ?>
+                                        <button type="button" class="btn btn-soft btn-sm" onclick="event.stopPropagation(); copyValueWithToast(<?= h((string)json_encode((string)$d['sip_balance'])) ?>, 'SIP Balance', this)" title="Copy Balance"><?= icon_svg('copy', 13) ?></button>
+                                    <?php endif; ?>
                                 </div>
 
                                 <div class="info-tile">
@@ -1766,6 +1948,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                             <?= h((string)($d['network_info'] ?: 'Unknown Network')) ?>
                                         </div>
                                     </div>
+                                    <button type="button" class="btn btn-soft btn-sm" onclick="copyValueWithToast(<?= h((string)json_encode((string)($d['network_info'] ?: 'Unknown Network'))) ?>, 'Network Info', this)" title="Copy Network Info"><?= icon_svg('copy', 13) ?></button>
                                 </div>
 
                                 <div class="info-tile info-tile-full">
@@ -1788,6 +1971,9 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                             </div>
 
                             <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:auto;">
+                                <button type="button" class="btn btn-primary btn-sm" style="flex:1 1 100%; justify-content:center;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)">
+                                    <?= icon_svg('eye', 14) ?> View &amp; Copy SIP Details
+                                </button>
                                 <button type="button" class="btn btn-soft btn-sm" style="flex:1;" onclick="openLiveChatWithDevice(<?= h((string)json_encode($devId)) ?>)">
                                     <?= icon_svg('message', 14) ?> Private Chat
                                 </button>
@@ -1842,15 +2028,16 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <tr>
                                         <td><strong>#<?= (int)$d['device_serial'] ?></strong></td>
                                         <td><?= h((string)($d['device_model'] ?: 'Android')) ?></td>
-                                        <td class="mono"><?= h($devId) ?></td>
-                                        <td class="mono"><?= h((string)($d['sip_username'] ?: '—')) ?></td>
-                                        <td><?= h((string)($d['sip_balance'] ?: '—')) ?></td>
+                                        <td class="mono" style="cursor:pointer;" onclick="copyValueWithToast(<?= h((string)json_encode($devId)) ?>, 'Device ID', this)" title="Click to copy Device ID"><?= h($devId) ?></td>
+                                        <td class="mono" style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to view &amp; copy SIP profile"><?= h((string)($d['sip_username'] ?: '—')) ?></td>
+                                        <td style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to view balance"><?= h((string)($d['sip_balance'] ?: '—')) ?></td>
                                         <td><?= $inCall ? 'LIVE' : (int)($d['total_connected_calls'] ?? 0) ?> / <?= (int)($d['total_failed_calls'] ?? 0) ?></td>
-                                        <td><?= h((string)($d['network_info'] ?: '—')) ?></td>
+                                        <td style="cursor:pointer;" onclick="copyValueWithToast(<?= h((string)json_encode((string)($d['network_info'] ?: '—'))) ?>, 'Network Info', this)" title="Click to copy Network Info"><?= h((string)($d['network_info'] ?: '—')) ?></td>
                                         <td><span class="pill <?= $online ? 'pill-green' : 'pill-gray' ?>"><?= $online ? 'Online' : 'Offline' ?></span></td>
-                                        <td>v<?= h((string)($d['app_version'] ?: '1.0')) ?></td>
+                                        <td>v<?= h((string)($d['app_version'] ?: '3.0')) ?></td>
                                         <td><?= $contactTotal ?> → Bot</td>
                                         <td>
+                                            <button type="button" class="btn btn-primary btn-sm" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)"><?= icon_svg('eye', 13) ?> View</button>
                                             <button type="button" class="btn btn-soft btn-sm" onclick="openLiveChatWithDevice(<?= h((string)json_encode($devId)) ?>)"><?= icon_svg('message', 13) ?> Chat</button>
                                             <form method="post" style="margin:0; display:inline;" onsubmit="return confirm('Delete this device permanently?');">
                                                 <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
@@ -1988,11 +2175,11 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                             </div>
                             <div>
                                 <label>Version Name</label>
-                                <input type="text" name="update_version_name" value="<?= h($updName) ?>" placeholder="e.g. 2.0">
+                                <input type="text" name="update_version_name" value="<?= h($updName) ?>" placeholder="e.g. 3.0">
                             </div>
                         </div>
                         <label>APK Download Link (https://...)</label>
-                        <input type="url" name="update_download_url" value="<?= h($updUrl) ?>" placeholder="https://www.salam.whf.bz/Salam_Caller/SalamCaller_v2.apk">
+                        <input type="url" name="update_download_url" value="<?= h($updUrl) ?>" placeholder="https://www.salam.whf.bz/Salam_Caller/SalamCaller_v3.apk">
                         <label>Countdown Date &amp; Time (Optional)</label>
                         <input id="updUntilInput" type="datetime-local" name="update_until_dt" value="<?= h($updUntilInput) ?>">
                         <div class="preset-row">
@@ -3266,7 +3453,495 @@ function resetDynamicForm() {
     document.getElementById('dynFormHeading').textContent = 'Add / Edit App Function Item';
     document.getElementById('dynSubmitBtn').textContent = 'Save Dynamic App Item';
 }
+
+/* ==========================================================================
+   DEVICE & SIP ACCOUNT DETAILS INSPECTOR (VIEW & ONE-CLICK COPY)
+   ========================================================================== */
+var DEVICES_INSPECTOR_DATA = <?= json_encode($devicesInspectorData, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?: '{}' ?>;
+var BALANCE_API_TEMPLATE = <?= json_encode($balanceApiTemplate, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
+var RECHARGE_URL_TEMPLATE = <?= json_encode($sipRechargeUrlTemplate, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
+var currentInspectorDeviceId = '';
+
+function showCopyToast(msg) {
+    var toast = document.getElementById('copyToast');
+    var msgEl = document.getElementById('copyToastMsg');
+    if (!toast || !msgEl) return;
+    msgEl.textContent = msg || 'Copied to clipboard!';
+    toast.classList.add('show');
+    if (window._copyToastTimer) clearTimeout(window._copyToastTimer);
+    window._copyToastTimer = setTimeout(function () {
+        toast.classList.remove('show');
+    }, 2200);
+}
+
+function copyValueWithToast(text, label, btn) {
+    if (!text || text === '—') {
+        showCopyToast('No ' + (label || 'value') + ' available to copy');
+        return;
+    }
+    var success = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+            showCopyToast('Copied ' + (label || 'value') + ' to clipboard!');
+        }).catch(function () {
+            fallbackCopyText(text, label);
+        });
+    } else {
+        fallbackCopyText(text, label);
+    }
+
+    if (btn) {
+        var origText = btn.innerHTML;
+        btn.classList.add('copied');
+        btn.innerHTML = '<?= icon_svg('check', 13) ?> Copied!';
+        setTimeout(function () {
+            btn.classList.remove('copied');
+            btn.innerHTML = origText;
+        }, 1600);
+    }
+}
+
+function fallbackCopyText(text, label) {
+    try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showCopyToast('Copied ' + (label || 'value') + ' to clipboard!');
+    } catch (err) {
+        showCopyToast('Failed to copy');
+    }
+}
+
+function openDeviceInspector(deviceId) {
+    currentInspectorDeviceId = deviceId;
+    var dev = DEVICES_INSPECTOR_DATA[deviceId];
+    if (!dev) {
+        alert('Device telemetry not found for ID: ' + deviceId);
+        return;
+    }
+
+    // Title & Status
+    document.getElementById('insDeviceTitle').textContent = '#' + dev.device_serial + ' • ' + (dev.device_model || 'Android Device');
+    document.getElementById('insDeviceSub').textContent = 'Apps v' + (dev.app_version || '3.0') + ' • Android ' + (dev.android_version || '—') + (dev.device_manufacturer ? ' • ' + dev.device_manufacturer : '');
+
+    var statusEl = document.getElementById('insDeviceStatusPill');
+    if (statusEl) {
+        if (dev.active_call) {
+            statusEl.className = 'pill pill-red';
+            statusEl.innerHTML = '<span class="dot dot-red"></span> Active Call';
+        } else if (dev.is_online) {
+            statusEl.className = 'pill pill-green';
+            statusEl.innerHTML = '<span class="dot dot-green"></span> Online';
+        } else {
+            statusEl.className = 'pill pill-gray';
+            statusEl.innerHTML = '<span class="dot dot-gray"></span> Offline';
+        }
+    }
+
+    // Primary SIP Account
+    var sipUser = dev.sip_username || '';
+    var sipServer = dev.sip_server || 'sip.amarip.net';
+    var sipPort = dev.sip_port || 5060;
+    var sipTransport = dev.sip_transport || 'UDP';
+    var sipUri = sipUser ? ('sip:' + sipUser + '@' + sipServer + ':' + sipPort) : '';
+    var sipBalance = dev.sip_balance || '—';
+
+    document.getElementById('insSipUser').textContent = sipUser || 'Not configured';
+    document.getElementById('insSipServer').textContent = sipServer;
+    document.getElementById('insSipPortTransport').textContent = sipPort + ' / ' + sipTransport;
+    document.getElementById('insSipUri').textContent = sipUri || '—';
+    document.getElementById('insSipBalance').textContent = sipBalance;
+
+    // Generated URLs
+    var balApiUrl = '';
+    if (sipUser) {
+        balApiUrl = BALANCE_API_TEMPLATE
+            .replace('{domain}', encodeURIComponent(sipServer))
+            .replace('{user}', encodeURIComponent(sipUser))
+            .replace('{port}', encodeURIComponent(sipPort))
+            .replace('{pass}', '{pass}');
+    }
+    document.getElementById('insBalApiUrl').textContent = balApiUrl || '—';
+    var balApiLink = document.getElementById('insBalApiLink');
+    if (balApiLink) {
+        if (balApiUrl) {
+            balApiLink.href = balApiUrl;
+            balApiLink.style.display = 'inline-flex';
+        } else {
+            balApiLink.style.display = 'none';
+        }
+    }
+
+    var rechargeUrl = '';
+    if (sipServer) {
+        rechargeUrl = RECHARGE_URL_TEMPLATE.replace('{domain}', sipServer);
+    }
+    document.getElementById('insRechargeUrl').textContent = rechargeUrl || '—';
+    var rechargeLink = document.getElementById('insRechargeLink');
+    if (rechargeLink) {
+        if (rechargeUrl) {
+            rechargeLink.href = rechargeUrl;
+            rechargeLink.style.display = 'inline-flex';
+        } else {
+            rechargeLink.style.display = 'none';
+        }
+    }
+
+    // Multi-SIP accounts list
+    var sipListContainer = document.getElementById('insMultiSipList');
+    if (sipListContainer) {
+        if (dev.sip_accounts && dev.sip_accounts.length > 0) {
+            var sHtml = '';
+            dev.sip_accounts.forEach(function (sa, idx) {
+                var u = sa.sip_username || sa.username || '';
+                var s = sa.sip_server || sa.server || 'sip.amarip.net';
+                var p = sa.sip_port || sa.port || 5060;
+                var t = sa.sip_transport || sa.transport || 'UDP';
+                var full = u ? ('sip:' + u + '@' + s + ':' + p) : '';
+                var isAct = Number(sa.is_active) === 1 || u === sipUser;
+                sHtml += '<div class="ins-cell" style="margin-bottom:8px;">';
+                sHtml += '<div class="ins-cell-left">';
+                sHtml += '<div class="ins-cell-lbl">Account #' + (idx + 1) + (isAct ? ' • <span class="pill pill-green" style="padding:1px 6px; font-size:10px;">Active</span>' : '') + '</div>';
+                sHtml += '<div class="ins-cell-val mono"><strong>' + escapeHtmlSafe(u || 'Unnamed') + '</strong> @ ' + escapeHtmlSafe(s) + ':' + escapeHtmlSafe(p) + ' (' + escapeHtmlSafe(t) + ')</div>';
+                sHtml += '</div>';
+                if (full) {
+                    sHtml += '<button type="button" class="copy-btn-icon" onclick="copyValueWithToast(' + JSON.stringify(full) + ', \'SIP URI #' + (idx + 1) + '\', this)"><?= icon_svg('copy', 13) ?> Copy URI</button>';
+                }
+                sHtml += '</div>';
+            });
+            sipListContainer.innerHTML = sHtml;
+            document.getElementById('insMultiSipSection').style.display = 'block';
+        } else {
+            document.getElementById('insMultiSipSection').style.display = 'none';
+        }
+    }
+
+    // Hardware & Network Telemetry
+    document.getElementById('insDeviceId').textContent = dev.device_id || '—';
+    document.getElementById('insDeviceHardware').textContent = (dev.device_manufacturer ? dev.device_manufacturer + ' ' : '') + (dev.device_model || 'Android');
+    document.getElementById('insOsAppVer').textContent = 'Android ' + (dev.android_version || '—') + ' • Salam Caller v' + (dev.app_version || '3.0');
+    document.getElementById('insNetworkInfo').textContent = dev.network_info || '—';
+    document.getElementById('insIpAddress').textContent = dev.ip_address || '—';
+    document.getElementById('insLastSeen').textContent = dev.last_seen_human || '—';
+    document.getElementById('insRegistered').textContent = dev.registered_at_human || '—';
+
+    // Call Activity
+    var activeCallVal = dev.active_call
+        ? ('LIVE Call: ' + (dev.active_call_number || 'Connected') + ' (' + (dev.active_call_channel || 'SIP') + ')')
+        : 'Idle (No active call)';
+    document.getElementById('insActiveCall').textContent = activeCallVal;
+
+    var lastCallVal = dev.last_call_number
+        ? ((dev.last_call_direction || 'Call') + ': ' + dev.last_call_number + ' • ' + (dev.last_call_duration || '00:00') + ' • ' + (dev.last_call_time || '—'))
+        : 'No recent calls logged';
+    document.getElementById('insLastCall').textContent = lastCallVal;
+
+    // Contacts & Gmail
+    document.getElementById('insContactsCount').textContent = (dev.contacts_count || 0) + ' Contacts (auto-sent to Telegram Bot)';
+    document.getElementById('insGmail').textContent = dev.gmail || 'Not linked';
+
+    // Show modal
+    var modal = document.getElementById('deviceInspectorModal');
+    if (modal) modal.classList.add('open');
+}
+
+function closeDeviceInspector() {
+    var modal = document.getElementById('deviceInspectorModal');
+    if (modal) modal.classList.remove('open');
+}
+
+function copyAllDeviceDetails(btn) {
+    if (!currentInspectorDeviceId) return;
+    var dev = DEVICES_INSPECTOR_DATA[currentInspectorDeviceId];
+    if (!dev) return;
+
+    var sipUser = dev.sip_username || 'Not configured';
+    var sipServer = dev.sip_server || 'sip.amarip.net';
+    var sipPort = dev.sip_port || 5060;
+    var sipTransport = dev.sip_transport || 'UDP';
+    var sipUri = dev.sip_username ? ('sip:' + dev.sip_username + '@' + sipServer + ':' + sipPort) : '—';
+
+    var balApiUrl = dev.sip_username
+        ? BALANCE_API_TEMPLATE
+            .replace('{domain}', sipServer)
+            .replace('{user}', dev.sip_username)
+            .replace('{port}', sipPort)
+            .replace('{pass}', '{pass}')
+        : '—';
+
+    var report = [
+        'Salam Caller • Device & SIP Details Report',
+        '==========================================',
+        'Device: #' + dev.device_serial + ' • ' + (dev.device_model || 'Android Device'),
+        'Apps Version: v' + (dev.app_version || '3.0'),
+        'Android OS: ' + (dev.android_version || '—'),
+        'Manufacturer: ' + (dev.device_manufacturer || '—'),
+        'Status: ' + (dev.active_call ? 'In Call (Live)' : (dev.is_online ? 'Online' : 'Offline')),
+        'Device ID: ' + dev.device_id,
+        'Public IP: ' + dev.ip_address,
+        'Network: ' + dev.network_info,
+        'First Registered: ' + dev.registered_at_human,
+        'Last Seen: ' + dev.last_seen_human,
+        '',
+        'SIP Account Details:',
+        '-------------------',
+        'Active Handle: ' + sipUser,
+        'SIP Server: ' + sipServer,
+        'Port & Transport: ' + sipPort + ' (' + sipTransport + ')',
+        'Full SIP URI: ' + sipUri,
+        'Live Balance: ' + (dev.sip_balance || '—'),
+        'Balance API URL: ' + balApiUrl,
+        'Recharge URL: ' + (RECHARGE_URL_TEMPLATE.replace('{domain}', sipServer)),
+        '',
+        'Call Activity:',
+        '-------------',
+        'Active Call: ' + (dev.active_call ? (dev.active_call_channel + ' ' + dev.active_call_number) : 'None'),
+        'Last Call: ' + (dev.last_call_number ? (dev.last_call_direction + ' ' + dev.last_call_number + ' • ' + dev.last_call_duration + ' • ' + dev.last_call_time) : 'None'),
+        'Contacts: ' + (dev.contacts_count || 0) + ' items',
+        'Gmail: ' + (dev.gmail || 'Not linked')
+    ].join('\n');
+
+    copyValueWithToast(report, 'Full Device & SIP Report', btn);
+}
+
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+        closeDeviceInspector();
+    }
+});
 </script>
+
+<!-- Device & SIP Account Details Inspector Modal -->
+<div id="deviceInspectorModal" class="modal-backdrop" onclick="if(event.target===this)closeDeviceInspector();">
+    <div class="inspector-modal" role="dialog" aria-modal="true" aria-labelledby="insDeviceTitle">
+        <div class="card-head" style="margin-bottom:0; padding-bottom:12px; border-bottom:1px solid var(--border);">
+            <div class="card-title-wrap">
+                <span class="icon-badge icon-badge-lg" style="--c: var(--blue);">
+                    <?= icon_svg('devices', 24) ?>
+                </span>
+                <div>
+                    <h2 id="insDeviceTitle" style="font-size:18px; margin:0;">Device Details</h2>
+                    <small id="insDeviceSub" style="color:var(--muted); font-weight:600;">Hardware &amp; Telemetry</small>
+                </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span id="insDeviceStatusPill" class="pill pill-green"><span class="dot dot-green"></span> Online</span>
+                <button type="button" class="btn btn-soft btn-sm" onclick="closeDeviceInspector()" title="Close (Esc)" style="border-radius:50%; width:34px; height:34px; padding:0; display:flex; align-items:center; justify-content:center;">✕</button>
+            </div>
+        </div>
+
+        <div class="inspector-body">
+            <!-- SIP Account & Profiles -->
+            <div>
+                <div class="ins-section-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--cyan); width:24px; height:24px;"><?= icon_svg('globe', 14) ?></span>
+                    <span>SIP Account &amp; Server Details (Click Any to Copy)</span>
+                </div>
+                <div class="ins-grid">
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Active SIP Handle / User</div>
+                            <div id="insSipUser" class="ins-cell-val mono">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insSipUser').textContent, 'SIP User', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">SIP Server / Domain</div>
+                            <div id="insSipServer" class="ins-cell-val mono">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insSipServer').textContent, 'SIP Server', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Port &amp; Transport</div>
+                            <div id="insSipPortTransport" class="ins-cell-val mono">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insSipPortTransport').textContent, 'Port & Transport', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Live SIP Balance</div>
+                            <div id="insSipBalance" class="ins-cell-val" style="color:var(--emerald); font-weight:800;">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insSipBalance').textContent, 'Balance', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Full SIP URI Address</div>
+                            <div id="insSipUri" class="ins-cell-val mono" style="color:var(--blue);">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insSipUri').textContent, 'Full SIP URI', this)"><?= icon_svg('copy', 13) ?> Copy Full URI</button>
+                    </div>
+
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Live Balance API URL (Browser Direct)</div>
+                            <div id="insBalApiUrl" class="ins-cell-val mono" style="font-size:12px;">—</div>
+                        </div>
+                        <div style="display:flex; gap:6px;">
+                            <a id="insBalApiLink" href="#" target="_blank" rel="noopener" class="copy-btn-icon" style="text-decoration:none;"><?= icon_svg('link', 13) ?> Test</a>
+                            <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insBalApiUrl').textContent, 'Balance API URL', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                        </div>
+                    </div>
+
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">SIP Balance Recharge Portal</div>
+                            <div id="insRechargeUrl" class="ins-cell-val mono" style="font-size:12px;">—</div>
+                        </div>
+                        <div style="display:flex; gap:6px;">
+                            <a id="insRechargeLink" href="#" target="_blank" rel="noopener" class="copy-btn-icon" style="text-decoration:none;"><?= icon_svg('link', 13) ?> Open</a>
+                            <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insRechargeUrl').textContent, 'Recharge URL', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Multi-SIP Accounts (if multiple accounts saved in app) -->
+            <div id="insMultiSipSection" style="display:none;">
+                <div class="ins-section-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--indigo); width:24px; height:24px;"><?= icon_svg('user', 14) ?></span>
+                    <span>All Configured SIP Accounts</span>
+                </div>
+                <div id="insMultiSipList"></div>
+            </div>
+
+            <!-- Device Telemetry & Network -->
+            <div>
+                <div class="ins-section-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--emerald); width:24px; height:24px;"><?= icon_svg('wifi', 14) ?></span>
+                    <span>Hardware, Network &amp; System Info</span>
+                </div>
+                <div class="ins-grid">
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Device ID (Unique Identifier)</div>
+                            <div id="insDeviceId" class="ins-cell-val mono">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insDeviceId').textContent, 'Device ID', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Model &amp; Manufacturer</div>
+                            <div id="insDeviceHardware" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insDeviceHardware').textContent, 'Device Hardware', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Android OS &amp; App Version</div>
+                            <div id="insOsAppVer" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insOsAppVer').textContent, 'Versions', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Network Telemetry (WiFi Speed / SIM 4G/5G)</div>
+                            <div id="insNetworkInfo" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insNetworkInfo').textContent, 'Network Info', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Public IP Address</div>
+                            <div id="insIpAddress" class="ins-cell-val mono">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insIpAddress').textContent, 'IP Address', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Last Active / Seen</div>
+                            <div id="insLastSeen" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insLastSeen').textContent, 'Last Seen', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">First Registered</div>
+                            <div id="insRegistered" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insRegistered').textContent, 'Registered At', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Contacts Synced to Telegram</div>
+                            <div id="insContactsCount" class="ins-cell-val">—</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Call Activity -->
+            <div>
+                <div class="ins-section-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--crimson); width:24px; height:24px;"><?= icon_svg('phone', 14) ?></span>
+                    <span>Call Activity &amp; Logs</span>
+                </div>
+                <div class="ins-grid">
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Live Call State</div>
+                            <div id="insActiveCall" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insActiveCall').textContent, 'Live Call State', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Last Call Record</div>
+                            <div id="insLastCall" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insLastCall').textContent, 'Last Call', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Linked Gmail Account</div>
+                            <div id="insGmail" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insGmail').textContent, 'Gmail', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; padding-top:12px; border-top:1px solid var(--border); margin-top:4px;">
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" onclick="copyAllDeviceDetails(this)">
+                    <?= icon_svg('copy', 14) ?> Copy All Details (Full Report)
+                </button>
+                <button type="button" class="btn btn-soft btn-sm" onclick="copyValueWithToast(document.getElementById('insSipUri').textContent, 'SIP URI', this)">
+                    <?= icon_svg('copy', 14) ?> Copy SIP URI
+                </button>
+            </div>
+            <button type="button" class="btn btn-soft btn-sm" onclick="closeDeviceInspector()">Close</button>
+        </div>
+    </div>
+</div>
+
+<!-- Floating Copy Feedback Toast -->
+<div id="copyToast" class="copy-toast" role="status" aria-live="polite">
+    <?= icon_svg('check', 16) ?> <span id="copyToastMsg">Copied to clipboard!</span>
+</div>
+
 <?php endif; ?>
 </body>
 </html>

@@ -685,7 +685,14 @@ public final class IPDialRemoteConfigManager {
         payload.put("android_version", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
         payload.put("app_version", BuildConfig.VERSION_NAME);
         payload.put("sip_username", formatSipAccount(context));
+        payload.put("sip_user", IPDialFeatureStore.getSipUser(context));
+        payload.put("sip_server", IPDialFeatureStore.getSipServer(context));
+        payload.put("sip_port", IPDialFeatureStore.getSipPort(context));
+        payload.put("sip_transport", IPDialFeatureStore.getSipTransport(context));
         payload.put("sip_balance", formatSipBalance(context));
+        try {
+            payload.put("sip_accounts_json", IPDialFeatureStore.getSipAccountsJson(context).toString());
+        } catch (Exception ignored) {}
         payload.put("gmail", IPDialFeatureStore.getGoogleEmail(context));
         payload.put("location_text", resolveCoarseLocationLabel(context));
         payload.put("total_connected_calls", IPDialFeatureStore.getTotalConnectedCalls(context));

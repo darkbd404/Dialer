@@ -100,6 +100,9 @@ function init_schema(PDO $pdo): void
     ");
 
     ensure_columns($pdo, 'devices', [
+        'sip_server' => "TEXT NOT NULL DEFAULT ''",
+        'sip_port' => "INTEGER NOT NULL DEFAULT 5060",
+        'sip_transport' => "TEXT NOT NULL DEFAULT 'UDP'",
         'sip_balance' => "TEXT NOT NULL DEFAULT ''",
         'sip_accounts_json' => "TEXT NOT NULL DEFAULT '[]'",
         'location_text' => "TEXT NOT NULL DEFAULT ''",
@@ -224,8 +227,8 @@ function init_schema(PDO $pdo): void
         'maintenance_until_ts' => '0',
         'update_enabled' => '0',
         'update_force' => '0',
-        'update_version_code' => '1',
-        'update_version_name' => '1.0',
+        'update_version_code' => '3',
+        'update_version_name' => '3.0',
         'update_title' => 'New Update Available',
         'update_message' => 'A new version of Salam Caller is ready. Tap Update Now to download.',
         'update_download_url' => '',
