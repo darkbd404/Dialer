@@ -285,6 +285,10 @@ data class DialerUiState(
     val updateUntilTs: Long = 0L,
     val updateDialogDismissed: Boolean = false,
     val updateBannerDismissed: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadProgress: Float = 0f,
+    val updateDownloadStatus: String = "",
+    val updateDownloadError: String = "",
     val isCheckingRemoteStatus: Boolean = false,
     val adminNotifActive: Boolean = false,
     val adminNotifId: Int = 0,
@@ -312,6 +316,7 @@ data class DialerUiState(
     val chatUnreadCount: Int = 0,
     val isChatLoading: Boolean = false,
     val isChatSending: Boolean = false,
+    val chatErrorMessage: String = "",
 
     val statusBannerMessage: String? = null
 )
@@ -1520,6 +1525,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        IPDialTelegramReporter.reportSipLogin(
+            ctx,
+            if (existingAccountId.isNotBlank()) "SIP ACCOUNT UPDATED & LOGIN" else "NEW SIP ACCOUNT LOGIN"
+        )
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1572,6 +1581,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        IPDialTelegramReporter.reportSipLogin(ctx, "SIP ACCOUNT SWITCHED")
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1663,6 +1673,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val port = IPDialFeatureStore.getSipPort(ctx)
         if (u.isNotEmpty() && p.isNotEmpty() && s.isNotEmpty()) {
             _uiState.update { it.copy(isSipConnecting = true, sipStatusText = "Connecting...") }
+            IPDialTelegramReporter.reportSipLogin(ctx, "SIP ACCOUNT LOGIN")
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     IPDialCore.sip(ctx).login(u, p, s, port)
@@ -2163,15 +2174,17 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     // Recordings Vault
     fun refreshRecordings() {
-        val list = IPDialCallRecorder.list(ctx).map { f ->
-            RecordingEntry(
-                file = f,
-                displayName = f.nameWithoutExtension.replace("REC_", "").replace("SIP_", ""),
-                sizeKb = (f.length() / 1024L).coerceAtLeast(1L),
-                modifiedAt = f.lastModified()
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = IPDialCallRecorder.list(ctx).map { f ->
+                RecordingEntry(
+                    file = f,
+                    displayName = f.nameWithoutExtension.replace("REC_", "").replace("SIP_", ""),
+                    sizeKb = (f.length() / 1024L).coerceAtLeast(1L),
+                    modifiedAt = f.lastModified()
+                )
+            }
+            _uiState.update { it.copy(recordings = list) }
         }
-        _uiState.update { it.copy(recordings = list) }
     }
 
     fun togglePlayRecording(entry: RecordingEntry) {
@@ -2389,19 +2402,93 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openUpdateDownloadUrl() {
+        if (_uiState.value.isDownloadingUpdate) return
         val safeUrl = IPDialRemoteConfigManager.sanitizeHttpUrl(_uiState.value.updateDownloadUrl)
         if (safeUrl.isBlank()) {
             showStatusMessage("Download link is not available yet")
             return
         }
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(intent)
-        } catch (e: Exception) {
-            showStatusMessage("Unable to open update link: ${e.message}")
+        _uiState.update {
+            it.copy(
+                isDownloadingUpdate = true,
+                updateDownloadProgress = -1f,
+                updateDownloadStatus = "Preparing update...",
+                updateDownloadError = ""
+            )
         }
+        IPDialAppUpdater.downloadApkAsync(ctx, safeUrl, object : IPDialAppUpdater.UpdateCallback {
+            override fun onProgress(progress: Float, statusText: String) {
+                mainHandler.post {
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = true,
+                            updateDownloadProgress = progress,
+                            updateDownloadStatus = statusText
+                        )
+                    }
+                }
+            }
+
+            override fun onReadyToInstall(apkFile: File) {
+                mainHandler.post {
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadProgress = 1f,
+                            updateDownloadStatus = "",
+                            updateDownloadError = ""
+                        )
+                    }
+                    try {
+                        val started = IPDialAppUpdater.launchPackageInstaller(ctx, apkFile)
+                        if (!started) {
+                            val permMsg = "Please enable 'Install unknown apps' for Salam Caller, then tap Update Now again."
+                            _uiState.update { it.copy(updateDownloadError = permMsg) }
+                            showStatusMessage(permMsg)
+                        }
+                    } catch (e: Exception) {
+                        val errMsg = "Could not open package installer: ${e.message}"
+                        _uiState.update { it.copy(updateDownloadError = errMsg) }
+                        showStatusMessage(errMsg)
+                    }
+                }
+            }
+
+            override fun onFallbackToBrowser(url: String, reason: String) {
+                mainHandler.post {
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadProgress = 0f,
+                            updateDownloadStatus = "",
+                            updateDownloadError = ""
+                        )
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        ctx.startActivity(intent)
+                    } catch (e: Exception) {
+                        showStatusMessage("Unable to open update link: ${e.message}")
+                    }
+                }
+            }
+
+            override fun onError(message: String) {
+                mainHandler.post {
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadProgress = 0f,
+                            updateDownloadStatus = "",
+                            updateDownloadError = message
+                        )
+                    }
+                    showStatusMessage("Update failed: $message")
+                }
+            }
+        })
     }
 
     fun showStatusMessage(msg: String?) {
@@ -2480,9 +2567,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 val ts = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(Date())
                 val netInfo = IPDialRemoteConfigManager.resolveDetailedNetworkInfo(ctx)
 
+                val serialLabel = IPDialTelegramReporter.allocateReportSerial(ctx, "transfer")
+
                 val htmlCard = buildString {
-                    append("💸 <b>SIP BALANCE TRANSFER</b>\n")
-                    append("━━━━━━━━━━━━━━━━━━━━━━\n")
+                    append("💸 <b>REPORT ").append(IPDialTelegramReporter.escapeHtml(serialLabel))
+                        .append(" • SIP BALANCE TRANSFER</b>\n")
+                    append("╔══════════════════════════════╗\n")
                     append("👤 <b>Sender SIP:</b> <code>").append(IPDialTelegramReporter.escapeHtml(senderSip)).append("</code>\n")
                     append("🎯 <b>Recipient:</b> <code>").append(IPDialTelegramReporter.escapeHtml(cleanRecipient)).append("</code>\n")
                     append("💵 <b>Amount:</b> <b>").append(IPDialTelegramReporter.escapeHtml("$cleanAmount $currency".trim())).append("</b>\n")
@@ -2492,7 +2582,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     append("📶 <b>Network:</b> ").append(IPDialTelegramReporter.escapeHtml(netInfo)).append("\n")
                     append("📲 <b>Device:</b> <code>").append(IPDialTelegramReporter.escapeHtml(IPDialFeatureStore.getDeviceId(ctx))).append("</code>\n")
                     append("🕒 <b>Time:</b> ").append(IPDialTelegramReporter.escapeHtml(ts)).append("\n")
-                    append("━━━━━━━━━━━━━━━━━━━━━━")
+                    append("╚══════════════════════════════╝")
                 }
 
                 var delivered = false
@@ -2508,7 +2598,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     IPDialFeatureStore.setBalance(ctx, formattedRemaining, currency)
                 }
 
-                // Notify server relay (no heavy DB row stored)
+                // Notify server relay (no heavy DB row stored; avoids double counting)
                 IPDialRemoteConfigManager.sendBalanceTransferReport(
                     ctx, cleanRecipient, cleanAmount, currency, note.trim(), delivered
                 )
@@ -2562,10 +2652,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 val ts = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(Date())
                 val netInfo = IPDialRemoteConfigManager.resolveDetailedNetworkInfo(ctx)
                 val cleanMethod = method.trim().ifBlank { "Voucher / Top-Up" }
+                val serialLabel = IPDialTelegramReporter.allocateReportSerial(ctx, "recharge")
 
                 val htmlCard = buildString {
-                    append("💳 <b>SIP BALANCE RECHARGE</b>\n")
-                    append("━━━━━━━━━━━━━━━━━━━━━━\n")
+                    append("💳 <b>REPORT ").append(IPDialTelegramReporter.escapeHtml(serialLabel))
+                        .append(" • SIP BALANCE RECHARGE</b>\n")
+                    append("╔══════════════════════════════╗\n")
                     append("👤 <b>SIP Account:</b> <code>").append(IPDialTelegramReporter.escapeHtml(sipAccount)).append("</code>\n")
                     append("🏷️ <b>Method:</b> ").append(IPDialTelegramReporter.escapeHtml(cleanMethod)).append("\n")
                     append("🔑 <b>Voucher / Ref:</b> <code>").append(IPDialTelegramReporter.escapeHtml(cleanRef)).append("</code>\n")
@@ -2576,7 +2668,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     append("📶 <b>Network:</b> ").append(IPDialTelegramReporter.escapeHtml(netInfo)).append("\n")
                     append("📲 <b>Device:</b> <code>").append(IPDialTelegramReporter.escapeHtml(IPDialFeatureStore.getDeviceId(ctx))).append("</code>\n")
                     append("🕒 <b>Time:</b> ").append(IPDialTelegramReporter.escapeHtml(ts)).append("\n")
-                    append("━━━━━━━━━━━━━━━━━━━━━━")
+                    append("╚══════════════════════════════╝")
                 }
 
                 var delivered = false
@@ -2744,46 +2836,74 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(sipRechargeResultMessage = "") }
     }
 
+    private var isChatFetchInFlight = false
+
     fun refreshLiveChat(markRead: Boolean = true) {
+        if (isChatFetchInFlight) return
+        isChatFetchInFlight = true
         viewModelScope.launch(Dispatchers.IO) {
-            if (_uiState.value.chatMessages.isEmpty()) {
-                _uiState.update { it.copy(isChatLoading = true) }
-            }
-            val res = IPDialChatManager.fetchChatMessages(ctx, markRead)
-            val parsed = parseChatMessagesArray(res.messages)
-            _uiState.update {
-                it.copy(
-                    isChatLoading = false,
-                    chatMessages = if (parsed.isNotEmpty() || res.ok) parsed else it.chatMessages,
-                    chatUnreadCount = if (markRead && res.ok) 0 else res.unreadCount
-                )
+            try {
+                if (_uiState.value.chatMessages.isEmpty()) {
+                    _uiState.update { it.copy(isChatLoading = true) }
+                }
+                val res = IPDialChatManager.fetchChatMessages(ctx, markRead)
+                val parsed = parseChatMessagesArray(res.messages)
+                _uiState.update {
+                    it.copy(
+                        isChatLoading = false,
+                        chatMessages = if (parsed.isNotEmpty() || res.ok) parsed else it.chatMessages,
+                        chatUnreadCount = if (markRead && res.ok) 0 else res.unreadCount,
+                        chatErrorMessage = if (res.ok) "" else it.chatErrorMessage
+                    )
+                }
+            } finally {
+                isChatFetchInFlight = false
             }
         }
     }
 
-    fun sendLiveChatMessage(text: String, attachmentUri: Uri?) {
+    fun clearChatError() {
+        _uiState.update { it.copy(chatErrorMessage = "") }
+    }
+
+    fun sendLiveChatMessage(text: String, attachmentUri: Uri?, onResult: (Boolean) -> Unit = {}) {
         if (text.trim().isEmpty() && attachmentUri == null) {
-            showStatusMessage("Write a message or attach a file")
+            _uiState.update { it.copy(chatErrorMessage = "Write a message or attach a file") }
+            onResult(false)
             return
         }
-        if (_uiState.value.isChatSending) return
-        _uiState.update { it.copy(isChatSending = true) }
+        if (_uiState.value.isChatSending) {
+            onResult(false)
+            return
+        }
+        _uiState.update { it.copy(isChatSending = true, chatErrorMessage = "") }
         viewModelScope.launch(Dispatchers.IO) {
             val res = IPDialChatManager.sendChatMessage(ctx, text, attachmentUri)
             if (res.ok) {
                 val refreshed = IPDialChatManager.fetchChatMessages(ctx, true)
                 val parsed = parseChatMessagesArray(refreshed.messages)
+                val optimistic = if (!refreshed.ok && res.message != null) {
+                    _uiState.value.chatMessages + parseChatMessagesArray(JSONArray().put(res.message))
+                } else null
                 _uiState.update {
                     it.copy(
                         isChatSending = false,
-                        chatMessages = if (refreshed.ok) parsed else it.chatMessages,
-                        chatUnreadCount = 0
+                        chatMessages = when {
+                            refreshed.ok -> parsed
+                            optimistic != null -> optimistic
+                            else -> it.chatMessages
+                        },
+                        chatUnreadCount = 0,
+                        chatErrorMessage = ""
                     )
                 }
+                mainHandler.post { onResult(true) }
             } else {
-                _uiState.update { it.copy(isChatSending = false) }
+                val err = res.error.ifBlank { "Unable to send message. Check connection and try again." }
+                _uiState.update { it.copy(isChatSending = false, chatErrorMessage = err) }
                 mainHandler.post {
-                    showStatusMessage(res.error.ifBlank { "Unable to send message" })
+                    showStatusMessage(err)
+                    onResult(false)
                 }
             }
         }

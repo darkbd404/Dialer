@@ -513,6 +513,7 @@ private fun SalamCallerApp(
                             onSubmitSipVoucher = viewModel::submitSipVoucherRecharge,
                             onClearSipRechargeResult = viewModel::clearSipRechargeResult,
                             onSendLiveChat = viewModel::sendLiveChatMessage,
+                            onClearLiveChatError = viewModel::clearChatError,
                             onRefreshLiveChat = { viewModel.refreshLiveChat(true) },
                             onStartChatPolling = viewModel::startChatPolling,
                             onStopChatPolling = viewModel::stopChatPolling,

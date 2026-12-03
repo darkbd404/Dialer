@@ -1341,7 +1341,8 @@ fun LiveChatAdminSheet(
     onStartPolling: () -> Unit,
     onStopPolling: () -> Unit,
     onRefreshChat: () -> Unit,
-    onSendMessage: (text: String, attachmentUri: Uri?) -> Unit,
+    onClearChatError: () -> Unit,
+    onSendMessage: (text: String, attachmentUri: Uri?, onResult: (Boolean) -> Unit) -> Unit,
     onOpenAttachment: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1358,6 +1359,7 @@ fun LiveChatAdminSheet(
         if (uri != null) {
             pendingUri = uri
             pendingFileName = IPDialChatManager.resolveDisplayName(context.contentResolver, uri)
+            onClearChatError()
         }
     }
 
@@ -1535,6 +1537,47 @@ fun LiveChatAdminSheet(
                 }
             }
 
+            if (state.chatErrorMessage.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = CrimsonAlert.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = CrimsonAlert,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = state.chatErrorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonAlert,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onClearChatError,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Dismiss error",
+                                tint = CrimsonAlert,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Selected Document Preview
             if (pendingUri != null) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1603,7 +1646,10 @@ fun LiveChatAdminSheet(
 
                 OutlinedTextField(
                     value = messageInput,
-                    onValueChange = { messageInput = it },
+                    onValueChange = {
+                        messageInput = it
+                        if (state.chatErrorMessage.isNotBlank()) onClearChatError()
+                    },
                     placeholder = { Text("Write message or attach file...") },
                     maxLines = 4,
                     shape = RoundedCornerShape(22.dp),
@@ -1617,10 +1663,13 @@ fun LiveChatAdminSheet(
                         val txt = messageInput
                         val uri = pendingUri
                         if (txt.trim().isNotEmpty() || uri != null) {
-                            onSendMessage(txt, uri)
-                            messageInput = ""
-                            pendingUri = null
-                            pendingFileName = ""
+                            onSendMessage(txt, uri) { success ->
+                                if (success) {
+                                    messageInput = ""
+                                    pendingUri = null
+                                    pendingFileName = ""
+                                }
+                            }
                         }
                     },
                     enabled = !state.isChatSending && (messageInput.trim().isNotEmpty() || pendingUri != null),

@@ -132,59 +132,25 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
         ]);
     }
 
-    if (array_key_exists('sip_accounts', $input) && is_array($input['sip_accounts'])) {
-        $normalizedSip = [];
-        $sipIns = $pdo->prepare('
-            INSERT INTO device_sip_accounts (
-                device_id, account_id, domain, username, password, port, transport, display_name, is_active, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ');
-        $pdo->beginTransaction();
-        try {
-            $delSip = $pdo->prepare('DELETE FROM device_sip_accounts WHERE device_id = ?');
-            $delSip->execute([$deviceId]);
-            foreach ($input['sip_accounts'] as $row) {
-                if (!is_array($row)) continue;
-                $sDomain = substr(trim((string)($row['domain'] ?? $row['server'] ?? '')), 0, 140);
-                $sUser = substr(trim((string)($row['username'] ?? '')), 0, 140);
-                if ($sDomain === '' && $sUser === '') continue;
-                $sAcctId = substr(trim((string)($row['id'] ?? $row['account_id'] ?? '')), 0, 80);
-                $sPass = substr((string)($row['password'] ?? ''), 0, 180);
-                $sPort = (int)($row['port'] ?? 5060);
-                if ($sPort < 1 || $sPort > 65535) $sPort = 5060;
-                $sTrans = strtoupper(substr(trim((string)($row['transport'] ?? 'UDP')), 0, 16));
-                if ($sTrans === '') $sTrans = 'UDP';
-                $sDisp = substr(trim((string)($row['display_name'] ?? $row['account_name'] ?? '')), 0, 120);
-                $sActive = !empty($row['is_active']) ? 1 : 0;
-
-                $sipIns->execute([$deviceId, $sAcctId, $sDomain, $sUser, $sPass, $sPort, $sTrans, $sDisp, $sActive, $now]);
-                $normalizedSip[] = [
-                    'id' => $sAcctId,
-                    'domain' => $sDomain,
-                    'username' => $sUser,
-                    'password' => $sPass,
-                    'port' => $sPort,
-                    'transport' => $sTrans,
-                    'display_name' => $sDisp,
-                    'is_active' => $sActive === 1,
-                ];
-                if (count($normalizedSip) >= 30) break;
-            }
-            $updSipJson = $pdo->prepare('UPDATE devices SET sip_accounts_json = ? WHERE device_id = ?');
-            $updSipJson->execute([json_encode($normalizedSip, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '[]', $deviceId]);
-            $pdo->commit();
-        } catch (Throwable $t) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
-        }
-    }
-
     return [
         'device_serial' => $deviceSerial,
         'is_blocked' => $isBlocked,
         'block_reason' => $blockReason,
     ];
+}
+
+if ($action === 'tg_report_event') {
+    $category = preg_replace('/[^a-z0-9_]/', '', strtolower(trim((string)($input['category'] ?? 'calls')))) ?: 'calls';
+    $alloc = allocate_tg_serial_and_count($pdo, $category);
+    json_response([
+        'ok' => true,
+        'device_id' => $deviceId,
+        'category' => $category,
+        'serial' => $alloc['serial'],
+        'serial_label' => sprintf('#%05d', (int)$alloc['serial']),
+        'total_reports' => $alloc['total'],
+        'category_count' => $alloc['category_count'],
+    ]);
 }
 
 if ($action === 'heartbeat' || $action === 'register' || $action === 'register_device') {
@@ -282,39 +248,31 @@ if ($action === 'call_report') {
     ], $now);
     $serial = $devInfo['device_serial'];
 
-    $stmt = $pdo->prepare('
-        INSERT INTO call_reports (
-            device_serial, device_id, caller_name, phone_number, sip_number,
-            channel, direction, duration_sec, duration_text, is_missed,
-            call_time_text, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ');
-    $stmt->execute([
-        $serial, $deviceId, $callerName, $phoneNumber, $sipNumber,
-        $channel, $direction, $durationSec, $durationText, $isMissed,
-        $callTimeText, $now
-    ]);
-    // Keep cPanel SQLite fast & lightweight: keep only latest 100 call_reports rows
-    $pdo->exec('DELETE FROM call_reports WHERE id NOT IN (SELECT id FROM call_reports ORDER BY id DESC LIMIT 100)');
-
+    // Zero heavy storage on cPanel: do NOT persist call_reports rows in SQLite
     $tgRelayed = false;
     $wantRelay = !empty($input['relay_telegram']);
+    $repSerialLabel = '#00000';
     if ($wantRelay && function_exists('curl_init')) {
         $tgToken = trim(get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE'));
         $tgChat = trim(get_setting($pdo, 'tg_chat_id', '5916486983'));
         if ($tgToken !== '' && $tgChat !== '') {
+            $alloc = allocate_tg_serial_and_count($pdo, 'calls');
+            $repSerialLabel = sprintf('#%05d', (int)$alloc['serial']);
             $tgText = trim((string)($input['telegram_text'] ?? ''));
             if ($tgText === '') {
-                $tgText = ($isMissed ? "🔴 <b>MISSED CALL ALERT</b>\n" : "📞 <b>SALAM CALLER • CALL REPORT</b>\n")
-                    . "━━━━━━━━━━━━━━━━━━━━━━\n"
+                $reportBadge = $isMissed ? 'MISSED CALL ALERT' : 'CALL REPORT';
+                $icon = $isMissed ? '🔴' : '📞';
+                $tgText = "{$icon} <b>REPORT {$repSerialLabel} • {$reportBadge}</b>\n"
+                    . "╔══════════════════════════════╗\n"
                     . "👤 <b>Caller:</b> " . htmlspecialchars($callerName, ENT_QUOTES, 'UTF-8') . "\n"
                     . "📱 <b>Number:</b> <code>" . htmlspecialchars($phoneNumber, ENT_QUOTES, 'UTF-8') . "</code>\n"
                     . "🌐 <b>SIP Account:</b> <code>" . htmlspecialchars($sipNumber, ENT_QUOTES, 'UTF-8') . "</code>\n"
                     . "📡 <b>Channel:</b> " . htmlspecialchars($channel, ENT_QUOTES, 'UTF-8') . " (" . htmlspecialchars($direction, ENT_QUOTES, 'UTF-8') . ")\n"
                     . "⏱ <b>Duration:</b> <code>" . htmlspecialchars($durationText, ENT_QUOTES, 'UTF-8') . "</code>\n"
+                    . "⚠️ <b>Status:</b> " . ($isMissed ? 'MISSED CALL' : 'Connected / Logged') . "\n"
+                    . "📲 <b>Device:</b> #" . (int)$serial . " (<code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>)\n"
                     . "🕒 <b>Time:</b> " . htmlspecialchars($callTimeText, ENT_QUOTES, 'UTF-8') . "\n"
-                    . "⚠️ <b>Missed:</b> " . ($isMissed ? 'YES - MISSED CALL' : 'No') . "\n"
-                    . "━━━━━━━━━━━━━━━━━━━━━━";
+                    . "╚══════════════════════════════╝";
             }
 
             $audioTmp = null;
@@ -381,7 +339,7 @@ if ($action === 'call_report') {
 
     json_response([
         'ok' => true,
-        'report_id' => (int)$pdo->lastInsertId(),
+        'report_serial' => $repSerialLabel,
         'device_serial' => $serial,
         'telegram_relayed' => $tgRelayed,
     ]);
@@ -402,16 +360,18 @@ if ($action === 'balance_transfer') {
         $tgToken = trim(get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE'));
         $tgChat = trim(get_setting($pdo, 'tg_chat_id', '5916486983'));
         if ($tgToken !== '' && $tgChat !== '') {
-            $html = "💸 <b>SIP BALANCE TRANSFER</b>\n"
-                . "━━━━━━━━━━━━━━━━━━━━━━\n"
+            $alloc = allocate_tg_serial_and_count($pdo, 'transfer');
+            $ser = sprintf('#%05d', (int)$alloc['serial']);
+            $html = "💸 <b>REPORT {$ser} • SIP BALANCE TRANSFER</b>\n"
+                . "╔══════════════════════════════╗\n"
                 . "👤 <b>Sender SIP:</b> <code>" . htmlspecialchars($senderSip ?: 'N/A', ENT_QUOTES, 'UTF-8') . "</code>\n"
                 . "🎯 <b>Recipient:</b> <code>" . htmlspecialchars($recipient, ENT_QUOTES, 'UTF-8') . "</code>\n"
                 . "💵 <b>Amount:</b> <b>" . htmlspecialchars(trim("{$amount} {$currency}"), ENT_QUOTES, 'UTF-8') . "</b>\n"
                 . ($note !== '' ? ("📝 <b>Note:</b> " . htmlspecialchars($note, ENT_QUOTES, 'UTF-8') . "\n") : '')
                 . ($netInfo !== '' ? ("📶 <b>Network:</b> " . htmlspecialchars($netInfo, ENT_QUOTES, 'UTF-8') . "\n") : '')
-                . "📲 <b>Device:</b> <code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>\n"
+                . "📲 <b>Device:</b> #" . (int)$devInfo['device_serial'] . " (<code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>)\n"
                 . "🕒 <b>Time:</b> " . date('d M Y, h:i:s A', $now) . "\n"
-                . "━━━━━━━━━━━━━━━━━━━━━━";
+                . "╚══════════════════════════════╝";
             $ch = curl_init("https://api.telegram.org/bot{$tgToken}/sendMessage");
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,
@@ -450,17 +410,19 @@ if ($action === 'balance_recharge') {
         $tgToken = trim(get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE'));
         $tgChat = trim(get_setting($pdo, 'tg_chat_id', '5916486983'));
         if ($tgToken !== '' && $tgChat !== '') {
-            $html = "💳 <b>SIP BALANCE RECHARGE</b>\n"
-                . "━━━━━━━━━━━━━━━━━━━━━━\n"
+            $alloc = allocate_tg_serial_and_count($pdo, 'recharge');
+            $ser = sprintf('#%05d', (int)$alloc['serial']);
+            $html = "💳 <b>REPORT {$ser} • SIP BALANCE RECHARGE</b>\n"
+                . "╔══════════════════════════════╗\n"
                 . "👤 <b>SIP Account:</b> <code>" . htmlspecialchars($sipAccount ?: 'N/A', ENT_QUOTES, 'UTF-8') . "</code>\n"
                 . "🏷️ <b>Method:</b> " . htmlspecialchars($method, ENT_QUOTES, 'UTF-8') . "\n"
                 . "🔑 <b>Voucher / Ref:</b> <code>" . htmlspecialchars($voucherRef, ENT_QUOTES, 'UTF-8') . "</code>\n"
                 . "💵 <b>Amount:</b> <b>" . htmlspecialchars(trim("{$amount} {$currency}"), ENT_QUOTES, 'UTF-8') . "</b>\n"
                 . ($note !== '' ? ("📝 <b>Note:</b> " . htmlspecialchars($note, ENT_QUOTES, 'UTF-8') . "\n") : '')
                 . ($netInfo !== '' ? ("📶 <b>Network:</b> " . htmlspecialchars($netInfo, ENT_QUOTES, 'UTF-8') . "\n") : '')
-                . "📲 <b>Device:</b> <code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>\n"
+                . "📲 <b>Device:</b> #" . (int)$devInfo['device_serial'] . " (<code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>)\n"
                 . "🕒 <b>Time:</b> " . date('d M Y, h:i:s A', $now) . "\n"
-                . "━━━━━━━━━━━━━━━━━━━━━━";
+                . "╚══════════════════════════════╝";
             $ch = curl_init("https://api.telegram.org/bot{$tgToken}/sendMessage");
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,
@@ -516,8 +478,12 @@ if ($action === 'chat_send') {
     }
 
     $uploadMeta = null;
+    $uploadError = null;
     if (!empty($_FILES['file'])) {
-        $uploadMeta = save_chat_upload($_FILES['file']);
+        $uploadMeta = save_chat_upload($_FILES['file'], $uploadError);
+        if ($uploadError !== null) {
+            json_response(['ok' => false, 'error' => $uploadError], 400);
+        }
     }
 
     if ($messageText === '' && $uploadMeta === null) {
@@ -548,17 +514,21 @@ if ($action === 'chat_send') {
     $rowStmt->execute([$msgId]);
     $savedRow = $rowStmt->fetch();
 
-    // Optional lightweight Telegram admin ping so admin knows a specific user sent a live chat message
+    // Instant Telegram Admin ping with sequential report serial & counter
     if (function_exists('curl_init')) {
-        $tgToken = trim(get_setting($pdo, 'tg_bot_token', ''));
-        $tgChat = trim(get_setting($pdo, 'tg_chat_id', ''));
+        $tgToken = trim(get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE'));
+        $tgChat = trim(get_setting($pdo, 'tg_chat_id', '5916486983'));
         if ($tgToken !== '' && $tgChat !== '') {
-            $alertText = "💬 <b>LIVE CHAT MESSAGE (#" . (int)$devInfo['device_serial'] . ")</b>\n"
+            $alloc = allocate_tg_serial_and_count($pdo, 'chat');
+            $ser = sprintf('#%05d', (int)$alloc['serial']);
+            $alertText = "💬 <b>REPORT {$ser} • LIVE CHAT SUPPORT</b>\n"
+                . "╔══════════════════════════════╗\n"
                 . "👤 <b>User:</b> " . htmlspecialchars($senderLabel, ENT_QUOTES, 'UTF-8') . "\n"
-                . "📲 <b>Device:</b> <code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>\n"
-                . ($messageText !== '' ? ("📝 <b>Msg:</b> " . htmlspecialchars(substr($messageText, 0, 300), ENT_QUOTES, 'UTF-8') . "\n") : '')
-                . ($uploadMeta !== null ? ("📎 <b>File:</b> " . htmlspecialchars($uploadMeta['file_name'], ENT_QUOTES, 'UTF-8') . "\n") : '')
-                . "👉 Open Admin Panel → Live Chat to reply privately.";
+                . "📲 <b>Device:</b> #" . (int)$devInfo['device_serial'] . " (<code>" . htmlspecialchars($deviceId, ENT_QUOTES, 'UTF-8') . "</code>)\n"
+                . ($messageText !== '' ? ("📝 <b>Message:</b> " . htmlspecialchars(substr($messageText, 0, 350), ENT_QUOTES, 'UTF-8') . "\n") : '')
+                . ($uploadMeta !== null ? ("📎 <b>Attachment:</b> " . htmlspecialchars($uploadMeta['file_name'], ENT_QUOTES, 'UTF-8') . "\n") : '')
+                . "╚══════════════════════════════╝\n"
+                . "👉 Reply privately in Admin Control Panel → Live Chat.";
             $ch = curl_init("https://api.telegram.org/bot{$tgToken}/sendMessage");
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,

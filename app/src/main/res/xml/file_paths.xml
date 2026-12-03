@@ -2,4 +2,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-files-path name="recordings" path="SIPRecordings/" />
     <external-files-path name="recordings_legacy" path="SIP_Recordings/" />
+    <cache-path name="apk_updates" path="updates/" />
 </paths>

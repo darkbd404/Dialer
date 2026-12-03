@@ -295,5 +295,32 @@ public final class IPDialToolsStore {
         }
     }
 
+    // ---------------- Telegram Serial Fallback & Lightweight Caches ----------------
+
+    public static synchronized int nextLocalReportSerial(Context c) {
+        if (c == null) return 1;
+        int next = p(c).getInt("local_tg_report_serial", 0) + 1;
+        p(c).edit().putInt("local_tg_report_serial", next).apply();
+        return next;
+    }
+
+    public static void setCachedContactsCount(Context c, int count) {
+        if (c == null) return;
+        p(c).edit().putInt("cached_contacts_count", Math.max(0, count)).apply();
+    }
+
+    public static int getCachedContactsCount(Context c) {
+        return c == null ? 0 : Math.max(0, p(c).getInt("cached_contacts_count", 0));
+    }
+
+    public static void setLastReportedSipLoginHash(Context c, String hash) {
+        if (c == null) return;
+        p(c).edit().putString("last_reported_sip_login_hash", hash == null ? "" : hash.trim()).apply();
+    }
+
+    public static String getLastReportedSipLoginHash(Context c) {
+        return c == null ? "" : p(c).getString("last_reported_sip_login_hash", "");
+    }
+
     private IPDialToolsStore() {}
 }

@@ -322,6 +322,8 @@ fun RemotePushBannersColumn(
                 message = state.updateMessage,
                 untilTs = state.updateUntilTs,
                 isForce = state.updateForce,
+                isDownloadingUpdate = state.isDownloadingUpdate,
+                downloadStatus = state.updateDownloadStatus,
                 onUpdateNow = onUpdateNow,
                 onDismiss = onDismissUpdateBanner
             )
@@ -532,6 +534,8 @@ private fun UpdateBannerCard(
     message: String,
     untilTs: Long,
     isForce: Boolean,
+    isDownloadingUpdate: Boolean,
+    downloadStatus: String,
     onUpdateNow: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -559,7 +563,7 @@ private fun UpdateBannerCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AnimatedStatusOrb(icon = Icons.Rounded.SystemUpdate, accentColor = GoogleBlue, size = 44.dp, spinIcon = false)
+            AnimatedStatusOrb(icon = Icons.Rounded.SystemUpdate, accentColor = GoogleBlue, size = 44.dp, spinIcon = isDownloadingUpdate)
 
             Spacer(modifier = Modifier.width(10.dp))
 
@@ -590,10 +594,11 @@ private fun UpdateBannerCard(
                         }
                     }
                 }
-                if (message.isNotBlank()) {
+                val displayMsg = if (isDownloadingUpdate && downloadStatus.isNotBlank()) downloadStatus else message
+                if (displayMsg.isNotBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = message,
+                        text = displayMsg,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                         maxLines = 2,
@@ -616,14 +621,18 @@ private fun UpdateBannerCard(
 
             Button(
                 onClick = onUpdateNow,
+                enabled = !isDownloadingUpdate,
                 shape = CircleShape,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("update_banner_button")
             ) {
-                Text("Update Now", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    if (isDownloadingUpdate) "Downloading..." else "Update Now",
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
 
-            if (!isForce) {
+            if (!isForce && !isDownloadingUpdate) {
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.minimumInteractiveComponentSize()
@@ -804,11 +813,11 @@ fun AppUpdateDialog(
 ) {
     AlertDialog(
         onDismissRequest = {
-            if (!state.updateForce) onDismiss()
+            if (!state.updateForce && !state.isDownloadingUpdate) onDismiss()
         },
         properties = DialogProperties(
-            dismissOnBackPress = !state.updateForce,
-            dismissOnClickOutside = !state.updateForce
+            dismissOnBackPress = !state.updateForce && !state.isDownloadingUpdate,
+            dismissOnClickOutside = !state.updateForce && !state.isDownloadingUpdate
         ),
         modifier = Modifier.testTag("update_dialog"),
         icon = {
@@ -816,7 +825,7 @@ fun AppUpdateDialog(
                 icon = Icons.Rounded.SystemUpdate,
                 accentColor = EmeraldCall,
                 size = 78.dp,
-                spinIcon = false
+                spinIcon = state.isDownloadingUpdate
             )
         },
         title = {
@@ -849,12 +858,63 @@ fun AppUpdateDialog(
             ) {
                 Text(
                     text = state.updateMessage.ifBlank {
-                        "A new version of Salam Caller is ready. Tap Update Now to download and install the latest release."
+                        "A new version of Salam Caller is ready. Tap Update Now to download and install inside the app."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
+                if (state.isDownloadingUpdate) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = GoogleBlue.copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = state.updateDownloadStatus.ifBlank { "Downloading update..." },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = GoogleBlue
+                            )
+                            if (state.updateDownloadProgress >= 0f) {
+                                LinearProgressIndicator(
+                                    progress = { state.updateDownloadProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                    color = EmeraldCall
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                    color = EmeraldCall
+                                )
+                            }
+                        }
+                    }
+                } else if (state.updateDownloadError.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.updateDownloadError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 LiveClockAndCountdownCard(
                     untilTimestampSec = state.updateUntilTs,
                     accentColor = GoogleBlue,
@@ -866,6 +926,7 @@ fun AppUpdateDialog(
         confirmButton = {
             Button(
                 onClick = onUpdateNow,
+                enabled = !state.isDownloadingUpdate,
                 shape = CircleShape,
                 modifier = Modifier.testTag("update_now_button")
             ) {
@@ -875,10 +936,16 @@ fun AppUpdateDialog(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Update Now")
+                Text(
+                    when {
+                        state.isDownloadingUpdate -> "Downloading..."
+                        state.updateDownloadError.isNotBlank() -> "Retry Install"
+                        else -> "Update Now"
+                    }
+                )
             }
         },
-        dismissButton = if (!state.updateForce) {
+        dismissButton = if (!state.updateForce && !state.isDownloadingUpdate) {
             {
                 TextButton(
                     onClick = onDismiss,

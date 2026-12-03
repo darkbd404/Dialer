@@ -14,12 +14,14 @@ $downloadUrl = sanitize_http_url(get_setting($pdo, 'update_download_url', ''));
 $untilTs = max(0, (int)get_setting($pdo, 'update_until_ts', '0'));
 
 if (wants_json_response()) {
+    $isApkDirect = (bool)preg_match('/\.apk(\?|$)/i', $downloadUrl);
     json_response([
         'enabled' => $enabled && $downloadUrl !== '',
         'update_available' => $enabled && $downloadUrl !== '',
         'force_update' => $force,
         'version_code' => $versionCode,
         'version_name' => $versionName,
+        'is_direct_apk' => $isApkDirect,
         'title' => $title,
         'message' => $message,
         'download_url' => $downloadUrl,

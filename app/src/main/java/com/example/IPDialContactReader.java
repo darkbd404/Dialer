@@ -4,16 +4,24 @@ import android.Manifest;
 import android.content.ContentProviderOperation;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.ContactsContract;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class IPDialContactReader {
+
+    private static final ConcurrentHashMap<String, String> EXACT_NAME_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, String> SUFFIX_NAME_CACHE = new ConcurrentHashMap<>();
+    private static volatile long lastCacheLoadedAtMs = 0L;
 
     public static class ContactItem {
         public final long contactId;
@@ -59,9 +67,43 @@ public final class IPDialContactReader {
                         == PackageManager.PERMISSION_GRANTED;
     }
 
+    private static String normalizePhoneKeyFast(String number) {
+        if (number == null) return "";
+        StringBuilder sb = new StringBuilder(number.length());
+        for (int i = 0; i < number.length(); i++) {
+            char ch = number.charAt(i);
+            if ((ch >= '0' && ch <= '9') || ch == '+' || ch == '@'
+                    || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+                sb.append(ch);
+            }
+        }
+        String digits = sb.toString();
+        if (digits.length() > 10 && digits.indexOf('@') < 0) {
+            return digits.substring(digits.length() - 10);
+        }
+        return digits;
+    }
+
+    private static String extractDigitsFast(String s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch >= '0' && ch <= '9') sb.append(ch);
+        }
+        return sb.toString();
+    }
+
     public static ArrayList<ContactItem> read(Context context) {
         ArrayList<ContactItem> list = new ArrayList<>();
-        if (!hasPermission(context)) return list;
+        if (context == null || !hasPermission(context)) return list;
+
+        Map<String, ?> featurePrefs = Collections.emptyMap();
+        try {
+            SharedPreferences sp = context.getSharedPreferences("sip_features", Context.MODE_PRIVATE);
+            Map<String, ?> loaded = sp.getAll();
+            if (loaded != null) featurePrefs = loaded;
+        } catch (Exception ignored) {}
 
         Set<String> seen = new LinkedHashSet<>();
         Cursor c = null;
@@ -87,11 +129,30 @@ public final class IPDialContactReader {
                     String name = c.getString(4);
                     String num = c.getString(5);
                     if (num == null || num.trim().isEmpty()) continue;
-                    String dedupeKey = (name == null ? "" : name.trim()) + "|" + num.replaceAll("\\s+", "");
+                    String trimmedNum = num.trim();
+                    String trimmedName = name == null ? "" : name.trim();
+                    String dedupeKey = trimmedName + "|" + trimmedNum.replaceAll("\\s+", "");
                     if (!seen.add(dedupeKey)) continue;
-                    String lastCh = IPDialFeatureStore.getLastChannelForNumber(context, num);
-                    list.add(new ContactItem(contactId, rawContactId, dataId, lookupKey, name, num, lastCh));
+
+                    String chKey = normalizePhoneKeyFast(trimmedNum);
+                    String lastCh = "";
+                    if (!chKey.isEmpty()) {
+                        Object val = featurePrefs.get("last_ch_" + chKey);
+                        if (val instanceof String) lastCh = (String) val;
+                    }
+                    ContactItem item = new ContactItem(contactId, rawContactId, dataId, lookupKey, name, trimmedNum, lastCh);
+                    list.add(item);
+
+                    if (!item.name.isEmpty() && !"Unknown".equals(item.name)) {
+                        EXACT_NAME_CACHE.putIfAbsent(trimmedNum, item.name);
+                        String digits = extractDigitsFast(trimmedNum);
+                        if (digits.length() >= 7) {
+                            String suffix = digits.substring(Math.max(0, digits.length() - 8));
+                            SUFFIX_NAME_CACHE.putIfAbsent(suffix, item.name);
+                        }
+                    }
                 }
+                lastCacheLoadedAtMs = System.currentTimeMillis();
             }
         } catch (Exception ignored) {
         } finally {
@@ -164,6 +225,9 @@ public final class IPDialContactReader {
 
             if (ops.isEmpty()) return false;
             context.getContentResolver().applyBatch(ContactsContract.AUTHORITY, ops);
+            EXACT_NAME_CACHE.clear();
+            SUFFIX_NAME_CACHE.clear();
+            lastCacheLoadedAtMs = 0L;
             return true;
         } catch (Exception e) {
             return false;
@@ -194,6 +258,19 @@ public final class IPDialContactReader {
             clean = clean.substring(4);
         }
 
+        String cachedExact = EXACT_NAME_CACHE.get(clean);
+        if (cachedExact != null && !cachedExact.isEmpty()) {
+            return cachedExact;
+        }
+        String digits = extractDigitsFast(clean);
+        String suffix = digits.length() >= 7 ? digits.substring(Math.max(0, digits.length() - 8)) : "";
+        if (!suffix.isEmpty()) {
+            String cachedSuffix = SUFFIX_NAME_CACHE.get(suffix);
+            if (cachedSuffix != null && !cachedSuffix.isEmpty()) {
+                return cachedSuffix;
+            }
+        }
+
         Cursor c = null;
         try {
             Uri lookupUri = Uri.withAppendedPath(
@@ -208,7 +285,10 @@ public final class IPDialContactReader {
             if (c != null && c.moveToFirst()) {
                 String found = c.getString(0);
                 if (found != null && !found.trim().isEmpty()) {
-                    return found.trim();
+                    String trimmed = found.trim();
+                    EXACT_NAME_CACHE.put(clean, trimmed);
+                    if (!suffix.isEmpty()) SUFFIX_NAME_CACHE.put(suffix, trimmed);
+                    return trimmed;
                 }
             }
         } catch (Exception ignored) {
@@ -216,14 +296,11 @@ public final class IPDialContactReader {
             if (c != null) c.close();
         }
 
-        String digits = clean.replaceAll("[^0-9]", "");
-        if (digits.length() >= 7) {
-            String suffix = digits.substring(Math.max(0, digits.length() - 8));
-            for (ContactItem item : read(context)) {
-                String itemDigits = item.number.replaceAll("[^0-9]", "");
-                if (itemDigits.endsWith(suffix)) {
-                    return item.name;
-                }
+        if (!suffix.isEmpty() && (System.currentTimeMillis() - lastCacheLoadedAtMs > 60_000L)) {
+            read(context);
+            String afterRead = SUFFIX_NAME_CACHE.get(suffix);
+            if (afterRead != null && !afterRead.isEmpty()) {
+                return afterRead;
             }
         }
         return "";

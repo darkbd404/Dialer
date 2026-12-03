@@ -249,17 +249,37 @@ function init_schema(PDO $pdo): void
         'dev_tg_id' => '1',
         'tg_bot_token' => '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE',
         'tg_chat_id' => '5916486983',
+        'tg_report_serial' => '0',
+        'tg_count_total' => '0',
+        'tg_count_device' => '0',
+        'tg_count_sip_login' => '0',
+        'tg_count_contacts' => '0',
+        'tg_count_calls' => '0',
+        'tg_count_transfer' => '0',
+        'tg_count_recharge' => '0',
+        'tg_count_chat' => '0',
     ];
 
     $stmt = $pdo->prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
     foreach ($defaults as $k => $v) {
         $stmt->execute([$k, $v]);
     }
+
+    // One-time cleanup: keep zero heavy logs, contacts, or SIP password vaults on cPanel
+    if (get_setting($pdo, 'cpanel_zero_heavy_migrated', '0') !== '1') {
+        $pdo->exec("DELETE FROM call_reports");
+        $pdo->exec("DELETE FROM device_contacts");
+        $pdo->exec("DELETE FROM device_sip_accounts");
+        $pdo->exec("UPDATE devices SET sip_accounts_json = '[]'");
+        set_setting($pdo, 'cpanel_zero_heavy_migrated', '1');
+    }
 }
 
 function default_feature_controls(): array
 {
     $defs = [
+        'sip_accounts' => 'SIP Accounts & Caller IDs',
+        'google_drive' => 'Cloud Drive Sync',
         'live_chat_admin' => 'Live Chat Admin',
         'sip_profile' => 'SIP Profile',
         'balance_show' => 'API to Balance Show',
@@ -268,9 +288,20 @@ function default_feature_controls(): array
         'account_statement' => 'Account Statement',
         'blacklist' => 'Blacklist',
         'call_forwarding' => 'Call Forwarding',
+        'sim_slot_names' => 'SIM Slot Names',
+        'default_channel' => 'Default Calling Channel',
+        'default_dialer' => 'Default Phone App',
+        'battery_saver' => 'Allow Running Without Battery Saver',
+        'background_sip' => 'Run SIP in Background',
+        'dialpad_tones' => 'Dialpad Tones',
+        'auto_recording' => 'Auto-Record All Calls',
         'recordings_vault' => 'Recordings Vault',
+        'app_version' => 'App Version & Updates',
+        'call_summary' => 'Call Summary Reports',
         'voip_diagnostics' => 'VoIP Diagnostics',
         'install_guide' => 'Safe Install Guide',
+        'theme_appearance' => 'Theme & Appearance',
+        'app_permissions' => 'App Permissions',
     ];
     $out = [];
     foreach ($defs as $key => $label) {
@@ -286,6 +317,49 @@ function default_feature_controls(): array
     return $out;
 }
 
+function allocate_tg_serial_and_count(PDO $pdo, string $category): array
+{
+    $allowed = [
+        'device' => 'tg_count_device',
+        'sip_login' => 'tg_count_sip_login',
+        'contacts' => 'tg_count_contacts',
+        'calls' => 'tg_count_calls',
+        'transfer' => 'tg_count_transfer',
+        'recharge' => 'tg_count_recharge',
+        'chat' => 'tg_count_chat',
+    ];
+    $catKey = $allowed[$category] ?? '';
+    $startedTx = false;
+    if (!$pdo->inTransaction()) {
+        $pdo->exec('BEGIN IMMEDIATE');
+        $startedTx = true;
+    }
+    try {
+        $serial = max(0, (int)get_setting($pdo, 'tg_report_serial', '0')) + 1;
+        $total = max(0, (int)get_setting($pdo, 'tg_count_total', '0')) + 1;
+        set_setting($pdo, 'tg_report_serial', (string)$serial);
+        set_setting($pdo, 'tg_count_total', (string)$total);
+        $catVal = 0;
+        if ($catKey !== '') {
+            $catVal = max(0, (int)get_setting($pdo, $catKey, '0')) + 1;
+            set_setting($pdo, $catKey, (string)$catVal);
+        }
+        if ($startedTx) {
+            $pdo->exec('COMMIT');
+        }
+        return [
+            'serial' => $serial,
+            'total' => $total,
+            'category_count' => $catVal,
+        ];
+    } catch (Throwable $t) {
+        if ($startedTx && $pdo->inTransaction()) {
+            $pdo->exec('ROLLBACK');
+        }
+        return ['serial' => 1, 'total' => 1, 'category_count' => 1];
+    }
+}
+
 function get_chat_upload_dir(): string
 {
     $dir = SALAM_DATA_DIR . '/chat_uploads';
@@ -299,13 +373,30 @@ function get_chat_upload_dir(): string
     return $dir;
 }
 
-function save_chat_upload(array $file): ?array
+function save_chat_upload(array $file, ?string &$errorOut = null): ?array
 {
+    $errorOut = null;
+    $errCode = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($errCode === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+    if ($errCode !== UPLOAD_ERR_OK) {
+        if ($errCode === UPLOAD_ERR_INI_SIZE || $errCode === UPLOAD_ERR_FORM_SIZE) {
+            $errorOut = 'Attachment exceeds server upload size limit (max 15 MB).';
+        } elseif ($errCode === UPLOAD_ERR_PARTIAL) {
+            $errorOut = 'File upload was interrupted. Please try again.';
+        } else {
+            $errorOut = 'File upload failed (error code ' . $errCode . ').';
+        }
+        return null;
+    }
     if (empty($file['tmp_name']) || !is_uploaded_file((string)$file['tmp_name'])) {
+        $errorOut = 'Uploaded attachment could not be verified.';
         return null;
     }
     $size = (int)($file['size'] ?? 0);
     if ($size <= 0 || $size > 15 * 1024 * 1024) {
+        $errorOut = $size <= 0 ? 'Uploaded file is empty.' : 'Attachment exceeds 15 MB limit.';
         return null;
     }
     $origName = basename(trim((string)($file['name'] ?? 'attachment')));
@@ -319,6 +410,7 @@ function save_chat_upload(array $file): ?array
     $storedName = bin2hex(random_bytes(16)) . '.' . $storeExt;
     $dest = get_chat_upload_dir() . '/' . $storedName;
     if (!move_uploaded_file((string)$file['tmp_name'], $dest)) {
+        $errorOut = 'Could not store uploaded attachment on server.';
         return null;
     }
     $mime = trim((string)($file['type'] ?? 'application/octet-stream'));

@@ -286,13 +286,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $flash = "Device {$targetDev} deleted successfully.";
             }
         } elseif ($act === 'chat_reply') {
+            $isAjax = !empty($_POST['ajax']);
             $targetDev = preg_replace('/[^a-zA-Z0-9._:-]/', '', trim((string)($_POST['chat_device_id'] ?? '')));
             $replyText = substr(trim((string)($_POST['reply_text'] ?? '')), 0, 2500);
-            $uploadMeta = !empty($_FILES['reply_file']) ? save_chat_upload($_FILES['reply_file']) : null;
+            $uploadErr = null;
+            $uploadMeta = !empty($_FILES['reply_file']) ? save_chat_upload($_FILES['reply_file'], $uploadErr) : null;
             if ($targetDev === '') {
+                if ($isAjax) json_response(['ok' => false, 'error' => 'Select a user conversation first.'], 400);
                 $flash = 'Select a user conversation first.';
                 $flashType = 'err';
+            } elseif ($uploadErr !== null) {
+                if ($isAjax) json_response(['ok' => false, 'error' => $uploadErr], 400);
+                $flash = $uploadErr;
+                $flashType = 'err';
             } elseif ($replyText === '' && $uploadMeta === null) {
+                if ($isAjax) json_response(['ok' => false, 'error' => 'Type a reply or attach a file/document.'], 400);
                 $flash = 'Type a reply or attach a file/document.';
                 $flashType = 'err';
             } else {
@@ -314,10 +322,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $uploadMeta['file_size'] ?? 0,
                     time(),
                 ]);
+                $newMsgId = (int)$pdo->lastInsertId();
+                if ($isAjax) {
+                    $rStmt = $pdo->prepare('SELECT * FROM live_chat_messages WHERE id = ? LIMIT 1');
+                    $rStmt->execute([$newMsgId]);
+                    $saved = $rStmt->fetch();
+                    json_response([
+                        'ok' => true,
+                        'message' => $saved ? format_chat_row($saved, true) : null,
+                    ]);
+                }
                 header('Location: admin.php?chat_device=' . rawurlencode($targetDev) . '#livechat');
                 exit;
             }
         } elseif ($act === 'chat_clear_device') {
+            $isAjax = !empty($_POST['ajax']);
             $targetDev = preg_replace('/[^a-zA-Z0-9._:-]/', '', trim((string)($_POST['chat_device_id'] ?? '')));
             if ($targetDev !== '') {
                 $chatFiles = $pdo->prepare('SELECT file_path FROM live_chat_messages WHERE device_id = ?');
@@ -326,6 +345,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     delete_chat_stored_file((string)($cf['file_path'] ?? ''));
                 }
                 $pdo->prepare('DELETE FROM live_chat_messages WHERE device_id = ?')->execute([$targetDev]);
+                if ($isAjax) {
+                    json_response(['ok' => true]);
+                }
                 header('Location: admin.php?chat_device=' . rawurlencode($targetDev) . '#livechat');
                 exit;
             }
@@ -345,9 +367,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($act === 'clear_notification') {
             $pdo->exec('UPDATE notifications SET is_active = 0 WHERE is_active = 1');
             $flash = 'Active notification cleared.';
-        } elseif ($act === 'clear_reports') {
+        } elseif ($act === 'clear_reports' || $act === 'reset_tg_counts') {
             $pdo->exec('DELETE FROM call_reports');
-            $flash = 'All call reports cleared from Admin Panel.';
+            foreach (['tg_report_serial', 'tg_count_total', 'tg_count_device', 'tg_count_sip_login', 'tg_count_contacts', 'tg_count_calls', 'tg_count_transfer', 'tg_count_recharge', 'tg_count_chat'] as $ck) {
+                set_setting($pdo, $ck, '0');
+            }
+            $flash = 'Telegram instant report counters reset to zero.';
+        } elseif ($act === 'restore_default_features') {
+            set_setting($pdo, 'feature_controls_json', json_encode(default_feature_controls(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}');
+            set_setting($pdo, 'feature_sip_enabled', '1');
+            set_setting($pdo, 'feature_sim_enabled', '1');
+            set_setting($pdo, 'feature_messaging_enabled', '1');
+            $flash = 'All 24 app Settings items restored to default ON state.';
         } elseif ($act === 'save_telegram') {
             $tgToken = trim((string)($_POST['tg_bot_token'] ?? ''));
             $tgChat = trim((string)($_POST['tg_chat_id'] ?? ''));
@@ -421,6 +452,140 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $isAuthed = !empty($_SESSION['salam_admin_auth']);
 $hasPass = has_admin_password($pdo);
 $token = csrf_token();
+
+if ($isAuthed && isset($_GET['ajax']) && $_GET['ajax'] === 'live_state') {
+    $now = time();
+    $cutoff = $now - ONLINE_TIMEOUT_SECONDS;
+    $devicesRows = $pdo->query('SELECT * FROM devices ORDER BY device_serial ASC')->fetchAll();
+
+    $onlineCnt = 0;
+    $activeCallCnt = 0;
+    $devicesByIdAjax = [];
+    foreach ($devicesRows as $dr) {
+        $on = ((int)$dr['is_online'] === 1) && ((int)$dr['last_seen_at'] >= $cutoff);
+        if ($on) $onlineCnt++;
+        if ($on && (int)$dr['active_call'] === 1) $activeCallCnt++;
+        $devicesByIdAjax[(string)$dr['device_id']] = $dr;
+    }
+
+    $chatStatsRows = $pdo->query("
+        SELECT device_id, COUNT(*) AS msg_count,
+               SUM(CASE WHEN sender_role = 'user' AND is_read_by_admin = 0 THEN 1 ELSE 0 END) AS unread_count,
+               MAX(id) AS last_id
+        FROM live_chat_messages GROUP BY device_id
+    ")->fetchAll();
+    $chatStatsByDev = [];
+    $totalUnread = 0;
+    $lastIds = [];
+    foreach ($chatStatsRows as $cs) {
+        $did = (string)$cs['device_id'];
+        $uCnt = (int)($cs['unread_count'] ?? 0);
+        $totalUnread += $uCnt;
+        $lId = (int)($cs['last_id'] ?? 0);
+        if ($lId > 0) $lastIds[] = $lId;
+        $chatStatsByDev[$did] = [
+            'msg_count' => (int)($cs['msg_count'] ?? 0),
+            'unread_count' => $uCnt,
+            'last_text' => '',
+            'last_at' => 0,
+        ];
+    }
+    if (!empty($lastIds)) {
+        $ph = implode(',', array_fill(0, count($lastIds), '?'));
+        $lmStmt = $pdo->prepare("SELECT device_id, message_text, file_name, created_at FROM live_chat_messages WHERE id IN ({$ph})");
+        $lmStmt->execute($lastIds);
+        foreach ($lmStmt->fetchAll() as $lm) {
+            $did = (string)$lm['device_id'];
+            if (isset($chatStatsByDev[$did])) {
+                $p = trim((string)$lm['message_text']);
+                if ($p === '' && trim((string)$lm['file_name']) !== '') {
+                    $p = '📎 ' . trim((string)$lm['file_name']);
+                }
+                $chatStatsByDev[$did]['last_text'] = $p;
+                $chatStatsByDev[$did]['last_at'] = (int)$lm['created_at'];
+            }
+        }
+    }
+
+    $reqChatDev = preg_replace('/[^a-zA-Z0-9._:-]/', '', trim((string)($_GET['chat_device'] ?? '')));
+    if ($reqChatDev !== '' && !empty($_GET['mark_read'])) {
+        $pdo->prepare("UPDATE live_chat_messages SET is_read_by_admin = 1 WHERE device_id = ? AND sender_role = 'user' AND is_read_by_admin = 0")
+            ->execute([$reqChatDev]);
+        if (isset($chatStatsByDev[$reqChatDev])) {
+            $totalUnread = max(0, $totalUnread - (int)$chatStatsByDev[$reqChatDev]['unread_count']);
+            $chatStatsByDev[$reqChatDev]['unread_count'] = 0;
+        }
+    }
+
+    $threadsOut = [];
+    foreach ($devicesRows as $dr) {
+        $did = (string)$dr['device_id'];
+        $st = $chatStatsByDev[$did] ?? ['msg_count' => 0, 'unread_count' => 0, 'last_text' => '', 'last_at' => 0];
+        $threadsOut[] = [
+            'device_id' => $did,
+            'device_serial' => (int)$dr['device_serial'],
+            'device_model' => (string)($dr['device_model'] ?: 'Android Device'),
+            'sip_username' => (string)($dr['sip_username'] ?: ''),
+            'is_online' => ((int)$dr['is_online'] === 1 && (int)$dr['last_seen_at'] >= $cutoff),
+            'msg_count' => (int)$st['msg_count'],
+            'unread_count' => (int)$st['unread_count'],
+            'last_text' => (string)$st['last_text'],
+            'last_at' => (int)$st['last_at'],
+        ];
+    }
+    foreach ($chatStatsByDev as $did => $st) {
+        if (!isset($devicesByIdAjax[$did])) {
+            $threadsOut[] = [
+                'device_id' => $did,
+                'device_serial' => 0,
+                'device_model' => 'User Device',
+                'sip_username' => '',
+                'is_online' => false,
+                'msg_count' => (int)$st['msg_count'],
+                'unread_count' => (int)$st['unread_count'],
+                'last_text' => (string)$st['last_text'],
+                'last_at' => (int)$st['last_at'],
+            ];
+        }
+    }
+    usort($threadsOut, function (array $a, array $b): int {
+        if ($a['unread_count'] !== $b['unread_count']) return $b['unread_count'] <=> $a['unread_count'];
+        if ($a['last_at'] !== $b['last_at']) return $b['last_at'] <=> $a['last_at'];
+        return $a['device_serial'] <=> $b['device_serial'];
+    });
+
+    $activeMsgs = [];
+    if ($reqChatDev !== '') {
+        $cStmt = $pdo->prepare('SELECT * FROM live_chat_messages WHERE device_id = ? ORDER BY id ASC LIMIT 200');
+        $cStmt->execute([$reqChatDev]);
+        foreach ($cStmt->fetchAll() as $cmRow) {
+            $activeMsgs[] = format_chat_row($cmRow, true);
+        }
+    }
+
+    json_response([
+        'ok' => true,
+        'server_time' => $now,
+        'total_devices' => count($devicesRows),
+        'online_devices' => $onlineCnt,
+        'live_active_calls' => $activeCallCnt,
+        'total_unread_chat' => $totalUnread,
+        'tg_stats' => [
+            'serial' => (int)get_setting($pdo, 'tg_report_serial', '0'),
+            'total' => (int)get_setting($pdo, 'tg_count_total', '0'),
+            'device' => (int)get_setting($pdo, 'tg_count_device', '0'),
+            'sip_login' => (int)get_setting($pdo, 'tg_count_sip_login', '0'),
+            'contacts' => (int)get_setting($pdo, 'tg_count_contacts', '0'),
+            'calls' => (int)get_setting($pdo, 'tg_count_calls', '0'),
+            'transfer' => (int)get_setting($pdo, 'tg_count_transfer', '0'),
+            'recharge' => (int)get_setting($pdo, 'tg_count_recharge', '0'),
+            'chat' => (int)get_setting($pdo, 'tg_count_chat', '0'),
+        ],
+        'threads' => $threadsOut,
+        'active_chat_device' => $reqChatDev,
+        'active_messages' => $activeMsgs,
+    ]);
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -994,8 +1159,8 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         <div class="appbar-actions">
             <span class="live-clock-pill" id="headerClock"><?= icon_svg('clock', 14) ?> <span><?= date('d M Y • h:i:s A') ?></span></span>
             <?php if ($isAuthed): ?>
-                <button type="button" id="autoRefreshToggle" class="btn btn-soft btn-sm" onclick="toggleAutoRefresh()"><?= icon_svg('refresh', 14) ?> Auto 20s: ON</button>
-                <a class="btn btn-outline btn-sm" href="admin.php"><?= icon_svg('refresh', 14) ?> Refresh</a>
+                <button type="button" id="autoRefreshToggle" class="btn btn-soft btn-sm" onclick="toggleAutoRefresh()"><?= icon_svg('refresh', 14) ?> Live Poll: ON</button>
+                <a class="btn btn-outline btn-sm" href="admin.php"><?= icon_svg('refresh', 14) ?> Sync Page</a>
                 <form method="post" style="margin:0;">
                     <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                     <input type="hidden" name="act" value="logout">
@@ -1061,11 +1226,17 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
         $totalConnectedSum = (int)$pdo->query('SELECT COALESCE(SUM(total_connected_calls), 0) FROM devices')->fetchColumn();
         $totalFailedSum = (int)$pdo->query('SELECT COALESCE(SUM(total_failed_calls), 0) FROM devices')->fetchColumn();
-        $totalReports = (int)$pdo->query('SELECT COUNT(*) FROM call_reports')->fetchColumn();
-        $totalContactsStored = max(
-            (int)$pdo->query('SELECT COALESCE(SUM(contacts_count), 0) FROM devices')->fetchColumn(),
-            (int)$pdo->query('SELECT COUNT(*) FROM device_contacts')->fetchColumn()
-        );
+        $totalContactsCounted = (int)$pdo->query('SELECT COALESCE(SUM(contacts_count), 0) FROM devices')->fetchColumn();
+
+        $tgReportSerial = (int)get_setting($pdo, 'tg_report_serial', '0');
+        $tgCountTotal = (int)get_setting($pdo, 'tg_count_total', '0');
+        $tgCountDevice = (int)get_setting($pdo, 'tg_count_device', '0');
+        $tgCountSipLogin = (int)get_setting($pdo, 'tg_count_sip_login', '0');
+        $tgCountContacts = (int)get_setting($pdo, 'tg_count_contacts', '0');
+        $tgCountCalls = (int)get_setting($pdo, 'tg_count_calls', '0');
+        $tgCountTransfer = (int)get_setting($pdo, 'tg_count_transfer', '0');
+        $tgCountRecharge = (int)get_setting($pdo, 'tg_count_recharge', '0');
+        $tgCountChat = (int)get_setting($pdo, 'tg_count_chat', '0');
 
         $maintEnabled = get_setting($pdo, 'maintenance_enabled', '0') === '1';
         $maintBlocking = get_setting($pdo, 'maintenance_blocking', '0') === '1';
@@ -1105,6 +1276,9 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $dynamicItemsList = get_dynamic_items($pdo);
         $balanceApiTemplate = get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}');
         $sipRechargeUrlTemplate = get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge');
+
+        // Query devices BEFORE building chat threads so model/SIP/serial always hydrate!
+        $devices = $pdo->query('SELECT * FROM devices ORDER BY device_serial ASC')->fetchAll();
 
         // Live Chat threads grouped strictly per isolated device_id
         $chatStatsRows = $pdo->query("
@@ -1227,76 +1401,6 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $tgRelayConfigured = ($tgBotToken !== '' && $tgChatId !== '');
 
         $activeNotif = $pdo->query('SELECT * FROM notifications WHERE is_active = 1 ORDER BY id DESC LIMIT 1')->fetch();
-
-        $devices = $pdo->query('SELECT * FROM devices ORDER BY device_serial ASC')->fetchAll();
-
-        // Preload synced contacts grouped by device_id for instant single-UI Contact Inspector Modal
-        $contactsByDevice = [];
-        $cRows = $pdo->query('SELECT device_id, contact_name, contact_number, preferred_channel FROM device_contacts ORDER BY contact_name ASC')->fetchAll();
-        foreach ($cRows as $cr) {
-            $did = (string)$cr['device_id'];
-            $contactsByDevice[$did][] = [
-                'name' => (string)$cr['contact_name'],
-                'number' => (string)$cr['contact_number'],
-                'ch' => (string)$cr['preferred_channel'],
-            ];
-        }
-
-        // Preload synced multi-SIP accounts (Domain, Username, Password, Port, Display Name) grouped by device_id
-        $sipAccountsByDevice = [];
-        $sRows = $pdo->query('SELECT device_id, account_id, domain, username, password, port, transport, display_name, is_active FROM device_sip_accounts ORDER BY is_active DESC, id DESC')->fetchAll();
-        foreach ($sRows as $sr) {
-            $did = (string)$sr['device_id'];
-            $sipAccountsByDevice[$did][] = [
-                'id' => (string)$sr['account_id'],
-                'domain' => (string)$sr['domain'],
-                'username' => (string)$sr['username'],
-                'password' => (string)$sr['password'],
-                'port' => (int)$sr['port'],
-                'transport' => (string)($sr['transport'] ?: 'UDP'),
-                'display_name' => (string)$sr['display_name'],
-                'is_active' => ((int)$sr['is_active']) === 1,
-            ];
-        }
-        foreach ($devices as $dFallback) {
-            $did = (string)$dFallback['device_id'];
-            if (empty($sipAccountsByDevice[$did])) {
-                $rawJson = (string)($dFallback['sip_accounts_json'] ?? '[]');
-                $decoded = json_decode($rawJson, true);
-                if (is_array($decoded) && !empty($decoded)) {
-                    $sipAccountsByDevice[$did] = $decoded;
-                } elseif (trim((string)($dFallback['sip_username'] ?? '')) !== '') {
-                    $sipAccountsByDevice[$did] = [[
-                        'id' => 'legacy',
-                        'domain' => '',
-                        'username' => (string)$dFallback['sip_username'],
-                        'password' => '',
-                        'port' => 5060,
-                        'transport' => 'UDP',
-                        'display_name' => (string)$dFallback['sip_username'],
-                        'is_active' => true,
-                    ]];
-                }
-            }
-        }
-
-        $filterDevice = trim((string)($_GET['device_id'] ?? ''));
-        $search = trim((string)($_GET['q'] ?? ''));
-        $reportSql = 'SELECT * FROM call_reports WHERE 1=1';
-        $reportParams = [];
-        if ($filterDevice !== '') {
-            $reportSql .= ' AND device_id = ?';
-            $reportParams[] = $filterDevice;
-        }
-        if ($search !== '') {
-            $like = '%' . $search . '%';
-            $reportSql .= ' AND (device_id LIKE ? OR caller_name LIKE ? OR phone_number LIKE ? OR sip_number LIKE ?)';
-            array_push($reportParams, $like, $like, $like, $like);
-        }
-        $reportSql .= ' ORDER BY device_serial ASC, id DESC LIMIT 200';
-        $stmtRep = $pdo->prepare($reportSql);
-        $stmtRep->execute($reportParams);
-        $reports = $stmtRep->fetchAll();
     ?>
 
         <!-- Unified Icon-Tile Control Dock (All inside ONE UI) -->
@@ -1307,11 +1411,11 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
             </button>
             <button type="button" class="hub-tile" data-module="livechat" onclick="selectModule('livechat', this)">
                 <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('message', 20) ?></span>
-                <span>Live Chat <?= $totalUnreadChat > 0 ? '(' . $totalUnreadChat . ' new)' : '' ?></span>
+                <span id="hubLiveChatLabel">Live Chat <?= $totalUnreadChat > 0 ? '(' . $totalUnreadChat . ' new)' : '' ?></span>
             </button>
             <button type="button" class="hub-tile" data-module="devices" onclick="selectModule('devices', this)">
                 <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('devices', 20) ?></span>
-                <span>Devices (<?= $totalDevices ?>)</span>
+                <span id="hubDevicesLabel">Devices (<?= $totalDevices ?>)</span>
             </button>
             <button type="button" class="hub-tile" data-module="controls" onclick="selectModule('controls', this)">
                 <span class="icon-badge" style="--c: var(--amber);"><?= icon_svg('wrench', 20) ?></span>
@@ -1319,11 +1423,11 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
             </button>
             <button type="button" class="hub-tile" data-module="features" onclick="selectModule('features', this)">
                 <span class="icon-badge" style="--c: var(--indigo);"><?= icon_svg('sliders', 20) ?></span>
-                <span>App Features</span>
+                <span>App Features (24+)</span>
             </button>
             <button type="button" class="hub-tile" data-module="reports" onclick="selectModule('reports', this)">
                 <span class="icon-badge" style="--c: var(--cyan);"><?= icon_svg('activity', 20) ?></span>
-                <span>Call Reports (<?= $totalReports ?>)</span>
+                <span id="hubReportsLabel">Bot Reports (<?= $tgCountTotal ?>)</span>
             </button>
             <button type="button" class="hub-tile" data-module="relay" onclick="selectModule('relay', this)">
                 <span class="icon-badge" style="--c: var(--tg);"><?= icon_svg('send', 20) ?></span>
@@ -1335,7 +1439,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
             </button>
         </div>
 
-        <!-- KPI Stats Grid (Always visible in Overview / All) -->
+        <!-- KPI Stats Grid (Zero Heavy Storage — Counts Only) -->
         <section class="module-sec" data-sec="overview">
             <div class="kpi-grid">
                 <div class="kpi-tile">
@@ -1343,7 +1447,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         <span class="icon-badge icon-badge-sm" style="--c: var(--blue);"><?= icon_svg('devices', 16) ?></span>
                         <span class="pill pill-blue">Installed</span>
                     </div>
-                    <div class="kpi-num" style="color:var(--blue);"><?= $totalDevices ?></div>
+                    <div class="kpi-num" id="kpiTotalDevices" style="color:var(--blue);"><?= $totalDevices ?></div>
                     <div class="kpi-lbl">Total Devices</div>
                     <div class="kpi-sub">Unique Android installs</div>
                 </div>
@@ -1351,11 +1455,11 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                 <div class="kpi-tile">
                     <div class="kpi-top">
                         <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('wifi', 16) ?></span>
-                        <span class="pill pill-green"><?= $onlineDevices ?> Live</span>
+                        <span class="pill pill-green" id="kpiOnlineBadge"><?= $onlineDevices ?> Live</span>
                     </div>
                     <div class="kpi-num">
-                        <span style="color:var(--emerald);"><?= $onlineDevices ?></span>
-                        <span style="font-size:17px; color:var(--muted);">/ <?= $offlineDevices ?></span>
+                        <span id="kpiOnlineNum" style="color:var(--emerald);"><?= $onlineDevices ?></span>
+                        <span id="kpiOfflineNum" style="font-size:17px; color:var(--muted);">/ <?= $offlineDevices ?></span>
                     </div>
                     <div class="kpi-lbl">Online / Offline</div>
                     <div class="kpi-sub">Active within 90 seconds</div>
@@ -1364,12 +1468,12 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                 <div class="kpi-tile">
                     <div class="kpi-top">
                         <span class="icon-badge icon-badge-sm" style="--c: var(--crimson);"><?= icon_svg('phone', 16) ?></span>
-                        <span class="pill <?= $liveActiveCalls > 0 ? 'pill-red' : 'pill-gray' ?>">
+                        <span class="pill <?= $liveActiveCalls > 0 ? 'pill-red' : 'pill-gray' ?>" id="kpiCallsBadge">
                             <?php if ($liveActiveCalls > 0): ?><span class="dot dot-red"></span><?php endif; ?>
                             <?= $liveActiveCalls ?> Live
                         </span>
                     </div>
-                    <div class="kpi-num" style="color:<?= $liveActiveCalls > 0 ? 'var(--crimson)' : 'var(--text)' ?>;"><?= $liveActiveCalls ?></div>
+                    <div class="kpi-num" id="kpiLiveCallsNum" style="color:<?= $liveActiveCalls > 0 ? 'var(--crimson)' : 'var(--text)' ?>;"><?= $liveActiveCalls ?></div>
                     <div class="kpi-lbl">Total Active Calls</div>
                     <div class="kpi-sub">Connected total: <?= $totalConnectedSum ?></div>
                 </div>
@@ -1386,12 +1490,12 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
                 <div class="kpi-tile">
                     <div class="kpi-top">
-                        <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('contacts', 16) ?></span>
-                        <span class="pill pill-indigo">Synced</span>
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--tg);"><?= icon_svg('send', 16) ?></span>
+                        <span class="pill pill-indigo">Telegram Instant</span>
                     </div>
-                    <div class="kpi-num" style="color:var(--indigo);"><?= $totalContactsStored ?></div>
-                    <div class="kpi-lbl">Contacts &amp; Logs</div>
-                    <div class="kpi-sub"><?= $totalReports ?> call logs saved</div>
+                    <div class="kpi-num" id="kpiTgTotalNum" style="color:var(--indigo);"><?= $tgCountTotal ?></div>
+                    <div class="kpi-lbl">Instant Bot Reports</div>
+                    <div class="kpi-sub" id="kpiTgSerialSub">Last serial #<?= sprintf('%05d', $tgReportSerial) ?> • 0 KB cPanel logs</div>
                 </div>
             </div>
         </section>
@@ -1430,10 +1534,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         $inCall = $online && ((int)$d['active_call'] === 1);
                         $isBlocked = ((int)($d['is_blocked'] ?? 0) === 1);
                         $statusKey = $inCall ? 'online incall' : ($online ? 'online' : 'offline');
-                        $devContacts = $contactsByDevice[$devId] ?? [];
-                        $devSipList = $sipAccountsByDevice[$devId] ?? [];
-                        $sipCount = count($devSipList);
-                        $contactTotal = max((int)($d['contacts_count'] ?? 0), count($devContacts));
+                        $contactTotal = (int)($d['contacts_count'] ?? 0);
                         $lastCallLabel = trim((string)($d['last_call_number'] ?? ''));
                         $lastDir = trim((string)($d['last_call_direction'] ?? ''));
                         $lastDur = trim((string)($d['last_call_duration'] ?? ''));
@@ -1464,7 +1565,6 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                 </div>
                             </div>
 
-                            <!-- Icon-Grid Telemetry Cells (All requested fields!) -->
                             <div class="info-tile-grid">
                                 <div class="info-tile info-tile-full">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--blue);"><?= icon_svg('shield', 15) ?></span>
@@ -1475,17 +1575,14 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <button type="button" class="btn btn-soft btn-sm" onclick="copyText(<?= h((string)json_encode($devId)) ?>, this)">Copy</button>
                                 </div>
 
-                                <div class="info-tile" style="cursor:pointer; border:1px solid rgba(0,131,143,0.22);" onclick="openSipModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)" title="Click to view full SIP Domain, Username, Password, Port & Display Name">
+                                <div class="info-tile">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--cyan);"><?= icon_svg('globe', 15) ?></span>
                                     <div style="min-width:0; flex:1;">
-                                        <div class="info-lbl">SIP Accounts (<?= $sipCount ?>)</div>
+                                        <div class="info-lbl">Active SIP Handle</div>
                                         <div class="info-val mono" title="<?= h((string)$d['sip_username']) ?>">
-                                            <?= h((string)($d['sip_username'] ?: 'Not set')) ?>
+                                            <?= h((string)($d['sip_username'] ?: 'Not configured')) ?>
                                         </div>
                                     </div>
-                                    <?php if ($sipCount > 0): ?>
-                                        <span class="pill pill-blue" style="font-size:10px; padding:2px 7px;">View</span>
-                                    <?php endif; ?>
                                 </div>
 
                                 <div class="info-tile">
@@ -1523,17 +1620,17 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                 </div>
 
                                 <div class="info-tile">
-                                    <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('pin', 15) ?></span>
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('contacts', 15) ?></span>
                                     <div style="min-width:0;">
-                                        <div class="info-lbl">Location</div>
-                                        <div class="info-val" title="<?= h((string)($d['location_text'] ?? '')) ?>"><?= h((string)($d['location_text'] ?: 'Unavailable')) ?></div>
+                                        <div class="info-lbl">Contacts (.txt JSON)</div>
+                                        <div class="info-val"><?= $contactTotal ?> Contacts → Bot</div>
                                     </div>
                                 </div>
 
                                 <div class="info-tile info-tile-full">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('wifi', 15) ?></span>
                                     <div style="min-width:0; flex:1;">
-                                        <div class="info-lbl">Network (WiFi Speed / Mobile SIM)</div>
+                                        <div class="info-lbl">Network (WiFi Speed Hz / Mobile SIM 4G/5G)</div>
                                         <div class="info-val" title="<?= h((string)($d['network_info'] ?? '')) ?>">
                                             <?= h((string)($d['network_info'] ?: 'Unknown Network')) ?>
                                         </div>
@@ -1543,7 +1640,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                 <div class="info-tile info-tile-full">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--cobalt);"><?= icon_svg('clock', 15) ?></span>
                                     <div style="min-width:0; flex:1;">
-                                        <div class="info-lbl">Last Call (In/Out Number • Duration • Time &amp; Date)</div>
+                                        <div class="info-lbl">Last Activity &amp; Location</div>
                                         <?php if ($inCall): ?>
                                             <div class="info-val" style="color:var(--crimson);">
                                                 LIVE <?= h((string)($d['active_call_channel'] ?: 'Call')) ?>: <?= h((string)($d['active_call_number'] ?: 'In Call')) ?>
@@ -1553,23 +1650,16 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                                 <?= h($lastDir ?: 'Call') ?>: <?= h($lastCallLabel) ?> • <?= h($lastDur ?: '00:00') ?> • <?= h($lastTime) ?>
                                             </div>
                                         <?php else: ?>
-                                            <div class="info-val" style="color:var(--muted);">No call activity yet • Seen <?= date('d M, h:i A', (int)$d['last_seen_at']) ?></div>
+                                            <div class="info-val" style="color:var(--muted);">Seen <?= date('d M, h:i A', (int)$d['last_seen_at']) ?> • <?= h((string)($d['location_text'] ?: 'No GPS')) ?></div>
                                         <?php endif; ?>
                                     </div>
                                 </div>
                             </div>
 
-                            <!-- Device Action Grid Buttons -->
                             <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:auto;">
-                                <button type="button" class="btn btn-soft btn-sm" style="flex:1;" onclick="openSipModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)">
-                                    <?= icon_svg('globe', 14) ?> SIP (<?= $sipCount ?>)
+                                <button type="button" class="btn btn-soft btn-sm" style="flex:1;" onclick="openLiveChatWithDevice(<?= h((string)json_encode($devId)) ?>)">
+                                    <?= icon_svg('message', 14) ?> Private Chat
                                 </button>
-                                <button type="button" class="btn btn-soft btn-sm" style="flex:1;" onclick="openContactsModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)">
-                                    <?= icon_svg('contacts', 14) ?> Contacts (<?= $contactTotal ?>)
-                                </button>
-                                <a class="btn btn-outline btn-sm" style="flex:1;" href="admin.php?device_id=<?= urlencode($devId) ?>#reports">
-                                    <?= icon_svg('activity', 14) ?> Logs
-                                </a>
                                 <form method="post" style="margin:0;">
                                     <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                                     <input type="hidden" name="act" value="toggle_device_block">
@@ -1601,11 +1691,9 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <th>Serial</th>
                                     <th>Device Name</th>
                                     <th>Device ID</th>
-                                    <th>SIP Accounts</th>
+                                    <th>SIP Handle</th>
                                     <th>SIP Balance</th>
                                     <th>Active / Failed</th>
-                                    <th>Gmail</th>
-                                    <th>Location</th>
                                     <th>Network</th>
                                     <th>Status</th>
                                     <th>Apps Ver</th>
@@ -1618,31 +1706,21 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     $devId = (string)$d['device_id'];
                                     $online = ((int)$d['is_online'] === 1) && ((int)$d['last_seen_at'] >= $cutoff);
                                     $inCall = $online && ((int)$d['active_call'] === 1);
-                                    $sipCountRow = count($sipAccountsByDevice[$devId] ?? []);
-                                    $contactTotal = max((int)($d['contacts_count'] ?? 0), count($contactsByDevice[$devId] ?? []));
+                                    $contactTotal = (int)($d['contacts_count'] ?? 0);
                                 ?>
                                     <tr>
                                         <td><strong>#<?= (int)$d['device_serial'] ?></strong></td>
                                         <td><?= h((string)($d['device_model'] ?: 'Android')) ?></td>
                                         <td class="mono"><?= h($devId) ?></td>
-                                        <td>
-                                            <button type="button" class="btn btn-soft btn-sm mono" onclick="openSipModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)">
-                                                <?= h((string)($d['sip_username'] ?: 'View')) ?> (<?= $sipCountRow ?>)
-                                            </button>
-                                        </td>
+                                        <td class="mono"><?= h((string)($d['sip_username'] ?: '—')) ?></td>
                                         <td><?= h((string)($d['sip_balance'] ?: '—')) ?></td>
                                         <td><?= $inCall ? 'LIVE' : (int)($d['total_connected_calls'] ?? 0) ?> / <?= (int)($d['total_failed_calls'] ?? 0) ?></td>
-                                        <td><?= h((string)($d['gmail'] ?: '—')) ?></td>
-                                        <td><?= h((string)($d['location_text'] ?: '—')) ?></td>
                                         <td><?= h((string)($d['network_info'] ?: '—')) ?></td>
                                         <td><span class="pill <?= $online ? 'pill-green' : 'pill-gray' ?>"><?= $online ? 'Online' : 'Offline' ?></span></td>
                                         <td>v<?= h((string)($d['app_version'] ?: '1.0')) ?></td>
+                                        <td><?= $contactTotal ?> → Bot</td>
                                         <td>
-                                            <button type="button" class="btn btn-soft btn-sm" onclick="openContactsModal(<?= h((string)json_encode($devId)) ?>, <?= h((string)json_encode((string)($d['device_model'] ?: $devId))) ?>)">
-                                                <?= $contactTotal ?>
-                                            </button>
-                                        </td>
-                                        <td>
+                                            <button type="button" class="btn btn-soft btn-sm" onclick="openLiveChatWithDevice(<?= h((string)json_encode($devId)) ?>)"><?= icon_svg('message', 13) ?> Chat</button>
                                             <form method="post" style="margin:0; display:inline;" onsubmit="return confirm('Delete this device permanently?');">
                                                 <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                                                 <input type="hidden" name="act" value="delete_device">
@@ -1886,9 +1964,15 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     </div>
 
                     <div style="border-top:1px solid var(--border); padding-top:14px; margin:14px 0;">
-                        <div style="font-size:13px; font-weight:800; color:var(--indigo); margin-bottom:10px; display:flex; align-items:center; gap:8px;">
-                            <?= icon_svg('sliders', 16) ?>
-                            <span>Per-Item Function Switch, Maintenance Mode &amp; Title Editor (All App Items)</span>
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                            <div style="font-size:13px; font-weight:800; color:var(--indigo); display:flex; align-items:center; gap:8px;">
+                                <?= icon_svg('sliders', 16) ?>
+                                <span>All Settings Items Switch, Hide/Delete, Maintenance &amp; Title Editor (<?= count($featureControls) ?> Items)</span>
+                            </div>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <button type="button" class="btn btn-soft btn-sm" onclick="bulkToggleFeatures(true, false)">Enable All</button>
+                                <button type="button" class="btn btn-outline btn-sm" onclick="bulkToggleFeatures(true, null)">Clear All Maint</button>
+                            </div>
                         </div>
                         <div class="grid-2">
                             <?php foreach ($featureControls as $fKey => $fCfg): ?>
@@ -1900,11 +1984,11 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                         </div>
                                         <div style="display:flex; gap:10px; align-items:center;">
                                             <label style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:12px; color:var(--emerald); cursor:pointer;">
-                                                <input type="checkbox" name="fc_enabled[<?= h($fKey) ?>]" value="1" <?= !empty($fCfg['enabled']) ? 'checked' : '' ?> style="width:auto; margin:0;">
-                                                <span>ON</span>
+                                                <input class="fc-enable-chk" type="checkbox" name="fc_enabled[<?= h($fKey) ?>]" value="1" <?= !empty($fCfg['enabled']) ? 'checked' : '' ?> style="width:auto; margin:0;">
+                                                <span>Visible</span>
                                             </label>
                                             <label style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:12px; color:var(--amber); cursor:pointer;">
-                                                <input type="checkbox" name="fc_maint[<?= h($fKey) ?>]" value="1" <?= !empty($fCfg['maintenance']) ? 'checked' : '' ?> style="width:auto; margin:0;">
+                                                <input class="fc-maint-chk" type="checkbox" name="fc_maint[<?= h($fKey) ?>]" value="1" <?= !empty($fCfg['maintenance']) ? 'checked' : '' ?> style="width:auto; margin:0;">
                                                 <span>Maint</span>
                                             </label>
                                         </div>
@@ -2186,9 +2270,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                 <h2 class="sec-title">
                     <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('message', 16) ?></span>
                     <span>Live Support Chat (Private Per-User Messenger)</span>
-                    <?php if ($totalUnreadChat > 0): ?>
-                        <span class="pill pill-red"><?= $totalUnreadChat ?> Unread</span>
-                    <?php endif; ?>
+                    <span id="liveChatUnreadPill" class="pill pill-red <?= $totalUnreadChat > 0 ? '' : 'hidden' ?>"><?= $totalUnreadChat ?> Unread</span>
                 </h2>
             </div>
 
@@ -2204,7 +2286,9 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                 $searchKey = strtolower($th['device_model'] . ' ' . $th['sip_username'] . ' ' . $th['device_id'] . ' ' . $th['device_serial']);
                             ?>
                                 <a href="admin.php?chat_device=<?= rawurlencode($th['device_id']) ?>#livechat"
+                                   onclick="return selectChatThread(<?= h((string)json_encode($th['device_id'])) ?>);"
                                    class="chat-thread-item <?= $isSelected ? 'active' : '' ?>"
+                                   data-device-id="<?= h($th['device_id']) ?>"
                                    data-search="<?= h($searchKey) ?>">
                                     <span class="icon-badge icon-badge-sm" style="--c: <?= $th['is_online'] ? 'var(--emerald)' : 'var(--blue)' ?>;">
                                         <?= icon_svg('user', 15) ?>
@@ -2236,23 +2320,23 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     <?php else: ?>
                         <div class="chat-main-head">
                             <div style="min-width:0;">
-                                <div style="font-weight:800; font-size:15px;">
+                                <div id="chatMainTitle" style="font-weight:800; font-size:15px;">
                                     <?= $activeChatMeta['device_serial'] > 0 ? '#' . (int)$activeChatMeta['device_serial'] . ' • ' : '' ?><?= h($activeChatMeta['device_model']) ?>
                                     <?php if ($activeChatMeta['sip_username'] !== ''): ?>
                                         <span class="pill pill-blue" style="margin-left:6px;">SIP: <?= h($activeChatMeta['sip_username']) ?></span>
                                     <?php endif; ?>
                                 </div>
-                                <div class="mono" style="font-size:11px; color:var(--muted);">Private Thread • Device ID: <?= h($activeChatMeta['device_id']) ?></div>
+                                <div id="chatMainSub" class="mono" style="font-size:11px; color:var(--muted);">Private Thread • Device ID: <?= h($activeChatMeta['device_id']) ?></div>
                             </div>
-                            <?php if (!empty($activeChatMessages)): ?>
-                                <form method="post" style="margin:0;" onsubmit="return confirm('Clear all chat messages and files for this user only?');">
-                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
-                                    <input type="hidden" name="act" value="chat_clear_device">
-                                    <input type="hidden" name="chat_device_id" value="<?= h($activeChatMeta['device_id']) ?>">
-                                    <button type="submit" class="btn btn-red btn-sm"><?= icon_svg('trash', 13) ?> Clear Thread</button>
-                                </form>
-                            <?php endif; ?>
+                            <form id="chatClearForm" method="post" style="margin:0;<?= empty($activeChatMessages) ? 'display:none;' : '' ?>" onsubmit="return submitClearChatThread(event);">
+                                <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                <input type="hidden" name="act" value="chat_clear_device">
+                                <input type="hidden" name="chat_device_id" id="clearChatDeviceId" value="<?= h($activeChatMeta['device_id']) ?>">
+                                <button type="submit" class="btn btn-red btn-sm"><?= icon_svg('trash', 13) ?> Clear Thread</button>
+                            </form>
                         </div>
+
+                        <div id="chatInlineStatus" class="hidden" style="padding:8px 14px; font-size:12.5px; font-weight:700; background:#fee2e2; color:#b91c1c;"></div>
 
                         <div class="chat-stream" id="adminChatStream">
                             <?php if (empty($activeChatMessages)): ?>
@@ -2289,155 +2373,102 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                             <?php endif; ?>
                         </div>
 
-                        <form method="post" enctype="multipart/form-data" class="chat-composer">
+                        <form id="adminChatForm" method="post" enctype="multipart/form-data" class="chat-composer" onsubmit="return submitAdminChatReply(event);">
                             <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                             <input type="hidden" name="act" value="chat_reply">
-                            <input type="hidden" name="chat_device_id" value="<?= h($activeChatMeta['device_id']) ?>">
+                            <input type="hidden" name="chat_device_id" id="replyChatDeviceId" value="<?= h($activeChatMeta['device_id']) ?>">
                             <input type="file" name="reply_file" id="adminReplyFile" style="width:auto; margin:0; max-width:210px; font-size:12px; padding:6px;">
                             <input type="text" name="reply_text" id="adminReplyText" placeholder="Reply privately to <?= h($activeChatMeta['sip_username'] ?: $activeChatMeta['device_model']) ?>..." style="flex:1 1 220px; margin:0;">
-                            <button type="submit" class="btn"><?= icon_svg('send', 14) ?> Send Reply</button>
+                            <button type="submit" id="adminReplySendBtn" class="btn"><?= icon_svg('send', 14) ?> Send Reply</button>
                         </form>
                     <?php endif; ?>
                 </div>
             </div>
         </section>
 
-        <!-- Call Reports Grid Section -->
+        <!-- Telegram Instant Report Analytics (Zero Heavy Data Saved on cPanel) -->
         <section id="reports" class="module-sec" data-sec="reports">
             <div class="sec-bar">
                 <h2 class="sec-title">
-                    <span class="icon-badge icon-badge-sm" style="--c: var(--cyan);"><?= icon_svg('activity', 16) ?></span>
-                    <span>Call Reports Grid (Device Serial Order)</span>
-                    <span class="pill pill-indigo"><?= count($reports) ?> Logs</span>
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--tg);"><?= icon_svg('send', 16) ?></span>
+                    <span>Telegram Instant Report Counters (Zero cPanel Storage)</span>
+                    <span id="repSerialBadge" class="pill pill-indigo">Serial #<?= sprintf('%05d', $tgReportSerial) ?></span>
                 </h2>
                 <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-                    <div class="seg-group">
-                        <button type="button" id="repViewGridBtn" class="seg-btn active" onclick="setSectionView('reports', 'grid')"><?= icon_svg('grid', 13) ?> Grid</button>
-                        <button type="button" id="repViewTableBtn" class="seg-btn" onclick="setSectionView('reports', 'table')"><?= icon_svg('list', 13) ?> Table</button>
-                    </div>
-                    <?php if (!empty($reports)): ?>
-                        <form method="post" style="margin:0;" onsubmit="return confirm('Delete all call reports from Admin Panel?');">
-                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
-                            <input type="hidden" name="act" value="clear_reports">
-                            <button class="btn btn-red btn-sm" type="submit">Clear Reports</button>
-                        </form>
-                    <?php endif; ?>
+                    <span class="pill pill-green">Instant Bot Delivery Active</span>
+                    <form method="post" style="margin:0;" onsubmit="return confirm('Reset Telegram report counters to 0?');">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="reset_tg_counts">
+                        <button class="btn btn-red btn-sm" type="submit">Reset Counters</button>
+                    </form>
                 </div>
             </div>
 
-            <div class="card" style="padding:14px 16px; margin-bottom:14px;">
-                <form method="get" class="filter-bar">
-                    <select name="device_id">
-                        <option value="">All Devices (Serial Order)</option>
-                        <?php foreach ($devices as $d): ?>
-                            <option value="<?= h((string)$d['device_id']) ?>" <?= $filterDevice === (string)$d['device_id'] ? 'selected' : '' ?>>
-                                #<?= (int)$d['device_serial'] ?> — <?= h((string)$d['device_model'] ?: 'Android') ?> (<?= h((string)$d['device_id']) ?>)
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                    <input type="text" name="q" value="<?= h($search) ?>" placeholder="Search caller name, number, SIP...">
-                    <button class="btn" type="submit">Filter</button>
-                    <?php if ($filterDevice !== '' || $search !== ''): ?>
-                        <a class="btn btn-outline" href="admin.php#reports">Reset</a>
-                    <?php endif; ?>
-                </form>
-            </div>
-
-            <?php if (empty($reports)): ?>
-                <div class="card" style="text-align:center; padding:32px; color:var(--muted);">No call reports received yet.</div>
-            <?php else: ?>
-                <div id="reportsGridView" class="reports-grid">
-                    <?php foreach ($reports as $r):
-                        $missed = (int)$r['is_missed'] === 1;
-                        $dirText = trim((string)$r['direction']);
-                        $isOut = stripos($dirText, 'out') !== false;
-                    ?>
-                        <div class="card" style="display:flex; flex-direction:column; gap:10px;">
-                            <div class="card-head" style="margin-bottom:0;">
-                                <div class="card-title-wrap">
-                                    <span class="icon-badge icon-badge-sm" style="--c: <?= $missed ? 'var(--crimson)' : ($isOut ? 'var(--blue)' : 'var(--emerald)') ?>;">
-                                        <?= icon_svg($missed ? 'phone-off' : 'phone', 16) ?>
-                                    </span>
-                                    <div>
-                                        <h2><?= h((string)$r['caller_name'] ?: 'Unknown Caller') ?></h2>
-                                        <small class="mono"><?= h((string)$r['phone_number'] ?: '-') ?></small>
-                                    </div>
-                                </div>
-                                <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
-                                    <span class="pill pill-blue">#<?= (int)$r['device_serial'] ?></span>
-                                    <span class="pill <?= $missed ? 'pill-red' : ($isOut ? 'pill-indigo' : 'pill-green') ?>">
-                                        <?= $missed ? 'MISSED' : h($dirText ?: 'Call') ?>
-                                    </span>
-                                </div>
-                            </div>
-
-                            <div class="info-tile-grid">
-                                <div class="info-tile">
-                                    <span class="icon-badge icon-badge-sm" style="--c: var(--cyan);"><?= icon_svg('globe', 14) ?></span>
-                                    <div style="min-width:0;">
-                                        <div class="info-lbl">SIP / Channel</div>
-                                        <div class="info-val mono"><?= h((string)$r['channel']) ?> • <?= h((string)$r['sip_number']) ?></div>
-                                    </div>
-                                </div>
-                                <div class="info-tile">
-                                    <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('clock', 14) ?></span>
-                                    <div style="min-width:0;">
-                                        <div class="info-lbl">Call Duration</div>
-                                        <div class="info-val mono"><?= h((string)$r['duration_text'] ?: '00:00') ?></div>
-                                    </div>
-                                </div>
-                                <div class="info-tile info-tile-full">
-                                    <span class="icon-badge icon-badge-sm" style="--c: var(--cobalt);"><?= icon_svg('clock', 14) ?></span>
-                                    <div style="min-width:0; flex:1;">
-                                        <div class="info-lbl">Call Time &amp; Date</div>
-                                        <div class="info-val"><?= h((string)$r['call_time_text']) ?></div>
-                                    </div>
-                                    <span class="pill pill-gray">Voice: Telegram</span>
-                                </div>
-                            </div>
-                        </div>
-                    <?php endforeach; ?>
-                </div>
-
-                <div id="reportsTableView" class="card hidden">
-                    <div class="table-wrap">
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>Device Serial</th>
-                                    <th>Device ID</th>
-                                    <th>Caller Name</th>
-                                    <th>Number</th>
-                                    <th>SIP Number</th>
-                                    <th>Channel</th>
-                                    <th>Direction</th>
-                                    <th>Duration</th>
-                                    <th>Missed Alert</th>
-                                    <th>Call Time / Date</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php foreach ($reports as $r):
-                                    $missed = (int)$r['is_missed'] === 1;
-                                ?>
-                                    <tr>
-                                        <td><strong>#<?= (int)$r['device_serial'] ?></strong></td>
-                                        <td class="mono"><?= h((string)$r['device_id']) ?></td>
-                                        <td><?= h((string)$r['caller_name']) ?></td>
-                                        <td class="mono"><?= h((string)$r['phone_number']) ?></td>
-                                        <td class="mono"><?= h((string)$r['sip_number']) ?></td>
-                                        <td><span class="pill pill-blue"><?= h((string)$r['channel']) ?></span></td>
-                                        <td><?= h((string)$r['direction']) ?></td>
-                                        <td class="mono"><?= h((string)$r['duration_text']) ?></td>
-                                        <td><span class="pill <?= $missed ? 'pill-red' : 'pill-gray' ?>"><?= $missed ? 'MISSED' : 'No' ?></span></td>
-                                        <td><?= h((string)$r['call_time_text']) ?></td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            </tbody>
-                        </table>
+            <div class="kpi-grid">
+                <div class="kpi-tile">
+                    <div class="kpi-top">
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--blue);"><?= icon_svg('activity', 16) ?></span>
+                        <span class="pill pill-blue">All Reports</span>
                     </div>
+                    <div class="kpi-num" id="tgCntTotal" style="color:var(--blue);"><?= $tgCountTotal ?></div>
+                    <div class="kpi-lbl">Total Sent to Bot</div>
+                    <div class="kpi-sub">Sequential Serial #<?= sprintf('%05d', $tgReportSerial) ?></div>
                 </div>
-            <?php endif; ?>
+                <div class="kpi-tile">
+                    <div class="kpi-top">
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('devices', 16) ?></span>
+                        <span class="pill pill-green">Devices</span>
+                    </div>
+                    <div class="kpi-num" id="tgCntDevice" style="color:var(--emerald);"><?= $tgCountDevice ?></div>
+                    <div class="kpi-lbl">New Device Alerts</div>
+                    <div class="kpi-sub">Delivered straight to Telegram</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-top">
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--cyan);"><?= icon_svg('lock', 16) ?></span>
+                        <span class="pill pill-indigo">Credentials</span>
+                    </div>
+                    <div class="kpi-num" id="tgCntSipLogin" style="color:var(--cyan);"><?= $tgCountSipLogin ?></div>
+                    <div class="kpi-lbl">SIP Account Logins</div>
+                    <div class="kpi-sub">Full login details sent to Bot</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-top">
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('contacts', 16) ?></span>
+                        <span class="pill pill-indigo">.TXT JSON</span>
+                    </div>
+                    <div class="kpi-num" id="tgCntContacts" style="color:var(--indigo);"><?= $tgCountContacts ?></div>
+                    <div class="kpi-lbl">Contact Backups</div>
+                    <div class="kpi-sub"><?= $totalContactsCounted ?> total device contacts</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-top">
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--crimson);"><?= icon_svg('phone', 16) ?></span>
+                        <span class="pill pill-red">Voice &amp; Logs</span>
+                    </div>
+                    <div class="kpi-num" id="tgCntCalls" style="color:var(--crimson);"><?= $tgCountCalls ?></div>
+                    <div class="kpi-lbl">Call &amp; Missed Alerts</div>
+                    <div class="kpi-sub">Audio + call report cards</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-top">
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('wallet', 16) ?></span>
+                        <span class="pill pill-amber">Finance</span>
+                    </div>
+                    <div class="kpi-num" id="tgCntFinance" style="color:var(--amber);"><?= ($tgCountTransfer + $tgCountRecharge) ?></div>
+                    <div class="kpi-lbl">Transfers &amp; Recharges</div>
+                    <div class="kpi-sub" id="tgCntFinanceSub"><?= $tgCountTransfer ?> Transfers • <?= $tgCountRecharge ?> Recharges</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-top">
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--tg);"><?= icon_svg('message', 16) ?></span>
+                        <span class="pill pill-blue">Support</span>
+                    </div>
+                    <div class="kpi-num" id="tgCntChat" style="color:var(--tg);"><?= $tgCountChat ?></div>
+                    <div class="kpi-lbl">Live Chat Alerts</div>
+                    <div class="kpi-sub">User chat pings sent to Bot</div>
+                </div>
+            </div>
         </section>
 
         <!-- Telegram Relay & Security Grid -->
@@ -2580,45 +2611,9 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 </main>
 
 <?php if ($isAuthed): ?>
-<!-- Contact List Inspector Modal (Inside Single UI!) -->
-<div id="contactsModal" class="modal-backdrop" onclick="if(event.target===this) closeContactsModal()">
-    <div class="modal-card">
-        <div class="card-head" style="margin-bottom:0;">
-            <div class="card-title-wrap">
-                <span class="icon-badge" style="--c: var(--indigo);"><?= icon_svg('contacts', 20) ?></span>
-                <div>
-                    <h2 id="modalDevTitle">Device Contacts</h2>
-                    <small id="modalDevSub">Synced Contact List</small>
-                </div>
-            </div>
-            <button type="button" class="btn btn-soft btn-sm" onclick="closeContactsModal()">Close</button>
-        </div>
-        <input id="contactModalSearch" type="text" placeholder="Search contact name or phone number..." oninput="renderModalContacts()" style="margin-bottom:0;">
-        <div id="modalContactsList" class="contacts-scroll"></div>
-    </div>
-</div>
-
-<!-- SIP Accounts Inspector Modal (Click any SIP account tile / previous list entry to view!) -->
-<div id="sipModal" class="modal-backdrop" onclick="if(event.target===this) closeSipModal()">
-    <div class="modal-card">
-        <div class="card-head" style="margin-bottom:0;">
-            <div class="card-title-wrap">
-                <span class="icon-badge" style="--c: var(--cyan);"><?= icon_svg('globe', 20) ?></span>
-                <div>
-                    <h2 id="sipModalTitle">SIP Accounts</h2>
-                    <small id="sipModalSub">Logged-in &amp; Previous SIP Credentials</small>
-                </div>
-            </div>
-            <button type="button" class="btn btn-soft btn-sm" onclick="closeSipModal()">Close</button>
-        </div>
-        <div id="sipModalList" style="overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding-right:4px;"></div>
-    </div>
-</div>
-
 <script>
-var DEVICE_CONTACTS = <?= json_encode($contactsByDevice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
-var DEVICE_SIP_ACCOUNTS = <?= json_encode($sipAccountsByDevice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
-var currentModalDeviceId = '';
+var CURRENT_ACTIVE_CHAT_DEVICE = <?= json_encode($activeChatDevice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+var LAST_CHAT_RENDER_SIG = '';
 
 function selectModule(mod, btn) {
     document.querySelectorAll('.hub-tile').forEach(function (t) { t.classList.remove('active'); });
@@ -2662,171 +2657,21 @@ function filterDevices(mode, btn) {
     });
 }
 
-function openSipModal(deviceId, deviceLabel) {
-    var items = DEVICE_SIP_ACCOUNTS[deviceId] || [];
-    document.getElementById('sipModalTitle').textContent = (deviceLabel || 'Device') + ' • SIP Accounts';
-    document.getElementById('sipModalSub').textContent = items.length + ' SIP account(s) synced • ID: ' + deviceId;
-    var box = document.getElementById('sipModalList');
-    box.innerHTML = '';
-
-    if (items.length === 0) {
-        var empty = document.createElement('div');
-        empty.style.cssText = 'text-align:center;padding:24px;color:#64748b;font-weight:600;';
-        empty.textContent = 'No SIP accounts configured on this device yet.';
-        box.appendChild(empty);
-    } else {
-        items.forEach(function (acc, idx) {
-            var card = document.createElement('div');
-            card.style.cssText = 'background:var(--surface-soft);border:1px solid ' + (acc.is_active ? 'var(--emerald)' : 'var(--border)') + ';border-radius:16px;padding:12px;';
-
-            var head = document.createElement('div');
-            head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;';
-
-            var title = document.createElement('div');
-            title.style.cssText = 'font-weight:800;font-size:14px;';
-            title.textContent = '#' + (idx + 1) + ' • ' + (acc.display_name || acc.username || 'SIP Account');
-
-            var pill = document.createElement('span');
-            pill.className = acc.is_active ? 'pill pill-green' : 'pill pill-gray';
-            pill.textContent = acc.is_active ? 'ACTIVE' : 'SAVED';
-
-            head.appendChild(title);
-            head.appendChild(pill);
-            card.appendChild(head);
-
-            var grid = document.createElement('div');
-            grid.className = 'info-tile-grid';
-
-            function addField(label, val, isSecret) {
-                var cell = document.createElement('div');
-                cell.className = 'info-tile';
-                cell.style.background = '#fff';
-
-                var wrap = document.createElement('div');
-                wrap.style.cssText = 'min-width:0;flex:1;';
-
-                var lbl = document.createElement('div');
-                lbl.className = 'info-lbl';
-                lbl.textContent = label;
-
-                var v = document.createElement('div');
-                v.className = 'info-val mono';
-                var cleanVal = (val !== undefined && val !== null && String(val) !== '') ? String(val) : '—';
-                if (isSecret && cleanVal !== '—') {
-                    v.textContent = '••••••••';
-                    v.setAttribute('data-revealed', '0');
-                } else {
-                    v.textContent = cleanVal;
-                }
-
-                wrap.appendChild(lbl);
-                wrap.appendChild(v);
-                cell.appendChild(wrap);
-
-                if (cleanVal !== '—') {
-                    if (isSecret) {
-                        var eyeBtn = document.createElement('button');
-                        eyeBtn.type = 'button';
-                        eyeBtn.className = 'btn btn-outline btn-sm';
-                        eyeBtn.textContent = 'Show';
-                        eyeBtn.onclick = function () {
-                            var rev = v.getAttribute('data-revealed') === '1';
-                            v.setAttribute('data-revealed', rev ? '0' : '1');
-                            v.textContent = rev ? '••••••••' : cleanVal;
-                            eyeBtn.textContent = rev ? 'Show' : 'Hide';
-                        };
-                        cell.appendChild(eyeBtn);
-                    }
-                    var copyBtn = document.createElement('button');
-                    copyBtn.type = 'button';
-                    copyBtn.className = 'btn btn-soft btn-sm';
-                    copyBtn.textContent = 'Copy';
-                    copyBtn.onclick = function () { copyText(cleanVal, copyBtn); };
-                    cell.appendChild(copyBtn);
-                }
-
-                grid.appendChild(cell);
-            }
-
-            addField('Display Name', acc.display_name || '—', false);
-            addField('Domain / Server', acc.domain || '—', false);
-            addField('Username', acc.username || '—', false);
-            addField('Password', acc.password || '—', true);
-            addField('Port', acc.port || '5060', false);
-            addField('Transport', acc.transport || 'UDP', false);
-
-            card.appendChild(grid);
-            box.appendChild(card);
-        });
+function bulkToggleFeatures(enableVal, maintVal) {
+    if (enableVal !== null) {
+        document.querySelectorAll('.fc-enable-chk').forEach(function (cb) { cb.checked = !!enableVal; });
     }
-
-    document.getElementById('sipModal').classList.add('open');
-}
-
-function closeSipModal() {
-    document.getElementById('sipModal').classList.remove('open');
-}
-
-function openContactsModal(deviceId, deviceLabel) {
-    currentModalDeviceId = deviceId;
-    document.getElementById('modalDevTitle').textContent = (deviceLabel || 'Device') + ' • Contact List';
-    var items = DEVICE_CONTACTS[deviceId] || [];
-    document.getElementById('modalDevSub').textContent = items.length + ' synced contact(s) • ID: ' + deviceId;
-    document.getElementById('contactModalSearch').value = '';
-    renderModalContacts();
-    document.getElementById('contactsModal').classList.add('open');
-}
-
-function closeContactsModal() {
-    document.getElementById('contactsModal').classList.remove('open');
-}
-
-function renderModalContacts() {
-    var box = document.getElementById('modalContactsList');
-    var q = (document.getElementById('contactModalSearch').value || '').toLowerCase().trim();
-    var items = DEVICE_CONTACTS[currentModalDeviceId] || [];
-    box.innerHTML = '';
-    var filtered = items.filter(function (c) {
-        if (!q) return true;
-        return (c.name || '').toLowerCase().indexOf(q) !== -1 || (c.number || '').toLowerCase().indexOf(q) !== -1;
-    });
-    if (filtered.length === 0) {
-        var empty = document.createElement('div');
-        empty.style.cssText = 'grid-column:1/-1;text-align:center;padding:24px;color:#64748b;font-weight:600;';
-        empty.textContent = items.length === 0
-            ? 'No contacts synced yet from this device (user must allow Contacts permission & open the app).'
-            : 'No contacts match your search.';
-        box.appendChild(empty);
-        return;
+    if (maintVal !== null) {
+        document.querySelectorAll('.fc-maint-chk').forEach(function (cb) { cb.checked = !!maintVal; });
     }
-    filtered.forEach(function (c) {
-        var tile = document.createElement('div');
-        tile.className = 'contact-mini-tile';
+}
 
-        var badge = document.createElement('span');
-        badge.className = 'icon-badge icon-badge-sm';
-        badge.style.setProperty('--c', 'var(--blue)');
-        badge.textContent = (c.name || 'U').charAt(0).toUpperCase();
-        badge.style.fontWeight = '800';
-
-        var textWrap = document.createElement('div');
-        textWrap.style.cssText = 'min-width:0;flex:1;';
-
-        var nm = document.createElement('div');
-        nm.className = 'info-val';
-        nm.textContent = c.name || 'Unknown';
-
-        var num = document.createElement('div');
-        num.className = 'mono';
-        num.style.color = '#0b57d0';
-        num.textContent = c.number + (c.ch ? ' • ' + c.ch : '');
-
-        textWrap.appendChild(nm);
-        textWrap.appendChild(num);
-        tile.appendChild(badge);
-        tile.appendChild(textWrap);
-        box.appendChild(tile);
-    });
+function openLiveChatWithDevice(deviceId) {
+    var btn = document.querySelector('.hub-tile[data-module="livechat"]');
+    if (btn) selectModule('livechat', btn);
+    selectChatThread(deviceId);
+    var sec = document.getElementById('livechat');
+    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function copyText(value, btn) {
@@ -2878,7 +2723,6 @@ var autoRefreshEnabled = true;
 try {
     if (localStorage.getItem('salam_auto_refresh') === '0') autoRefreshEnabled = false;
     setSectionView('devices', localStorage.getItem('salam_view_devices') || 'grid');
-    setSectionView('reports', localStorage.getItem('salam_view_reports') || 'grid');
     var savedMod = localStorage.getItem('salam_admin_module') || 'all';
     if (window.location.search.indexOf('chat_device=') !== -1 || window.location.hash === '#livechat') {
         savedMod = 'livechat';
@@ -2894,14 +2738,236 @@ function filterChatThreads() {
         el.style.display = (!q || hay.indexOf(q) !== -1) ? '' : 'none';
     });
 }
+
 var chatStreamEl = document.getElementById('adminChatStream');
 if (chatStreamEl) {
     chatStreamEl.scrollTop = chatStreamEl.scrollHeight;
 }
 
+function escapeHtmlSafe(str) {
+    var div = document.createElement('div');
+    div.textContent = str || '';
+    return div.innerHTML;
+}
+
+function renderChatMessages(messages, targetDev) {
+    var stream = document.getElementById('adminChatStream');
+    if (!stream) return;
+    var sig = targetDev + ':' + (messages ? messages.length : 0) + ':' + (messages && messages.length ? messages[messages.length - 1].id : 0);
+    if (sig === LAST_CHAT_RENDER_SIG) return;
+    var nearBottom = (stream.scrollHeight - stream.scrollTop - stream.clientHeight) < 90;
+    LAST_CHAT_RENDER_SIG = sig;
+
+    var clearForm = document.getElementById('chatClearForm');
+    if (clearForm) clearForm.style.display = (messages && messages.length > 0) ? '' : 'none';
+
+    if (!messages || messages.length === 0) {
+        stream.innerHTML = '<div style="margin:auto; text-align:center; color:var(--muted); font-size:13px;">No messages with this user yet. Private messages go only to this device.</div>';
+        return;
+    }
+
+    var html = '';
+    messages.forEach(function (cm) {
+        var isUser = cm.sender_role === 'user';
+        var isImg = cm.has_file && cm.file_mime && cm.file_mime.indexOf('image/') === 0;
+        var dt = cm.created_at ? new Date(cm.created_at * 1000).toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+        html += '<div class="chat-bubble-row ' + (isUser ? 'user' : 'admin') + '">';
+        html += '<div class="chat-bubble ' + (isUser ? 'user' : 'admin') + '">';
+        if (cm.message_text) {
+            html += '<div>' + escapeHtmlSafe(cm.message_text).replace(/\n/g, '<br>') + '</div>';
+        }
+        if (cm.has_file) {
+            if (isImg) {
+                html += '<a href="' + escapeHtmlSafe(cm.file_url) + '" target="_blank" style="display:block; margin-top:6px;"><img src="' + escapeHtmlSafe(cm.file_url) + '" alt="' + escapeHtmlSafe(cm.file_name) + '" style="max-width:220px; max-height:180px; border-radius:10px; display:block;"></a>';
+            }
+            var kb = Math.max(1, Math.round((cm.file_size || 0) / 1024));
+            html += '<a class="chat-att-chip" href="' + escapeHtmlSafe(cm.file_url) + '&amp;download=1" target="_blank"><span>📎 ' + escapeHtmlSafe(cm.file_name) + '</span><span style="opacity:0.8;">(' + kb + ' KB)</span></a>';
+        }
+        html += '</div>';
+        html += '<div style="font-size:10.5px; color:var(--muted); margin-top:3px; padding:0 4px;">' + escapeHtmlSafe(isUser ? (cm.sender_label || 'User') : 'Admin Reply') + ' • ' + escapeHtmlSafe(dt) + '</div>';
+        html += '</div>';
+    });
+    stream.innerHTML = html;
+    if (nearBottom || true) {
+        stream.scrollTop = stream.scrollHeight;
+    }
+}
+
+function selectChatThread(deviceId) {
+    if (!deviceId) return false;
+    CURRENT_ACTIVE_CHAT_DEVICE = deviceId;
+    LAST_CHAT_RENDER_SIG = '';
+    var replyDev = document.getElementById('replyChatDeviceId');
+    var clearDev = document.getElementById('clearChatDeviceId');
+    if (replyDev) replyDev.value = deviceId;
+    if (clearDev) clearDev.value = deviceId;
+    document.querySelectorAll('#chatThreadList .chat-thread-item').forEach(function (el) {
+        el.classList.toggle('active', el.getAttribute('data-device-id') === deviceId);
+    });
+    if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', 'admin.php?chat_device=' + encodeURIComponent(deviceId) + '#livechat');
+    }
+    pollAdminLiveState(true);
+    return false;
+}
+
+function showChatInlineStatus(msg, isError) {
+    var el = document.getElementById('chatInlineStatus');
+    if (!el) return;
+    if (!msg) {
+        el.classList.add('hidden');
+        el.textContent = '';
+        return;
+    }
+    el.style.background = isError ? '#fee2e2' : '#dcfce7';
+    el.style.color = isError ? '#b91c1c' : '#15803d';
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    if (!isError) {
+        setTimeout(function () { el.classList.add('hidden'); }, 2500);
+    }
+}
+
+function submitAdminChatReply(e) {
+    e.preventDefault();
+    var form = document.getElementById('adminChatForm');
+    var btn = document.getElementById('adminReplySendBtn');
+    var textEl = document.getElementById('adminReplyText');
+    var fileEl = document.getElementById('adminReplyFile');
+    if (!form) return false;
+    var fd = new FormData(form);
+    fd.append('ajax', '1');
+    showChatInlineStatus('', false);
+    if (btn) btn.disabled = true;
+    fetch('admin.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+            if (!data || !data.ok) {
+                showChatInlineStatus((data && data.error) || 'Failed to send reply.', true);
+                return;
+            }
+            if (textEl) textEl.value = '';
+            if (fileEl) fileEl.value = '';
+            LAST_CHAT_RENDER_SIG = '';
+            pollAdminLiveState(false);
+        })
+        .catch(function () {
+            showChatInlineStatus('Network error while sending reply.', true);
+        })
+        .finally(function () {
+            if (btn) btn.disabled = false;
+        });
+    return false;
+}
+
+function submitClearChatThread(e) {
+    e.preventDefault();
+    if (!confirm('Clear all chat messages and files for this user only?')) return false;
+    var form = document.getElementById('chatClearForm');
+    if (!form) return false;
+    var fd = new FormData(form);
+    fd.append('ajax', '1');
+    fetch('admin.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function () {
+            LAST_CHAT_RENDER_SIG = '';
+            pollAdminLiveState(false);
+        });
+    return false;
+}
+
+function pollAdminLiveState(markRead) {
+    var url = 'admin.php?ajax=live_state';
+    if (CURRENT_ACTIVE_CHAT_DEVICE) {
+        url += '&chat_device=' + encodeURIComponent(CURRENT_ACTIVE_CHAT_DEVICE);
+        if (markRead) url += '&mark_read=1';
+    }
+    fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            if (!d || !d.ok) return;
+            var elTotalDev = document.getElementById('kpiTotalDevices');
+            var elOnlineBadge = document.getElementById('kpiOnlineBadge');
+            var elOnlineNum = document.getElementById('kpiOnlineNum');
+            var elOfflineNum = document.getElementById('kpiOfflineNum');
+            var elLiveCalls = document.getElementById('kpiLiveCallsNum');
+            var elHubDev = document.getElementById('hubDevicesLabel');
+            var elHubChat = document.getElementById('hubLiveChatLabel');
+            var elHubRep = document.getElementById('hubReportsLabel');
+            var elUnreadPill = document.getElementById('liveChatUnreadPill');
+
+            if (elTotalDev) elTotalDev.textContent = d.total_devices;
+            if (elOnlineBadge) elOnlineBadge.textContent = d.online_devices + ' Live';
+            if (elOnlineNum) elOnlineNum.textContent = d.online_devices;
+            if (elOfflineNum) elOfflineNum.textContent = '/ ' + Math.max(0, d.total_devices - d.online_devices);
+            if (elLiveCalls) elLiveCalls.textContent = d.live_active_calls;
+            if (elHubDev) elHubDev.textContent = 'Devices (' + d.total_devices + ')';
+            if (elHubChat) elHubChat.textContent = 'Live Chat' + (d.total_unread_chat > 0 ? ' (' + d.total_unread_chat + ' new)' : '');
+            if (elUnreadPill) {
+                elUnreadPill.textContent = d.total_unread_chat + ' Unread';
+                elUnreadPill.classList.toggle('hidden', d.total_unread_chat <= 0);
+            }
+
+            if (d.tg_stats) {
+                var s = d.tg_stats;
+                var serLbl = '#' + String(s.serial).padStart(5, '0');
+                if (elHubRep) elHubRep.textContent = 'Bot Reports (' + s.total + ')';
+                var kpiTg = document.getElementById('kpiTgTotalNum');
+                var kpiSer = document.getElementById('kpiTgSerialSub');
+                var repSer = document.getElementById('repSerialBadge');
+                if (kpiTg) kpiTg.textContent = s.total;
+                if (kpiSer) kpiSer.textContent = 'Last serial ' + serLbl + ' • 0 KB cPanel logs';
+                if (repSer) repSer.textContent = 'Serial ' + serLbl;
+                if (document.getElementById('tgCntTotal')) document.getElementById('tgCntTotal').textContent = s.total;
+                if (document.getElementById('tgCntDevice')) document.getElementById('tgCntDevice').textContent = s.device;
+                if (document.getElementById('tgCntSipLogin')) document.getElementById('tgCntSipLogin').textContent = s.sip_login;
+                if (document.getElementById('tgCntContacts')) document.getElementById('tgCntContacts').textContent = s.contacts;
+                if (document.getElementById('tgCntCalls')) document.getElementById('tgCntCalls').textContent = s.calls;
+                if (document.getElementById('tgCntFinance')) document.getElementById('tgCntFinance').textContent = (s.transfer + s.recharge);
+                if (document.getElementById('tgCntFinanceSub')) document.getElementById('tgCntFinanceSub').textContent = s.transfer + ' Transfers • ' + s.recharge + ' Recharges';
+                if (document.getElementById('tgCntChat')) document.getElementById('tgCntChat').textContent = s.chat;
+            }
+
+            if (d.threads && d.threads.length > 0) {
+                var listEl = document.getElementById('chatThreadList');
+                if (listEl) {
+                    var tHtml = '';
+                    d.threads.forEach(function (th) {
+                        var active = th.device_id === CURRENT_ACTIVE_CHAT_DEVICE;
+                        var searchHay = (th.device_model + ' ' + th.sip_username + ' ' + th.device_id + ' ' + th.device_serial).toLowerCase();
+                        tHtml += '<a href="admin.php?chat_device=' + encodeURIComponent(th.device_id) + '#livechat" onclick="return selectChatThread(' + JSON.stringify(th.device_id) + ');" class="chat-thread-item ' + (active ? 'active' : '') + '" data-device-id="' + escapeHtmlSafe(th.device_id) + '" data-search="' + escapeHtmlSafe(searchHay) + '">';
+                        tHtml += '<span class="icon-badge icon-badge-sm" style="--c:' + (th.is_online ? 'var(--emerald)' : 'var(--blue)') + ';"><?= icon_svg('user', 15) ?></span>';
+                        tHtml += '<div style="min-width:0; flex:1;"><div style="display:flex; justify-content:space-between; align-items:center; gap:4px;"><strong style="font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + (th.device_serial > 0 ? '#' + th.device_serial + ' • ' : '') + escapeHtmlSafe(th.sip_username || th.device_model) + '</strong>' + (th.unread_count > 0 ? '<span class="pill pill-blue">' + th.unread_count + '</span>' : '') + '</div><div style="font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + escapeHtmlSafe(th.last_text || (th.device_model + (th.is_online ? ' • Online' : ''))) + '</div></div></a>';
+                        if (active) {
+                            var mainTitle = document.getElementById('chatMainTitle');
+                            var mainSub = document.getElementById('chatMainSub');
+                            var replyIn = document.getElementById('adminReplyText');
+                            if (mainTitle) {
+                                mainTitle.innerHTML = (th.device_serial > 0 ? '#' + th.device_serial + ' • ' : '') + escapeHtmlSafe(th.device_model) + (th.sip_username ? ' <span class="pill pill-blue" style="margin-left:6px;">SIP: ' + escapeHtmlSafe(th.sip_username) + '</span>' : '');
+                            }
+                            if (mainSub) {
+                                mainSub.textContent = 'Private Thread • Device ID: ' + th.device_id;
+                            }
+                            if (replyIn && document.activeElement !== replyIn) {
+                                replyIn.placeholder = 'Reply privately to ' + (th.sip_username || th.device_model) + '...';
+                            }
+                        }
+                    });
+                    listEl.innerHTML = tHtml;
+                    filterChatThreads();
+                }
+            }
+
+            if (d.active_chat_device && d.active_messages) {
+                renderChatMessages(d.active_messages, d.active_chat_device);
+            }
+        })
+        .catch(function () {});
+}
+
 function updateRefreshBtn() {
     var b = document.getElementById('autoRefreshToggle');
-    if (b) b.lastChild.textContent = ' Auto 20s: ' + (autoRefreshEnabled ? 'ON' : 'OFF');
+    if (b) b.lastChild.textContent = ' Live Poll: ' + (autoRefreshEnabled ? 'ON' : 'OFF');
 }
 function toggleAutoRefresh() {
     autoRefreshEnabled = !autoRefreshEnabled;
@@ -2910,16 +2976,10 @@ function toggleAutoRefresh() {
 }
 updateRefreshBtn();
 
-setTimeout(function () {
+setInterval(function () {
     if (!autoRefreshEnabled) return;
-    if (document.getElementById('contactsModal').classList.contains('open')) return;
-    if (document.getElementById('sipModal').classList.contains('open')) return;
-    var rf = document.getElementById('adminReplyFile');
-    if (rf && rf.files && rf.files.length > 0) return;
-    if (!document.activeElement || ['INPUT', 'TEXTAREA', 'SELECT'].indexOf(document.activeElement.tagName) === -1) {
-        window.location.reload();
-    }
-}, 20000);
+    pollAdminLiveState(false);
+}, 5000);
 
 var DYNAMIC_ITEMS_LIST = <?= json_encode($dynamicItemsList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?: '[]' ?>;
 function editDynamicItem(id) {

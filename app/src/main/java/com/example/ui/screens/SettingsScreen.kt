@@ -104,7 +104,8 @@ fun SettingsScreen(
     onTransferSipBalance: (String, String, String) -> Unit,
     onSubmitSipVoucher: (String) -> Unit,
     onClearSipRechargeResult: () -> Unit,
-    onSendLiveChat: (String, Uri?) -> Unit,
+    onSendLiveChat: (String, Uri?, (Boolean) -> Unit) -> Unit,
+    onClearLiveChatError: () -> Unit,
     onRefreshLiveChat: () -> Unit,
     onStartChatPolling: () -> Unit,
     onStopChatPolling: () -> Unit,
@@ -186,185 +187,220 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Account & Cloud Backup Grid (2 Columns)
-        SettingsGroupTitle("Accounts & Cloud Backup")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // SIP Account Tile
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 166.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .clickable { showSipAccountSheet = true }
-                    .testTag("open_sip_account_sheet"),
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface
+        // Account & Cloud Backup Grid (2 Columns - Admin Controlled)
+        val sipEnabled = isFeatureEnabled("sip_accounts")
+        val driveEnabled = isFeatureEnabled("google_drive")
+        if (sipEnabled || driveEnabled) {
+            SettingsGroupTitle("Accounts & Cloud Backup")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                if (sipEnabled) {
+                    val sipMaint = isFeatureMaint("sip_accounts")
+                    val sipDefaultTitle = if (state.sipUsername.isNotBlank()) state.sipUsername else "SIP Accounts"
+                    val sipDefaultSub = when {
+                        state.sipAccounts.size > 1 -> "${state.sipAccounts.size} accounts • ${state.sipServer}"
+                        state.sipServer.isNotBlank() -> state.sipServer
+                        else -> "Tap to add / switch VoIP"
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 166.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable {
+                                launchFeature("sip_accounts", "SIP Accounts") {
+                                    showSipAccountSheet = true
+                                }
+                            }
+                            .testTag("open_sip_account_sheet"),
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface
                     ) {
-                        SquircleBadge(
-                            icon = Icons.Rounded.Public,
-                            color = if (state.sipRegistered) EmeraldCall else GoogleBlue
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SquircleBadge(
+                                    icon = Icons.Rounded.Public,
+                                    color = if (sipMaint) AmberSim2 else if (state.sipRegistered) EmeraldCall else GoogleBlue
+                                )
+                                if (!sipMaint && state.sipUsername.isNotBlank()) {
+                                    IconButton(
+                                        onClick = onRefreshBalance,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Sync Balance",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = resolveTitle("sip_accounts", sipDefaultTitle),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = resolveSubtitle("sip_accounts", sipDefaultSub),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val balChip = when {
+                                sipMaint -> "Maint"
+                                state.balanceText.isNotBlank() -> "Bal: ${state.balanceText} ${state.balanceCurrency}".trim()
+                                state.sipRegistered -> "Online (${state.sipTransport})"
+                                else -> state.sipStatusText
+                            }
+                            StatusPill(
+                                text = balChip,
+                                color = if (sipMaint) AmberSim2 else if (state.sipRegistered) EmeraldCall else AmberSim2
+                            )
+                        }
+                    }
+                }
+
+                if (driveEnabled) {
+                    val driveMaint = isFeatureMaint("google_drive")
+                    val driveReady = state.googleSignedIn || state.driveBackupFolderLinked
+                    val driveDefaultTitle = when {
+                        state.driveBackupFolderLinked && state.googleSignedIn -> "Drive Synced"
+                        state.googleSignedIn -> "Gmail Linked"
+                        state.driveBackupFolderLinked -> "Folder Ready"
+                        else -> "Google Drive"
+                    }
+                    val driveDefaultSub = when {
+                        state.googleEmail.isNotBlank() -> state.googleEmail
+                        state.driveBackupFolderLinked -> "Drive backup folder set"
+                        else -> "Link Gmail or Drive folder"
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 166.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable {
+                                launchFeature("google_drive", "Cloud Drive Sync") {
+                                    if (driveReady) onBackupAllRecordingsToDrive()
+                                    else onConnectGoogleDrive()
+                                }
+                            }
+                            .testTag("google_drive_signin_button"),
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SquircleBadge(
+                                    Icons.Rounded.CloudUpload,
+                                    if (driveMaint) AmberSim2 else GoogleBlue
+                                )
+                                if (!driveMaint && driveReady) {
+                                    IconButton(
+                                        onClick = onSignOutGoogleDrive,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Logout,
+                                            contentDescription = "Sign out Google Drive",
+                                            tint = CrimsonAlert,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = resolveTitle("google_drive", driveDefaultTitle),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = resolveSubtitle("google_drive", driveDefaultSub),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            StatusPill(
+                                text = when {
+                                    driveMaint -> "Maint"
+                                    state.isBackingUpToDrive -> "Backing up..."
+                                    driveReady -> "Backup (${state.recordings.size})"
+                                    else -> "Tap to Link"
+                                },
+                                color = if (driveMaint) AmberSim2 else if (driveReady) EmeraldCall else GoogleBlue
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (driveEnabled) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            launchFeature("google_drive", "Cloud Drive Sync") {
+                                onPickDriveFolder()
+                            }
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_drive_folder_button")
+                    ) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (state.driveBackupFolderLinked) "Change Drive Folder" else "Link Drive Folder",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (state.sipUsername.isNotBlank()) {
-                            IconButton(
-                                onClick = onRefreshBalance,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "Sync Balance",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                    }
+                    if (state.recordings.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                launchFeature("google_drive", "Cloud Drive Sync") {
+                                    onSaveRecordingViaDrivePicker(state.recordings.first())
+                                }
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("save_via_drive_picker_button")
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save Latest", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Text(
-                        text = if (state.sipUsername.isNotBlank()) state.sipUsername else "SIP Accounts",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = when {
-                            state.sipAccounts.size > 1 -> "${state.sipAccounts.size} accounts • ${state.sipServer}"
-                            state.sipServer.isNotBlank() -> state.sipServer
-                            else -> "Tap to add / switch VoIP"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val balChip = if (state.balanceText.isNotBlank()) {
-                        "Bal: ${state.balanceText} ${state.balanceCurrency}".trim()
-                    } else if (state.sipRegistered) "Online (${state.sipTransport})" else state.sipStatusText
-                    StatusPill(
-                        text = balChip,
-                        color = if (state.sipRegistered) EmeraldCall else AmberSim2
-                    )
-                }
-            }
-
-            // Google Drive Backup Tile
-            val driveReady = state.googleSignedIn || state.driveBackupFolderLinked
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 166.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .clickable {
-                        if (driveReady) onBackupAllRecordingsToDrive()
-                        else onConnectGoogleDrive()
-                    }
-                    .testTag("google_drive_signin_button"),
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SquircleBadge(Icons.Rounded.CloudUpload, GoogleBlue)
-                        if (driveReady) {
-                            IconButton(
-                                onClick = onSignOutGoogleDrive,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Logout,
-                                    contentDescription = "Sign out Google Drive",
-                                    tint = CrimsonAlert,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = when {
-                            state.driveBackupFolderLinked && state.googleSignedIn -> "Drive Synced"
-                            state.googleSignedIn -> "Gmail Linked"
-                            state.driveBackupFolderLinked -> "Folder Ready"
-                            else -> "Google Drive"
-                        },
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = when {
-                            state.googleEmail.isNotBlank() -> state.googleEmail
-                            state.driveBackupFolderLinked -> "Drive backup folder set"
-                            else -> "Link Gmail or Drive folder"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    StatusPill(
-                        text = when {
-                            state.isBackingUpToDrive -> "Backing up..."
-                            driveReady -> "Backup (${state.recordings.size})"
-                            else -> "Tap to Link"
-                        },
-                        color = if (driveReady) EmeraldCall else GoogleBlue
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = onPickDriveFolder,
-                shape = CircleShape,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("pick_drive_folder_button")
-            ) {
-                Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (state.driveBackupFolderLinked) "Change Drive Folder" else "Link Drive Folder",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (state.recordings.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = { onSaveRecordingViaDrivePicker(state.recordings.first()) },
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("save_via_drive_picker_button")
-                ) {
-                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save Latest", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -668,273 +704,380 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // SIM, Routing & System Grid (2 Columns)
-        SettingsGroupTitle("SIM Routing & Calling Grid")
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SettingsGridTile(
-                    icon = Icons.Rounded.SimCard,
-                    badgeColor = CobaltPrimary,
-                    title = "SIM Slot Names",
-                    subtitle = "${sim1.displayTitle} • ${sim2.displayTitle}",
-                    pillText = "Edit",
-                    pillColor = CobaltPrimary,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showSimNamesDialog = true }
-                )
-                SettingsGridTile(
-                    icon = Icons.Rounded.SwapCalls,
-                    badgeColor = CyanSip,
-                    title = "Default Channel",
-                    subtitle = defaultChannelLabel,
-                    pillText = "Change",
-                    pillColor = CyanSip,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showDefaultChannelDialog = true }
-                )
+        // SIM, Routing & System Grid (2 Columns - All Admin Controlled)
+        val simRoutingRenderers: List<@Composable (Modifier) -> Unit> = buildList {
+            if (isFeatureEnabled("sim_slot_names")) {
+                add { mod ->
+                    val maint = isFeatureMaint("sim_slot_names")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.SimCard,
+                        badgeColor = if (maint) AmberSim2 else CobaltPrimary,
+                        title = resolveTitle("sim_slot_names", "SIM Slot Names"),
+                        subtitle = resolveSubtitle("sim_slot_names", "${sim1.displayTitle} • ${sim2.displayTitle}"),
+                        pillText = if (maint) "Maint" else "Edit",
+                        pillColor = if (maint) AmberSim2 else CobaltPrimary,
+                        modifier = mod.testTag("tile_sim_slot_names"),
+                        onClick = { launchFeature("sim_slot_names", "SIM Slot Names") { showSimNamesDialog = true } }
+                    )
+                }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SettingsGridTile(
-                    icon = Icons.Rounded.PhoneAndroid,
-                    badgeColor = IndigoAccent,
-                    title = "Default Dialer",
-                    subtitle = if (state.isDefaultDialer) "Active Phone App" else "Set as default dialer",
-                    pillText = if (state.isDefaultDialer) "Active" else "Set Now",
-                    pillColor = if (state.isDefaultDialer) EmeraldCall else IndigoAccent,
-                    modifier = Modifier.weight(1f),
-                    onClick = onRequestDefaultDialer
-                )
-                SettingsGridTile(
-                    icon = Icons.Rounded.BatteryChargingFull,
-                    badgeColor = AmberSim2,
-                    title = "Battery Saver",
-                    subtitle = if (state.isIgnoringBatteryOpt) "Unrestricted SIP" else "Allow background run",
-                    pillText = if (state.isIgnoringBatteryOpt) "Allowed" else "Fix",
-                    pillColor = if (state.isIgnoringBatteryOpt) EmeraldCall else AmberSim2,
-                    modifier = Modifier.weight(1f),
-                    onClick = onRequestBatteryOptimization
-                )
+            if (isFeatureEnabled("default_channel")) {
+                add { mod ->
+                    val maint = isFeatureMaint("default_channel")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.SwapCalls,
+                        badgeColor = if (maint) AmberSim2 else CyanSip,
+                        title = resolveTitle("default_channel", "Default Channel"),
+                        subtitle = resolveSubtitle("default_channel", defaultChannelLabel),
+                        pillText = if (maint) "Maint" else "Change",
+                        pillColor = if (maint) AmberSim2 else CyanSip,
+                        modifier = mod.testTag("tile_default_channel"),
+                        onClick = { launchFeature("default_channel", "Default Calling Channel") { showDefaultChannelDialog = true } }
+                    )
+                }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SettingsSwitchGridTile(
-                    icon = Icons.Rounded.Sync,
-                    badgeColor = CyanSip,
-                    title = "Background SIP",
-                    subtitle = "Incoming SIP alerts",
-                    checked = state.backgroundServiceEnabled,
-                    onCheckedChange = onToggleBackgroundService,
-                    modifier = Modifier.weight(1f)
-                )
-                SettingsSwitchGridTile(
-                    icon = Icons.Rounded.Dialpad,
-                    badgeColor = IndigoAccent,
-                    title = "Dialpad Tones",
-                    subtitle = "Keypad DTMF sound",
-                    checked = state.dialpadTonesEnabled,
-                    onCheckedChange = onToggleDialpadTones,
-                    modifier = Modifier.weight(1f)
-                )
+            if (isFeatureEnabled("default_dialer")) {
+                add { mod ->
+                    val maint = isFeatureMaint("default_dialer")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.PhoneAndroid,
+                        badgeColor = if (maint) AmberSim2 else IndigoAccent,
+                        title = resolveTitle("default_dialer", "Default Dialer"),
+                        subtitle = resolveSubtitle("default_dialer", if (state.isDefaultDialer) "Active Phone App" else "Set as default dialer"),
+                        pillText = if (maint) "Maint" else if (state.isDefaultDialer) "Active" else "Set Now",
+                        pillColor = if (maint) AmberSim2 else if (state.isDefaultDialer) EmeraldCall else IndigoAccent,
+                        modifier = mod.testTag("tile_default_dialer"),
+                        onClick = { launchFeature("default_dialer", "Default Phone App") { onRequestDefaultDialer() } }
+                    )
+                }
+            }
+            if (isFeatureEnabled("battery_saver")) {
+                add { mod ->
+                    val maint = isFeatureMaint("battery_saver")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.BatteryChargingFull,
+                        badgeColor = AmberSim2,
+                        title = resolveTitle("battery_saver", "Battery Saver"),
+                        subtitle = resolveSubtitle("battery_saver", if (state.isIgnoringBatteryOpt) "Unrestricted SIP" else "Allow background run"),
+                        pillText = if (maint) "Maint" else if (state.isIgnoringBatteryOpt) "Allowed" else "Fix",
+                        pillColor = if (maint) AmberSim2 else if (state.isIgnoringBatteryOpt) EmeraldCall else AmberSim2,
+                        modifier = mod.testTag("tile_battery_saver"),
+                        onClick = { launchFeature("battery_saver", "Battery Saver") { onRequestBatteryOptimization() } }
+                    )
+                }
+            }
+            if (isFeatureEnabled("background_sip")) {
+                add { mod ->
+                    val maint = isFeatureMaint("background_sip")
+                    SettingsSwitchGridTile(
+                        icon = Icons.Rounded.Sync,
+                        badgeColor = if (maint) AmberSim2 else CyanSip,
+                        title = resolveTitle("background_sip", "Background SIP"),
+                        subtitle = resolveSubtitle("background_sip", "Incoming SIP alerts"),
+                        checked = state.backgroundServiceEnabled,
+                        isMaintenance = maint,
+                        onCheckedChange = { enabled ->
+                            launchFeature("background_sip", "Run SIP in Background") {
+                                onToggleBackgroundService(enabled)
+                            }
+                        },
+                        modifier = mod.testTag("tile_background_sip")
+                    )
+                }
+            }
+            if (isFeatureEnabled("dialpad_tones")) {
+                add { mod ->
+                    val maint = isFeatureMaint("dialpad_tones")
+                    SettingsSwitchGridTile(
+                        icon = Icons.Rounded.Dialpad,
+                        badgeColor = if (maint) AmberSim2 else IndigoAccent,
+                        title = resolveTitle("dialpad_tones", "Dialpad Tones"),
+                        subtitle = resolveSubtitle("dialpad_tones", "Keypad DTMF sound"),
+                        checked = state.dialpadTonesEnabled,
+                        isMaintenance = maint,
+                        onCheckedChange = { enabled ->
+                            launchFeature("dialpad_tones", "Dialpad Tones") {
+                                onToggleDialpadTones(enabled)
+                            }
+                        },
+                        modifier = mod.testTag("tile_dialpad_tones")
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Call Recording & Updates Grid (2 Columns)
-        SettingsGroupTitle("Recording, Diagnostics & Updates")
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SettingsSwitchGridTile(
-                    icon = Icons.Rounded.FiberManualRecord,
-                    badgeColor = CrimsonAlert,
-                    title = "Auto Recording",
-                    subtitle = "Save call voice",
-                    checked = state.autoRecordEnabled,
-                    onCheckedChange = onToggleAutoRecord,
-                    modifier = Modifier.weight(1f)
-                )
-                if (isFeatureEnabled("recordings_vault")) {
-                    val recMaint = isFeatureMaint("recordings_vault")
-                    SettingsGridTile(
-                        icon = Icons.Rounded.GraphicEq,
-                        badgeColor = if (recMaint) AmberSim2 else EmeraldCall,
-                        title = resolveTitle("recordings_vault", "Recordings Vault"),
-                        subtitle = resolveSubtitle("recordings_vault", "Play, Share & Drive"),
-                        pillText = if (recMaint) "Maint" else "${state.recordings.size} files",
-                        pillColor = if (recMaint) AmberSim2 else EmeraldCall,
-                        modifier = Modifier.weight(1f),
-                        onClick = { launchFeature("recordings_vault", "Recordings Vault") { showRecordingsSheet = true } }
-                    )
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
+        if (simRoutingRenderers.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(20.dp))
+            SettingsGroupTitle("SIM Routing & Calling Grid")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                simRoutingRenderers.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { renderer -> renderer(Modifier.weight(1f)) }
+                        if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SettingsGridTile(
-                    icon = Icons.Rounded.SystemUpdate,
-                    badgeColor = if (state.updateAvailable) EmeraldCall else GoogleBlue,
-                    title = if (state.updateAvailable) "Update Ready" else "App Version",
-                    subtitle = if (state.updateAvailable && state.updateVersionName.isNotBlank()) {
+        // Call Recording, Diagnostics & Updates Grid (2 Columns - All Admin Controlled)
+        val systemToolRenderers: List<@Composable (Modifier) -> Unit> = buildList {
+            if (isFeatureEnabled("auto_recording")) {
+                add { mod ->
+                    val maint = isFeatureMaint("auto_recording")
+                    SettingsSwitchGridTile(
+                        icon = Icons.Rounded.FiberManualRecord,
+                        badgeColor = if (maint) AmberSim2 else CrimsonAlert,
+                        title = resolveTitle("auto_recording", "Auto Recording"),
+                        subtitle = resolveSubtitle("auto_recording", "Save call voice"),
+                        checked = state.autoRecordEnabled,
+                        isMaintenance = maint,
+                        onCheckedChange = { enabled ->
+                            launchFeature("auto_recording", "Auto-Record All Calls") {
+                                onToggleAutoRecord(enabled)
+                            }
+                        },
+                        modifier = mod.testTag("tile_auto_recording")
+                    )
+                }
+            }
+            if (isFeatureEnabled("recordings_vault")) {
+                add { mod ->
+                    val maint = isFeatureMaint("recordings_vault")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.GraphicEq,
+                        badgeColor = if (maint) AmberSim2 else EmeraldCall,
+                        title = resolveTitle("recordings_vault", "Recordings Vault"),
+                        subtitle = resolveSubtitle("recordings_vault", "Play, Share & Drive"),
+                        pillText = if (maint) "Maint" else "${state.recordings.size} files",
+                        pillColor = if (maint) AmberSim2 else EmeraldCall,
+                        modifier = mod.testTag("tile_recordings_vault"),
+                        onClick = { launchFeature("recordings_vault", "Recordings Vault") { showRecordingsSheet = true } }
+                    )
+                }
+            }
+            if (isFeatureEnabled("app_version")) {
+                add { mod ->
+                    val maint = isFeatureMaint("app_version")
+                    val defaultTitle = if (state.updateAvailable) "Update Ready" else "App Version"
+                    val defaultSub = if (state.updateAvailable && state.updateVersionName.isNotBlank()) {
                         "v${state.updateVersionName} available"
                     } else {
                         "v${com.example.BuildConfig.VERSION_NAME}"
-                    },
-                    pillText = when {
-                        state.isCheckingRemoteStatus -> "Checking"
-                        state.updateAvailable -> "Update Now"
-                        else -> "Check"
-                    },
-                    pillColor = if (state.updateAvailable) EmeraldCall else GoogleBlue,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        if (state.updateAvailable) onUpdateNow() else onCheckForUpdates()
                     }
-                )
-                SettingsGridTile(
-                    icon = Icons.Rounded.Analytics,
-                    badgeColor = CobaltPrimary,
-                    title = "Call Summary",
-                    subtitle = "Connected: ${state.totalConnectedCalls} • Failed: ${state.totalFailedCalls}",
-                    pillText = if (state.networkOnline) "Online" else "Offline",
-                    pillColor = if (state.networkOnline) EmeraldCall else CrimsonAlert,
-                    modifier = Modifier.weight(1f),
-                    onClick = onCheckForUpdates
+                    SettingsGridTile(
+                        icon = Icons.Rounded.SystemUpdate,
+                        badgeColor = if (maint) AmberSim2 else if (state.updateAvailable) EmeraldCall else GoogleBlue,
+                        title = resolveTitle("app_version", defaultTitle),
+                        subtitle = resolveSubtitle("app_version", defaultSub),
+                        pillText = when {
+                            maint -> "Maint"
+                            state.isCheckingRemoteStatus -> "Checking"
+                            state.updateAvailable -> "Update Now"
+                            else -> "Check"
+                        },
+                        pillColor = if (maint) AmberSim2 else if (state.updateAvailable) EmeraldCall else GoogleBlue,
+                        modifier = mod.testTag("tile_app_version"),
+                        onClick = {
+                            launchFeature("app_version", "App Version & Updates") {
+                                if (state.updateAvailable) onUpdateNow() else onCheckForUpdates()
+                            }
+                        }
+                    )
+                }
+            }
+            if (isFeatureEnabled("call_summary")) {
+                add { mod ->
+                    val maint = isFeatureMaint("call_summary")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.Analytics,
+                        badgeColor = if (maint) AmberSim2 else CobaltPrimary,
+                        title = resolveTitle("call_summary", "Call Summary"),
+                        subtitle = resolveSubtitle(
+                            "call_summary",
+                            "Connected: ${state.totalConnectedCalls} • Failed: ${state.totalFailedCalls}"
+                        ),
+                        pillText = if (maint) "Maint" else if (state.networkOnline) "Online" else "Offline",
+                        pillColor = if (maint) AmberSim2 else if (state.networkOnline) EmeraldCall else CrimsonAlert,
+                        modifier = mod.testTag("tile_call_summary"),
+                        onClick = { launchFeature("call_summary", "Call Summary Reports") { onCheckForUpdates() } }
+                    )
+                }
+            }
+            if (isFeatureEnabled("voip_diagnostics")) {
+                add { mod ->
+                    val maint = isFeatureMaint("voip_diagnostics")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.NetworkCheck,
+                        badgeColor = if (maint) AmberSim2 else CyanSip,
+                        title = resolveTitle("voip_diagnostics", "VoIP Diagnostics"),
+                        subtitle = resolveSubtitle("voip_diagnostics", "Test SIP connection & ping"),
+                        pillText = if (maint) "Maint" else "Run Test",
+                        pillColor = if (maint) AmberSim2 else CyanSip,
+                        modifier = mod.testTag("tile_voip_diagnostics"),
+                        onClick = {
+                            launchFeature("voip_diagnostics", "VoIP Diagnostics") {
+                                showDiagnosticsDialog = true
+                            }
+                        }
+                    )
+                }
+            }
+            if (isFeatureEnabled("install_guide")) {
+                add { mod ->
+                    val maint = isFeatureMaint("install_guide")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.Security,
+                        badgeColor = if (maint) AmberSim2 else EmeraldCall,
+                        title = resolveTitle("install_guide", "Safe Install Guide"),
+                        subtitle = resolveSubtitle("install_guide", "Bypass Play Protect warning"),
+                        pillText = if (maint) "Maint" else "Guide",
+                        pillColor = if (maint) AmberSim2 else EmeraldCall,
+                        modifier = mod.testTag("tile_install_guide"),
+                        onClick = {
+                            launchFeature("install_guide", "Safe Install Guide") {
+                                showInstallGuideDialog = true
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        if (systemToolRenderers.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(20.dp))
+            SettingsGroupTitle("Recording, Diagnostics & Updates")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                systemToolRenderers.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { renderer -> renderer(Modifier.weight(1f)) }
+                        if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        // Appearance Theme Grid (3 Columns - Admin Controlled)
+        if (isFeatureEnabled("theme_appearance")) {
+            val themeMaint = isFeatureMaint("theme_appearance")
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SettingsGroupTitle(resolveTitle("theme_appearance", "Theme Appearance"))
+                if (themeMaint) {
+                    StatusPill(text = "Maint", color = AmberSim2)
+                }
+            }
+            val themeSub = resolveSubtitle("theme_appearance", "")
+            if (themeSub.isNotBlank()) {
+                Text(
+                    text = themeSub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                listOf(
+                    Triple("System", Icons.Rounded.BrightnessAuto, IndigoAccent),
+                    Triple("Dark", Icons.Rounded.DarkMode, CobaltPrimary),
+                    Triple("Light", Icons.Rounded.LightMode, AmberSim2)
+                ).forEach { (mode, icon, accent) ->
+                    val selected = state.themePreference.equals(mode, ignoreCase = true)
+                    val tileAccent = if (themeMaint) AmberSim2 else accent
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 92.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .then(
+                                if (selected && !themeMaint) Modifier.border(2.dp, tileAccent, RoundedCornerShape(18.dp))
+                                else Modifier
+                            )
+                            .clickable {
+                                launchFeature("theme_appearance", "Theme & Appearance") {
+                                    onSelectTheme(mode)
+                                }
+                            },
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (selected && !themeMaint) tileAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            SquircleBadge(icon = icon, color = tileAccent)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = mode,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected && !themeMaint) tileAccent else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
-            if (isFeatureEnabled("voip_diagnostics") || isFeatureEnabled("install_guide")) {
-                Spacer(modifier = Modifier.height(10.dp))
+        // Permissions Grid (3 Columns - Admin Controlled)
+        if (isFeatureEnabled("app_permissions")) {
+            val permMaint = isFeatureMaint("app_permissions")
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SettingsGroupTitle(resolveTitle("app_permissions", "App Permissions Grid"))
+                if (permMaint) {
+                    StatusPill(text = "Maint", color = AmberSim2)
+                }
+            }
+            val permSub = resolveSubtitle("app_permissions", "")
+            if (permSub.isNotBlank()) {
+                Text(
+                    text = permSub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
+                )
+            }
+            val onPermClick: () -> Unit = {
+                launchFeature("app_permissions", "App Permissions") {
+                    onRequestAllPermissions()
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (isFeatureEnabled("voip_diagnostics")) {
-                        val diagMaint = isFeatureMaint("voip_diagnostics")
-                        SettingsGridTile(
-                            icon = Icons.Rounded.NetworkCheck,
-                            badgeColor = if (diagMaint) AmberSim2 else CyanSip,
-                            title = resolveTitle("voip_diagnostics", "VoIP Diagnostics"),
-                            subtitle = resolveSubtitle("voip_diagnostics", "Test SIP connection & ping"),
-                            pillText = if (diagMaint) "Maint" else "Run Test",
-                            pillColor = if (diagMaint) AmberSim2 else CyanSip,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                launchFeature("voip_diagnostics", "VoIP Diagnostics") {
-                                    showDiagnosticsDialog = true
-                                }
-                            }
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                    if (isFeatureEnabled("install_guide")) {
-                        val guideMaint = isFeatureMaint("install_guide")
-                        SettingsGridTile(
-                            icon = Icons.Rounded.Security,
-                            badgeColor = if (guideMaint) AmberSim2 else EmeraldCall,
-                            title = resolveTitle("install_guide", "Safe Install Guide"),
-                            subtitle = resolveSubtitle("install_guide", "Bypass Play Protect warning"),
-                            pillText = if (guideMaint) "Maint" else "Guide",
-                            pillColor = if (guideMaint) AmberSim2 else EmeraldCall,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                launchFeature("install_guide", "Safe Install Guide") {
-                                    showInstallGuideDialog = true
-                                }
-                            }
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
+                    PermissionGridTile(Icons.Rounded.Phone, "Phone & SIM", state.hasPhonePermission, onPermClick, Modifier.weight(1f), permMaint)
+                    PermissionGridTile(Icons.Rounded.Contacts, "Contacts", state.hasContactsPermission && state.hasWriteContactsPermission, onPermClick, Modifier.weight(1f), permMaint)
+                    PermissionGridTile(Icons.Rounded.Sms, "SIM SMS", state.hasSmsPermission, onPermClick, Modifier.weight(1f), permMaint)
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Appearance Theme Grid (3 Columns)
-        SettingsGroupTitle("Theme Appearance")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            listOf(
-                Triple("System", Icons.Rounded.BrightnessAuto, IndigoAccent),
-                Triple("Dark", Icons.Rounded.DarkMode, CobaltPrimary),
-                Triple("Light", Icons.Rounded.LightMode, AmberSim2)
-            ).forEach { (mode, icon, accent) ->
-                val selected = state.themePreference.equals(mode, ignoreCase = true)
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 92.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .then(
-                            if (selected) Modifier.border(2.dp, accent, RoundedCornerShape(18.dp))
-                            else Modifier
-                        )
-                        .clickable { onSelectTheme(mode) },
-                    shape = RoundedCornerShape(18.dp),
-                    color = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp, horizontal = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        SquircleBadge(icon = icon, color = accent)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = mode,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = if (selected) accent else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    PermissionGridTile(Icons.Rounded.Mic, "Microphone", state.hasAudioPermission, onPermClick, Modifier.weight(1f), permMaint)
+                    PermissionGridTile(Icons.Rounded.Notifications, "Alerts", state.hasNotificationPermission, onPermClick, Modifier.weight(1f), permMaint)
+                    PermissionGridTile(Icons.Rounded.LocationOn, "Location", state.hasLocationPermission, onPermClick, Modifier.weight(1f), permMaint)
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Permissions Grid (3 Columns)
-        SettingsGroupTitle("App Permissions Grid")
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PermissionGridTile(Icons.Rounded.Phone, "Phone & SIM", state.hasPhonePermission, onRequestAllPermissions, Modifier.weight(1f))
-                PermissionGridTile(Icons.Rounded.Contacts, "Contacts", state.hasContactsPermission && state.hasWriteContactsPermission, onRequestAllPermissions, Modifier.weight(1f))
-                PermissionGridTile(Icons.Rounded.Sms, "SIM SMS", state.hasSmsPermission, onRequestAllPermissions, Modifier.weight(1f))
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PermissionGridTile(Icons.Rounded.Mic, "Microphone", state.hasAudioPermission, onRequestAllPermissions, Modifier.weight(1f))
-                PermissionGridTile(Icons.Rounded.Notifications, "Alerts", state.hasNotificationPermission, onRequestAllPermissions, Modifier.weight(1f))
-                PermissionGridTile(Icons.Rounded.LocationOn, "Location", state.hasLocationPermission, onRequestAllPermissions, Modifier.weight(1f))
             }
         }
 
@@ -1246,6 +1389,7 @@ fun SettingsScreen(
             onStartPolling = onStartChatPolling,
             onStopPolling = onStopChatPolling,
             onRefreshChat = onRefreshLiveChat,
+            onClearChatError = onClearLiveChatError,
             onSendMessage = onSendLiveChat,
             onOpenAttachment = onOpenDynamicUrl,
             onDismiss = { showLiveChatSheet = false }
@@ -1374,6 +1518,7 @@ private fun SettingsSwitchGridTile(
     title: String,
     subtitle: String,
     checked: Boolean,
+    isMaintenance: Boolean = false,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1397,7 +1542,11 @@ private fun SettingsSwitchGridTile(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SquircleBadge(icon, badgeColor)
-                Switch(checked = checked, onCheckedChange = onCheckedChange)
+                if (isMaintenance) {
+                    StatusPill(text = "Maint", color = AmberSim2)
+                } else {
+                    Switch(checked = checked, onCheckedChange = onCheckedChange)
+                }
             }
             Text(
                 text = title,
@@ -1423,14 +1572,19 @@ private fun PermissionGridTile(
     title: String,
     granted: Boolean,
     onGrant: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isMaintenance: Boolean = false
 ) {
-    val accent = if (granted) EmeraldCall else AmberSim2
+    val accent = when {
+        isMaintenance -> AmberSim2
+        granted -> EmeraldCall
+        else -> AmberSim2
+    }
     Surface(
         modifier = modifier
             .defaultMinSize(minHeight = 98.dp)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(enabled = !granted, onClick = onGrant),
+            .clickable(enabled = isMaintenance || !granted, onClick = onGrant),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface
     ) {
@@ -1452,7 +1606,11 @@ private fun PermissionGridTile(
             )
             Spacer(modifier = Modifier.height(4.dp))
             StatusPill(
-                text = if (granted) "Allowed" else "Allow",
+                text = when {
+                    isMaintenance -> "Maint"
+                    granted -> "Allowed"
+                    else -> "Allow"
+                },
                 color = accent
             )
         }
