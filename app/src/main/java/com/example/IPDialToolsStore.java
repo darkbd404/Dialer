@@ -322,5 +322,44 @@ public final class IPDialToolsStore {
         return c == null ? "" : p(c).getString("last_reported_sip_login_hash", "");
     }
 
+    // ---------------- Notification Bell Inbox Cache & Read Cursor ----------------
+
+    public static synchronized void setCachedNotificationsJson(Context c, String jsonStr) {
+        if (c == null) return;
+        String safe = (jsonStr != null && jsonStr.trim().startsWith("[")) ? jsonStr.trim() : "[]";
+        p(c).edit().putString("notifications_inbox_cache", safe).apply();
+    }
+
+    public static synchronized JSONArray getCachedNotificationsJson(Context c) {
+        if (c == null) return new JSONArray();
+        try {
+            String raw = p(c).getString("notifications_inbox_cache", "[]");
+            return raw.trim().startsWith("[") ? new JSONArray(raw) : new JSONArray();
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static void setLastReadInboxNotifId(Context c, int id) {
+        if (c == null) return;
+        int cur = getLastReadInboxNotifId(c);
+        if (id > cur) {
+            p(c).edit().putInt("last_read_inbox_notif_id", id).apply();
+        }
+    }
+
+    public static int getLastReadInboxNotifId(Context c) {
+        return c == null ? 0 : Math.max(0, p(c).getInt("last_read_inbox_notif_id", 0));
+    }
+
+    public static void setAcknowledgedUpdateTag(Context c, String versionTag) {
+        if (c == null) return;
+        p(c).edit().putString("acknowledged_update_tag", versionTag == null ? "" : versionTag.trim()).apply();
+    }
+
+    public static String getAcknowledgedUpdateTag(Context c) {
+        return c == null ? "" : p(c).getString("acknowledged_update_tag", "");
+    }
+
     private IPDialToolsStore() {}
 }

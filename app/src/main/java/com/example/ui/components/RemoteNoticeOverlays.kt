@@ -17,10 +17,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -48,7 +52,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.DialerUiState
+import com.example.formatTimestampShort
+import com.example.isFeatureEnabled
+import com.example.isFeatureMaint
 import com.example.ui.theme.AmberSim2
+import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.EmeraldCall
 import com.example.ui.theme.GoogleBlue
 import kotlinx.coroutines.delay
@@ -957,3 +965,696 @@ fun AppUpdateDialog(
         } else null
     )
 }
+
+@Composable
+fun TopAppNotificationHeader(
+    state: DialerUiState,
+    currentTabTitle: String,
+    onOpenInbox: () -> Unit,
+    onRefreshStatus: () -> Unit
+) {
+    val bellVisible = state.isFeatureEnabled("notification_bell")
+    val bellMaint = state.isFeatureMaint("notification_bell")
+    val statusDotColor = when {
+        !state.networkOnline -> CrimsonAlert
+        state.maintenanceActive -> AmberSim2
+        state.sipRegistered -> EmeraldCall
+        state.isSipConnecting -> AmberSim2
+        else -> GoogleBlue
+    }
+    val statusLabel = when {
+        !state.networkOnline -> "Offline"
+        state.maintenanceActive -> "Maintenance Notice"
+        state.sipRegistered -> "SIP Online"
+        else -> currentTabTitle
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("top_notification_header"),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Salam Caller",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = statusDotColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = statusDotColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (state.updateAvailable && bellVisible) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenInbox)
+                            .testTag("top_update_pill"),
+                        shape = CircleShape,
+                        color = EmeraldCall.copy(alpha = 0.16f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = EmeraldCall,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (state.updateVersionName.isNotBlank()) "v${state.updateVersionName}" else "Update",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = EmeraldCall,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (bellVisible) {
+                    IconButton(
+                        onClick = onOpenInbox,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("notification_bell_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                when {
+                                    bellMaint -> Badge(containerColor = AmberSim2) {
+                                        Text("!", color = Color.White)
+                                    }
+                                    state.unreadInboxCount > 0 -> Badge(
+                                        containerColor = MaterialTheme.colorScheme.error
+                                    ) {
+                                        Text(
+                                            text = if (state.unreadInboxCount > 9) "9+" else state.unreadInboxCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (state.unreadInboxCount > 0 || state.updateAvailable || state.maintenanceActive) {
+                                    Icons.Rounded.NotificationsActive
+                                } else {
+                                    Icons.Rounded.NotificationsNone
+                                },
+                                contentDescription = "Notifications & Updates",
+                                tint = if (bellMaint) AmberSim2
+                                else if (state.unreadInboxCount > 0) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    IconButton(
+                        onClick = onRefreshStatus,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("top_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh status",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NotificationCenterSheet(
+    state: DialerUiState,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onUpdateNow: () -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.testTag("notification_inbox_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Notifications & Updates",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Updates, new features & announcements",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !state.isCheckingRemoteStatus,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("inbox_refresh_button")
+                ) {
+                    if (state.isCheckingRemoteStatus) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh notifications",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("inbox_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close notifications",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            val hasAnything = state.updateAvailable ||
+                (state.maintenanceActive && !state.maintenanceBlocking) ||
+                state.notificationsHistory.isNotEmpty()
+
+            if (!hasAnything) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 34.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsNone,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Text(
+                            text = "All Caught Up",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "New app updates, features, and announcements will appear here without interrupting your calls.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 500.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp)
+                ) {
+                    if (state.updateAvailable) {
+                        item(key = "inbox_update_card") {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, EmeraldCall.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                                    .testTag("inbox_update_card"),
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(EmeraldCall.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = EmeraldCall,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = state.updateTitle.ifBlank { "New Update Available" },
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            if (state.updateVersionName.isNotBlank()) {
+                                                Text(
+                                                    text = "Version ${state.updateVersionName}",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = EmeraldCall
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = EmeraldCall.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = if (state.updateForce) "REQUIRED" else "UPDATE",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = EmeraldCall,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (state.updateMessage.isNotBlank()) {
+                                        Text(
+                                            text = state.updateMessage,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    if (state.updateUntilTs > 0L) {
+                                        LiveClockAndCountdownCard(
+                                            untilTimestampSec = state.updateUntilTs,
+                                            accentColor = GoogleBlue,
+                                            etaLabel = if (state.updateVersionName.isNotBlank()) "Release v${state.updateVersionName}" else "",
+                                            countdownTitle = "Update Schedule"
+                                        )
+                                    }
+
+                                    if (state.isDownloadingUpdate) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = state.updateDownloadStatus.ifBlank { "Downloading update..." },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = GoogleBlue
+                                            )
+                                            if (state.updateDownloadProgress >= 0f) {
+                                                LinearProgressIndicator(
+                                                    progress = { state.updateDownloadProgress.coerceIn(0f, 1f) },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(6.dp)
+                                                        .clip(CircleShape),
+                                                    color = EmeraldCall
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(6.dp)
+                                                        .clip(CircleShape),
+                                                    color = EmeraldCall
+                                                )
+                                            }
+                                        }
+                                    } else if (state.updateDownloadError.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = state.updateDownloadError,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Button(
+                                        onClick = onUpdateNow,
+                                        enabled = !state.isDownloadingUpdate,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("inbox_update_now_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            when {
+                                                state.isDownloadingUpdate -> "Downloading..."
+                                                state.updateDownloadError.isNotBlank() -> "Retry Install"
+                                                else -> "Install Update Now"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.maintenanceActive && !state.maintenanceBlocking) {
+                        item(key = "inbox_maintenance_card") {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, AmberSim2.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                                    .testTag("inbox_maintenance_card"),
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(AmberSim2.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Engineering,
+                                                contentDescription = null,
+                                                tint = AmberSim2,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = state.maintenanceTitle.ifBlank { "Service Maintenance" },
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Notice",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AmberSim2
+                                            )
+                                        }
+                                    }
+                                    if (state.maintenanceMessage.isNotBlank()) {
+                                        Text(
+                                            text = state.maintenanceMessage,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    LiveClockAndCountdownCard(
+                                        untilTimestampSec = state.maintenanceUntilTs,
+                                        accentColor = AmberSim2,
+                                        etaLabel = state.maintenanceEta,
+                                        countdownTitle = "Maintenance Countdown"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    items(state.notificationsHistory, key = { "notif_${it.id}" }) { item ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("inbox_notification_item_${item.id}"),
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (item.isActive) MaterialTheme.colorScheme.primaryContainer
+                                                    else MaterialTheme.colorScheme.surfaceVariant
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Campaign,
+                                                contentDescription = null,
+                                                tint = if (item.isActive) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = item.title.ifBlank { "Announcement" },
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                    }
+                                    if (item.isActive) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = "ACTIVE",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (item.message.isNotBlank()) {
+                                    Text(
+                                        text = item.message,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    val tsMs = if (item.createdAt in 1L..9_999_999_999L) item.createdAt * 1000L else item.createdAt
+                                    Text(
+                                        text = if (tsMs > 0L) formatTimestampShort(tsMs) else "Announcement",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    if (item.actionUrl.isNotBlank()) {
+                                        FilledTonalButton(
+                                            onClick = { onOpenUrl(item.actionUrl) },
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("inbox_action_link_${item.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Open Link")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TabMaintenancePlaceholder(
+    title: String,
+    message: String,
+    isRefreshing: Boolean,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp)
+            .testTag("tab_maintenance_placeholder"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 420.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                AnimatedStatusOrb(
+                    icon = Icons.Rounded.Engineering,
+                    accentColor = AmberSim2,
+                    size = 82.dp,
+                    spinIcon = true
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = onRetry,
+                    enabled = !isRefreshing,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("tab_maintenance_refresh_button")
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Checking...")
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Refresh Status")
+                    }
+                }
+            }
+        }
+    }
+}
+

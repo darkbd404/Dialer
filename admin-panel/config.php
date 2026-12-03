@@ -275,38 +275,61 @@ function init_schema(PDO $pdo): void
     }
 }
 
+function feature_control_catalog(): array
+{
+    return [
+        // 1. Bottom Navigation Tabs
+        'tab_recents' => ['label' => 'History / Recents Tab', 'category' => 'tabs', 'icon' => 'clock', 'color' => 'var(--blue)'],
+        'tab_contacts' => ['label' => 'Contacts Tab', 'category' => 'tabs', 'icon' => 'contacts', 'color' => 'var(--emerald)'],
+        'tab_dialpad' => ['label' => 'Dialpad Tab', 'category' => 'tabs', 'icon' => 'dialpad', 'color' => 'var(--indigo)'],
+        'tab_messages' => ['label' => 'Messages Tab', 'category' => 'tabs', 'icon' => 'message', 'color' => 'var(--cyan)'],
+        'tab_settings' => ['label' => 'Settings Tab', 'category' => 'tabs', 'icon' => 'sliders', 'color' => 'var(--cobalt)'],
+
+        // 2. Dialpad, History, Contacts & Messages Sub-Functions
+        'dialpad_balance_bar' => ['label' => 'Dialpad SIP Balance Show Bar', 'category' => 'screens', 'icon' => 'wallet', 'color' => 'var(--emerald)'],
+        'dialpad_quick_actions' => ['label' => 'Dialpad Paste, Add Contact & Channel', 'category' => 'screens', 'icon' => 'dialpad', 'color' => 'var(--blue)'],
+        'history_clear' => ['label' => 'History Clear Button', 'category' => 'screens', 'icon' => 'trash', 'color' => 'var(--crimson)'],
+        'history_filters' => ['label' => 'History Filter Chips (SIM/SIP/Missed)', 'category' => 'screens', 'icon' => 'list', 'color' => 'var(--indigo)'],
+        'contact_create' => ['label' => 'Create & Edit Contacts', 'category' => 'screens', 'icon' => 'user', 'color' => 'var(--emerald)'],
+        'messages_compose' => ['label' => 'Messages New Chat & Send', 'category' => 'screens', 'icon' => 'send', 'color' => 'var(--blue)'],
+        'notification_bell' => ['label' => 'Top Notification Bell & Inbox', 'category' => 'screens', 'icon' => 'bell', 'color' => 'var(--amber)'],
+
+        // 3. SIP Tools, Balance & Messaging Services
+        'sip_accounts' => ['label' => 'SIP Accounts & Caller IDs', 'category' => 'sip_tools', 'icon' => 'globe', 'color' => 'var(--blue)'],
+        'google_drive' => ['label' => 'Cloud Drive Sync', 'category' => 'sip_tools', 'icon' => 'refresh', 'color' => 'var(--cyan)'],
+        'live_chat_admin' => ['label' => 'Live Chat Admin', 'category' => 'sip_tools', 'icon' => 'message', 'color' => 'var(--emerald)'],
+        'sip_profile' => ['label' => 'SIP Profile', 'category' => 'sip_tools', 'icon' => 'user', 'color' => 'var(--indigo)'],
+        'balance_show' => ['label' => 'API to Balance Show', 'category' => 'sip_tools', 'icon' => 'wallet', 'color' => 'var(--emerald)'],
+        'balance_recharge' => ['label' => 'Balance Recharge', 'category' => 'sip_tools', 'icon' => 'card', 'color' => 'var(--amber)'],
+        'balance_transfer' => ['label' => 'SIP Balance Transfer', 'category' => 'sip_tools', 'icon' => 'send', 'color' => 'var(--cobalt)'],
+        'account_statement' => ['label' => 'Account Statement', 'category' => 'sip_tools', 'icon' => 'list', 'color' => 'var(--blue)'],
+        'blacklist' => ['label' => 'Blacklist', 'category' => 'sip_tools', 'icon' => 'shield', 'color' => 'var(--crimson)'],
+        'call_forwarding' => ['label' => 'Call Forwarding', 'category' => 'sip_tools', 'icon' => 'forward', 'color' => 'var(--indigo)'],
+
+        // 4. Calling, SIM, Recording & System Settings
+        'sim_slot_names' => ['label' => 'SIM Slot Names', 'category' => 'system', 'icon' => 'phone', 'color' => 'var(--emerald)'],
+        'default_channel' => ['label' => 'Default Calling Channel', 'category' => 'system', 'icon' => 'sliders', 'color' => 'var(--blue)'],
+        'default_dialer' => ['label' => 'Default Phone App', 'category' => 'system', 'icon' => 'phone', 'color' => 'var(--cobalt)'],
+        'battery_saver' => ['label' => 'Allow Running Without Battery Saver', 'category' => 'system', 'icon' => 'power', 'color' => 'var(--amber)'],
+        'background_sip' => ['label' => 'Run SIP in Background', 'category' => 'system', 'icon' => 'wifi', 'color' => 'var(--cyan)'],
+        'dialpad_tones' => ['label' => 'Dialpad Tones', 'category' => 'system', 'icon' => 'activity', 'color' => 'var(--indigo)'],
+        'auto_recording' => ['label' => 'Auto-Record All Calls', 'category' => 'system', 'icon' => 'activity', 'color' => 'var(--crimson)'],
+        'recordings_vault' => ['label' => 'Recordings Vault', 'category' => 'system', 'icon' => 'lock', 'color' => 'var(--amber)'],
+        'app_version' => ['label' => 'App Version & Updates', 'category' => 'system', 'icon' => 'download', 'color' => 'var(--emerald)'],
+        'call_summary' => ['label' => 'Call Summary Reports', 'category' => 'system', 'icon' => 'activity', 'color' => 'var(--blue)'],
+        'voip_diagnostics' => ['label' => 'VoIP Diagnostics', 'category' => 'system', 'icon' => 'wrench', 'color' => 'var(--cyan)'],
+        'install_guide' => ['label' => 'Safe Install Guide', 'category' => 'system', 'icon' => 'shield', 'color' => 'var(--emerald)'],
+        'theme_appearance' => ['label' => 'Theme & Appearance', 'category' => 'system', 'icon' => 'grid', 'color' => 'var(--indigo)'],
+        'app_permissions' => ['label' => 'App Permissions', 'category' => 'system', 'icon' => 'lock', 'color' => 'var(--blue)'],
+    ];
+}
+
 function default_feature_controls(): array
 {
-    $defs = [
-        'sip_accounts' => 'SIP Accounts & Caller IDs',
-        'google_drive' => 'Cloud Drive Sync',
-        'live_chat_admin' => 'Live Chat Admin',
-        'sip_profile' => 'SIP Profile',
-        'balance_show' => 'API to Balance Show',
-        'balance_recharge' => 'Balance Recharge',
-        'balance_transfer' => 'SIP Balance Transfer',
-        'account_statement' => 'Account Statement',
-        'blacklist' => 'Blacklist',
-        'call_forwarding' => 'Call Forwarding',
-        'sim_slot_names' => 'SIM Slot Names',
-        'default_channel' => 'Default Calling Channel',
-        'default_dialer' => 'Default Phone App',
-        'battery_saver' => 'Allow Running Without Battery Saver',
-        'background_sip' => 'Run SIP in Background',
-        'dialpad_tones' => 'Dialpad Tones',
-        'auto_recording' => 'Auto-Record All Calls',
-        'recordings_vault' => 'Recordings Vault',
-        'app_version' => 'App Version & Updates',
-        'call_summary' => 'Call Summary Reports',
-        'voip_diagnostics' => 'VoIP Diagnostics',
-        'install_guide' => 'Safe Install Guide',
-        'theme_appearance' => 'Theme & Appearance',
-        'app_permissions' => 'App Permissions',
-    ];
     $out = [];
-    foreach ($defs as $key => $label) {
+    foreach (feature_control_catalog() as $key => $meta) {
         $out[$key] = [
-            'label' => $label,
+            'label' => (string)$meta['label'],
             'enabled' => true,
             'maintenance' => false,
             'title' => '',

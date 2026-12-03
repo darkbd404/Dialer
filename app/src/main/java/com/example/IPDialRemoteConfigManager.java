@@ -14,6 +14,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -219,6 +221,31 @@ public final class IPDialRemoteConfigManager {
         }
     }
 
+    public static class NotificationHistoryItem {
+        public final int id;
+        public final String title;
+        public final String message;
+        public final String actionUrl;
+        public final boolean isActive;
+        public final long createdAt;
+
+        public NotificationHistoryItem(
+                int id,
+                String title,
+                String message,
+                String actionUrl,
+                boolean isActive,
+                long createdAt
+        ) {
+            this.id = id;
+            this.title = title == null ? "" : title.trim();
+            this.message = message == null ? "" : message.trim();
+            this.actionUrl = actionUrl == null ? "" : actionUrl.trim();
+            this.isActive = isActive;
+            this.createdAt = createdAt;
+        }
+    }
+
     public static class NotificationConfig {
         public final boolean enabled;
         public final int id;
@@ -226,6 +253,7 @@ public final class IPDialRemoteConfigManager {
         public final String message;
         public final String actionUrl;
         public final long createdAt;
+        public final List<NotificationHistoryItem> history;
 
         public NotificationConfig(
                 boolean enabled,
@@ -235,12 +263,27 @@ public final class IPDialRemoteConfigManager {
                 String actionUrl,
                 long createdAt
         ) {
+            this(enabled, id, title, message, actionUrl, createdAt, Collections.emptyList());
+        }
+
+        public NotificationConfig(
+                boolean enabled,
+                int id,
+                String title,
+                String message,
+                String actionUrl,
+                long createdAt,
+                List<NotificationHistoryItem> history
+        ) {
             this.enabled = enabled;
             this.id = id;
             this.title = title == null ? "" : title.trim();
             this.message = message == null ? "" : message.trim();
             this.actionUrl = actionUrl == null ? "" : actionUrl.trim();
             this.createdAt = createdAt;
+            this.history = history == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(history));
         }
     }
 
@@ -296,10 +339,32 @@ public final class IPDialRemoteConfigManager {
             String message = readFirstString(json, "", "message", "body", "text");
             String actionUrl = sanitizeHttpUrl(readFirstString(json, "", "action_url", "url", "link"));
             long createdAt = json.optLong("created_at", 0L);
-            if (!enabled || id <= 0 || (title.isEmpty() && message.isEmpty())) {
-                return new NotificationConfig(false, 0, "", "", "", 0L);
+
+            List<NotificationHistoryItem> history = new ArrayList<>();
+            JSONArray histArr = json.optJSONArray("history");
+            if (histArr != null) {
+                for (int i = 0; i < histArr.length(); i++) {
+                    JSONObject item = histArr.optJSONObject(i);
+                    if (item == null) continue;
+                    int hId = readInt(item, i + 1, "id", "notif_id");
+                    String hTitle = readFirstString(item, "", "title", "heading");
+                    String hMsg = readFirstString(item, "", "message", "body", "text");
+                    if (hTitle.isEmpty() && hMsg.isEmpty()) continue;
+                    String hUrl = sanitizeHttpUrl(readFirstString(item, "", "action_url", "url", "link"));
+                    boolean hActive = readFlag(item, false, "is_active", "active", "enabled");
+                    long hCreated = item.optLong("created_at", 0L);
+                    history.add(new NotificationHistoryItem(hId, hTitle, hMsg, hUrl, hActive, hCreated));
+                }
             }
-            return new NotificationConfig(true, id, title, message, actionUrl, createdAt);
+
+            boolean validActive = enabled && id > 0 && (!title.isEmpty() || !message.isEmpty());
+            if (history.isEmpty() && validActive) {
+                history.add(new NotificationHistoryItem(id, title, message, actionUrl, true, createdAt));
+            }
+            if (!validActive) {
+                return new NotificationConfig(false, 0, "", "", "", 0L, history);
+            }
+            return new NotificationConfig(true, id, title, message, actionUrl, createdAt, history);
         } catch (Exception e) {
             Log.w(TAG, "Notification JSON parse failed", e);
             return new NotificationConfig(false, 0, "", "", "", 0L);

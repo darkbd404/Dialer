@@ -175,12 +175,15 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "Settings",
+            text = resolveTitle("tab_settings", "Settings"),
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            text = "Manage SIP, SIM routing, Google Drive backup, permissions & developer info",
+            text = resolveSubtitle(
+                "tab_settings",
+                "Manage SIP, SIM routing, Google Drive backup, permissions & developer info"
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

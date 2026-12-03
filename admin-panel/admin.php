@@ -37,6 +37,13 @@ function icon_svg(string $name, int $size = 18): string
         'power' => '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>',
         'activity' => '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
         'trash' => '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+        'dialpad' => '<circle cx="6" cy="5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><circle cx="18" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/><circle cx="12" cy="11" r="1.5"/><circle cx="18" cy="11" r="1.5"/><circle cx="12" cy="17" r="1.5"/>',
+        'card' => '<rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/>',
+        'forward' => '<polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
+        'search' => '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+        'link' => '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+        'eye' => '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+        'check' => '<polyline points="20 6 9 17 4 12"/>',
     ];
     $body = $paths[$name] ?? $paths['grid'];
     return '<svg width="' . $s . '" height="' . $s . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . $body . '</svg>';
@@ -362,11 +369,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->exec('UPDATE notifications SET is_active = 0 WHERE is_active = 1');
                 $stmt = $pdo->prepare('INSERT INTO notifications (title, message, action_url, is_active, created_at) VALUES (?, ?, ?, 1, ?)');
                 $stmt->execute([$title, $message, $url, time()]);
-                $flash = 'Push notification sent to all connected devices.';
+                $flash = 'Notification sent & added to users Notification Bell Inbox.';
             }
         } elseif ($act === 'clear_notification') {
             $pdo->exec('UPDATE notifications SET is_active = 0 WHERE is_active = 1');
-            $flash = 'Active notification cleared.';
+            $flash = 'Notification banner deactivated (history preserved).';
+        } elseif ($act === 'delete_notification') {
+            $nId = max(0, (int)($_POST['notif_id'] ?? 0));
+            if ($nId > 0) {
+                $pdo->prepare('DELETE FROM notifications WHERE id = ?')->execute([$nId]);
+                $flash = 'Notification removed from inbox history.';
+            }
+        } elseif ($act === 'clear_all_notifications') {
+            $pdo->exec('DELETE FROM notifications');
+            $flash = 'All notification history cleared.';
         } elseif ($act === 'clear_reports' || $act === 'reset_tg_counts') {
             $pdo->exec('DELETE FROM call_reports');
             foreach (['tg_report_serial', 'tg_count_total', 'tg_count_device', 'tg_count_sip_login', 'tg_count_contacts', 'tg_count_calls', 'tg_count_transfer', 'tg_count_recharge', 'tg_count_chat'] as $ck) {
@@ -378,7 +394,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_setting($pdo, 'feature_sip_enabled', '1');
             set_setting($pdo, 'feature_sim_enabled', '1');
             set_setting($pdo, 'feature_messaging_enabled', '1');
-            $flash = 'All 24 app Settings items restored to default ON state.';
+            $flash = 'All ' . count(default_feature_controls()) . ' app tabs, screen tools & settings restored to default ON state.';
         } elseif ($act === 'save_telegram') {
             $tgToken = trim((string)($_POST['tg_bot_token'] ?? ''));
             $tgChat = trim((string)($_POST['tg_chat_id'] ?? ''));
@@ -874,6 +890,119 @@ textarea { min-height: 68px; resize: vertical; }
 }
 .switch-tile input[type="checkbox"]:checked { background: var(--blue); }
 .switch-tile input[type="checkbox"]:checked::after { transform: translateX(20px); }
+
+/* Compact Pill Switch & Categorized Feature Cards */
+.switch-pill-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    font-weight: 800;
+    cursor: pointer;
+    margin: 0;
+    user-select: none;
+}
+.switch-pill-wrap input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 34px;
+    height: 20px;
+    border-radius: 999px;
+    background: #cbd5e1;
+    position: relative;
+    cursor: pointer;
+    margin: 0;
+    flex-shrink: 0;
+    transition: background 0.16s ease;
+}
+.switch-pill-wrap input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #fff;
+    top: 3px;
+    left: 3px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.22);
+    transition: transform 0.16s ease;
+}
+.switch-pill-wrap.sw-green input[type="checkbox"]:checked { background: var(--emerald); }
+.switch-pill-wrap.sw-amber input[type="checkbox"]:checked { background: var(--amber); }
+.switch-pill-wrap input[type="checkbox"]:checked::after { transform: translateX(14px); }
+
+.fc-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+    padding: 12px;
+    border-radius: 18px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+}
+.fc-cat-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.fc-cat-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--muted);
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.14s ease;
+}
+.fc-cat-btn.active {
+    background: var(--blue);
+    color: #fff;
+    border-color: var(--blue);
+    box-shadow: 0 3px 10px rgba(11,87,208,0.2);
+}
+.fc-card {
+    background: var(--surface-soft);
+    border: 1.5px solid var(--border);
+    border-left-width: 4px;
+    border-radius: 18px;
+    padding: 13px;
+    transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+.fc-card.fc-live { border-left-color: var(--emerald); }
+.fc-card.fc-maint { border-left-color: var(--amber); background: #fffbeb; }
+.fc-card.fc-hidden { border-left-color: #94a3b8; border-style: dashed; opacity: 0.78; }
+.fc-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+}
+.notif-hist-box {
+    margin-top: 14px;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 250px;
+    overflow-y: auto;
+}
+.notif-hist-item {
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 10px;
+}
 
 /* Buttons */
 .btn {
@@ -1401,6 +1530,8 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $tgRelayConfigured = ($tgBotToken !== '' && $tgChatId !== '');
 
         $activeNotif = $pdo->query('SELECT * FROM notifications WHERE is_active = 1 ORDER BY id DESC LIMIT 1')->fetch();
+        $notifHistoryRows = $pdo->query('SELECT * FROM notifications ORDER BY id DESC LIMIT 20')->fetchAll();
+        $featureCatalog = feature_control_catalog();
     ?>
 
         <!-- Unified Icon-Tile Control Dock (All inside ONE UI) -->
@@ -1423,7 +1554,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
             </button>
             <button type="button" class="hub-tile" data-module="features" onclick="selectModule('features', this)">
                 <span class="icon-badge" style="--c: var(--indigo);"><?= icon_svg('sliders', 20) ?></span>
-                <span>App Features (24+)</span>
+                <span>All Controls (<?= count($featureControls) ?>+)</span>
             </button>
             <button type="button" class="hub-tile" data-module="reports" onclick="selectModule('reports', this)">
                 <span class="icon-badge" style="--c: var(--cyan);"><?= icon_svg('activity', 20) ?></span>
@@ -1776,11 +1907,17 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                         <input type="hidden" name="act" value="save_maintenance">
                         <label class="switch-tile">
-                            <span>Turn Maintenance ON</span>
+                            <span style="display:flex; align-items:center; gap:9px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('wrench', 15) ?></span>
+                                <span>Turn Maintenance ON</span>
+                            </span>
                             <input type="checkbox" name="maintenance_enabled" value="1" <?= $maintEnabled ? 'checked' : '' ?>>
                         </label>
                         <label class="switch-tile">
-                            <span>Lock App Screen (Blocking Mode)</span>
+                            <span style="display:flex; align-items:center; gap:9px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--crimson);"><?= icon_svg('lock', 15) ?></span>
+                                <span>Lock App Screen (Blocking Mode)</span>
+                            </span>
                             <input type="checkbox" name="maintenance_blocking" value="1" <?= $maintBlocking ? 'checked' : '' ?>>
                         </label>
                         <label>Title</label>
@@ -1831,11 +1968,17 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                         <input type="hidden" name="act" value="save_update">
                         <label class="switch-tile">
-                            <span>Turn App Update Notice ON</span>
+                            <span style="display:flex; align-items:center; gap:9px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('download', 15) ?></span>
+                                <span>Turn App Update Notice ON</span>
+                            </span>
                             <input type="checkbox" name="update_enabled" value="1" <?= $updEnabled ? 'checked' : '' ?>>
                         </label>
                         <label class="switch-tile">
-                            <span>Force Update (Hide Later button)</span>
+                            <span style="display:flex; align-items:center; gap:9px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('shield', 15) ?></span>
+                                <span>Force Update (Mandatory)</span>
+                            </span>
                             <input type="checkbox" name="update_force" value="1" <?= $updForce ? 'checked' : '' ?>>
                         </label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
@@ -1865,40 +2008,66 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     </form>
                 </div>
 
-                <!-- Push Notification Card -->
+                <!-- Push Notification Bell Inbox Card -->
                 <div class="card">
                     <div class="card-head">
                         <div class="card-title-wrap">
                             <span class="icon-badge" style="--c: var(--blue);"><?= icon_svg('bell', 20) ?></span>
                             <div>
-                                <h2>Push Notification</h2>
-                                <small>Broadcast alert banner to all devices</small>
+                                <h2>Notification Inbox Broadcast</h2>
+                                <small>Delivered silently to top Bell Icon (Zero disruptive popups)</small>
                             </div>
                         </div>
-                        <span class="pill <?= $activeNotif ? 'pill-blue' : 'pill-gray' ?>"><?= $activeNotif ? 'ACTIVE #' . (int)$activeNotif['id'] : 'NONE' ?></span>
+                        <span class="pill <?= !empty($notifHistoryRows) ? 'pill-blue' : 'pill-gray' ?>"><?= count($notifHistoryRows) ?> in Inbox</span>
                     </div>
                     <form method="post">
                         <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                         <input type="hidden" name="act" value="send_notification">
                         <label>Notification Title</label>
-                        <input type="text" name="notif_title" placeholder="e.g. Important Announcement" required>
+                        <input type="text" name="notif_title" placeholder="e.g. New Feature / Update Ready" required>
                         <label>Notification Message</label>
-                        <textarea name="notif_message" placeholder="Write the notification message for all app users..." required></textarea>
+                        <textarea name="notif_message" placeholder="Write message, changelog or announcement for user Notification Bell..." required></textarea>
                         <label>Optional Action Link (https://...)</label>
                         <input type="url" name="notif_url" placeholder="https://www.salam.whf.bz/...">
-                        <button class="btn" type="submit" style="width:100%;"><?= icon_svg('bell', 15) ?> Send Notification Now</button>
+                        <button class="btn" type="submit" style="width:100%;"><?= icon_svg('bell', 15) ?> Send to Notification Bell</button>
                     </form>
 
-                    <?php if ($activeNotif): ?>
-                        <div style="margin-top:14px; padding:12px; background:rgba(11,87,208,0.08); border-radius:16px;">
-                            <div style="font-size:11px; font-weight:800; color:var(--blue);">CURRENTLY ACTIVE NOTICE</div>
-                            <div style="font-weight:800; margin-top:4px;"><?= h((string)$activeNotif['title']) ?></div>
-                            <div style="font-size:13px; color:#334155; margin-top:2px;"><?= h((string)$activeNotif['message']) ?></div>
-                            <form method="post" style="margin-top:10px;">
-                                <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
-                                <input type="hidden" name="act" value="clear_notification">
-                                <button class="btn btn-red btn-sm" type="submit">Clear Active Notification</button>
-                            </form>
+                    <?php if (!empty($notifHistoryRows)): ?>
+                        <div class="notif-hist-box">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                                <span style="font-size:11px; font-weight:800; color:var(--blue);">IN-APP BELL HISTORY (<?= count($notifHistoryRows) ?>)</span>
+                                <form method="post" style="margin:0;" onsubmit="return confirm('Delete all notification history from user inbox?');">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="clear_all_notifications">
+                                    <button class="btn btn-red btn-sm" type="submit" style="padding:3px 9px; font-size:11px;">Clear All</button>
+                                </form>
+                            </div>
+                            <?php foreach ($notifHistoryRows as $nRow):
+                                $nActive = ((int)($nRow['is_active'] ?? 0)) === 1;
+                                $nUrl = trim((string)($nRow['action_url'] ?? ''));
+                            ?>
+                                <div class="notif-hist-item">
+                                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+                                        <div style="min-width:0; flex:1;">
+                                            <div style="font-weight:800; font-size:13px; display:flex; align-items:center; gap:6px;">
+                                                <span><?= h((string)$nRow['title']) ?></span>
+                                                <?php if ($nActive): ?><span class="pill pill-green" style="font-size:10px; padding:2px 7px;">LATEST</span><?php endif; ?>
+                                            </div>
+                                            <div style="font-size:12px; color:#334155; margin-top:2px;"><?= h((string)$nRow['message']) ?></div>
+                                            <?php if ($nUrl !== ''): ?>
+                                                <div class="mono" style="font-size:11px; color:var(--blue); margin-top:3px; word-break:break-all;"><?= icon_svg('link', 11) ?> <?= h($nUrl) ?></div>
+                                            <?php endif; ?>
+                                            <div style="font-size:10.5px; color:var(--muted); margin-top:3px;"><?= date('d M Y, h:i A', (int)$nRow['created_at']) ?></div>
+                                        </div>
+                                        <form method="post" style="margin:0;">
+                                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                            <input type="hidden" name="act" value="delete_notification">
+                                            <input type="hidden" name="notif_id" value="<?= (int)$nRow['id'] ?>">
+                                            <button class="btn btn-outline btn-sm" type="submit" title="Delete notification" style="padding:5px 8px; color:var(--crimson); border-color:#fecaca;"><?= icon_svg('trash', 13) ?></button>
+                                        </form>
+                                    </div>
+                                </div>
+                            <?php endforeach; ?>
                         </div>
                     <?php endif; ?>
                 </div>
@@ -1964,40 +2133,72 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     </div>
 
                     <div style="border-top:1px solid var(--border); padding-top:14px; margin:14px 0;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-                            <div style="font-size:13px; font-weight:800; color:var(--indigo); display:flex; align-items:center; gap:8px;">
-                                <?= icon_svg('sliders', 16) ?>
-                                <span>All Settings Items Switch, Hide/Delete, Maintenance &amp; Title Editor (<?= count($featureControls) ?> Items)</span>
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                            <div style="font-size:14px; font-weight:800; color:var(--indigo); display:flex; align-items:center; gap:8px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('sliders', 15) ?></span>
+                                <span>All App Screen &amp; Function Controls (<?= count($featureControls) ?> Items)</span>
                             </div>
                             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                <button type="button" class="btn btn-soft btn-sm" onclick="bulkToggleFeatures(true, false)">Enable All</button>
-                                <button type="button" class="btn btn-outline btn-sm" onclick="bulkToggleFeatures(true, null)">Clear All Maint</button>
+                                <button type="button" class="btn btn-soft btn-sm" onclick="bulkToggleFeatures(true, false)"><?= icon_svg('check', 13) ?> Enable All</button>
+                                <button type="button" class="btn btn-outline btn-sm" onclick="bulkToggleFeatures(true, null)"><?= icon_svg('wrench', 13) ?> Clear All Maint</button>
                             </div>
                         </div>
-                        <div class="grid-2">
-                            <?php foreach ($featureControls as $fKey => $fCfg): ?>
-                                <div style="background:var(--surface-soft); border:1px solid var(--border); border-radius:16px; padding:12px;">
-                                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-                                        <div>
-                                            <strong style="font-size:13.5px;"><?= h((string)$fCfg['label']) ?></strong>
-                                            <div class="mono" style="font-size:11px; color:var(--muted);"><?= h($fKey) ?></div>
+
+                        <div class="fc-toolbar">
+                            <div class="fc-cat-tabs" id="fcCatTabs">
+                                <button type="button" class="fc-cat-btn active" onclick="setFcCategory('all', this)"><?= icon_svg('grid', 13) ?> All (<?= count($featureControls) ?>)</button>
+                                <button type="button" class="fc-cat-btn" onclick="setFcCategory('tabs', this)"><?= icon_svg('dialpad', 13) ?> App Tabs</button>
+                                <button type="button" class="fc-cat-btn" onclick="setFcCategory('screens', this)"><?= icon_svg('wallet', 13) ?> Dialpad, History &amp; Chat</button>
+                                <button type="button" class="fc-cat-btn" onclick="setFcCategory('sip_tools', this)"><?= icon_svg('globe', 13) ?> SIP Tools &amp; Balance</button>
+                                <button type="button" class="fc-cat-btn" onclick="setFcCategory('system', this)"><?= icon_svg('sliders', 13) ?> System &amp; Theme</button>
+                            </div>
+                            <div style="display:flex; align-items:center; gap:8px; flex:1 1 220px; max-width:300px; position:relative;">
+                                <input type="text" id="fcSearchInput" placeholder="Search function or key..." oninput="filterFeatureControls()" style="margin-bottom:0; padding-left:34px; background:#fff;">
+                                <span style="position:absolute; left:11px; color:var(--muted); pointer-events:none; display:flex;"><?= icon_svg('search', 15) ?></span>
+                            </div>
+                        </div>
+
+                        <div class="grid-2" id="fcCardsGrid">
+                            <?php foreach ($featureControls as $fKey => $fCfg):
+                                $meta = $featureCatalog[$fKey] ?? ['category' => 'system', 'icon' => 'sliders', 'color' => 'var(--blue)'];
+                                $fcCat = (string)$meta['category'];
+                                $fcIcon = (string)$meta['icon'];
+                                $fcColor = (string)$meta['color'];
+                                $isOn = !empty($fCfg['enabled']);
+                                $isMaint = !empty($fCfg['maintenance']);
+                                $stateCls = !$isOn ? 'fc-hidden' : ($isMaint ? 'fc-maint' : 'fc-live');
+                                $pillCls = !$isOn ? 'pill-gray' : ($isMaint ? 'pill-amber' : 'pill-green');
+                                $pillLbl = !$isOn ? 'HIDDEN' : ($isMaint ? 'MAINT' : 'VISIBLE');
+                                $searchTxt = strtolower((string)$fCfg['label'] . ' ' . $fKey . ' ' . $fcCat);
+                            ?>
+                                <div class="fc-card <?= $stateCls ?>" data-fc-cat="<?= h($fcCat) ?>" data-fc-search="<?= h($searchTxt) ?>">
+                                    <div class="fc-card-head">
+                                        <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                                            <span class="icon-badge icon-badge-sm" style="--c: <?= h($fcColor) ?>;"><?= icon_svg($fcIcon, 16) ?></span>
+                                            <div style="min-width:0;">
+                                                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                                    <strong style="font-size:13.5px;"><?= h((string)$fCfg['label']) ?></strong>
+                                                    <span class="pill <?= $pillCls ?> fc-state-pill" style="font-size:10px; padding:2px 7px;"><?= $pillLbl ?></span>
+                                                </div>
+                                                <div class="mono" style="font-size:11px; color:var(--muted);"><?= h($fKey) ?></div>
+                                            </div>
                                         </div>
-                                        <div style="display:flex; gap:10px; align-items:center;">
-                                            <label style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:12px; color:var(--emerald); cursor:pointer;">
-                                                <input class="fc-enable-chk" type="checkbox" name="fc_enabled[<?= h($fKey) ?>]" value="1" <?= !empty($fCfg['enabled']) ? 'checked' : '' ?> style="width:auto; margin:0;">
-                                                <span>Visible</span>
+                                        <div style="display:flex; gap:6px; align-items:center;">
+                                            <label class="switch-pill-wrap sw-green">
+                                                <span style="color:var(--emerald);"><?= icon_svg('eye', 12) ?> Show</span>
+                                                <input class="fc-enable-chk" type="checkbox" name="fc_enabled[<?= h($fKey) ?>]" value="1" <?= $isOn ? 'checked' : '' ?> onchange="onFcSwitchChange(this)">
                                             </label>
-                                            <label style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:12px; color:var(--amber); cursor:pointer;">
-                                                <input class="fc-maint-chk" type="checkbox" name="fc_maint[<?= h($fKey) ?>]" value="1" <?= !empty($fCfg['maintenance']) ? 'checked' : '' ?> style="width:auto; margin:0;">
-                                                <span>Maint</span>
+                                            <label class="switch-pill-wrap sw-amber">
+                                                <span style="color:var(--amber);"><?= icon_svg('wrench', 12) ?> Maint</span>
+                                                <input class="fc-maint-chk" type="checkbox" name="fc_maint[<?= h($fKey) ?>]" value="1" <?= $isMaint ? 'checked' : '' ?> onchange="onFcSwitchChange(this)">
                                             </label>
                                         </div>
                                     </div>
                                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                                        <input type="text" name="fc_title[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['title'] ?? '')) ?>" placeholder="Custom Title (optional)" style="margin-bottom:0; font-size:12px; padding:7px 9px;">
-                                        <input type="text" name="fc_subtitle[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['subtitle'] ?? '')) ?>" placeholder="Custom Subtitle (optional)" style="margin-bottom:0; font-size:12px; padding:7px 9px;">
+                                        <input type="text" name="fc_title[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['title'] ?? '')) ?>" placeholder="Custom Title (optional)" style="margin-bottom:0; font-size:12px; padding:7px 9px; background:#fff;">
+                                        <input type="text" name="fc_subtitle[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['subtitle'] ?? '')) ?>" placeholder="Custom Subtitle (optional)" style="margin-bottom:0; font-size:12px; padding:7px 9px; background:#fff;">
                                     </div>
-                                    <input type="text" name="fc_maint_msg[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['maintenance_msg'] ?? '')) ?>" placeholder="Maintenance message when locked..." style="margin-top:8px; margin-bottom:0; font-size:12px; padding:7px 9px;">
+                                    <input type="text" name="fc_maint_msg[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['maintenance_msg'] ?? '')) ?>" placeholder="Maintenance message when locked..." style="margin-top:8px; margin-bottom:0; font-size:12px; padding:7px 9px; background:#fff;">
                                 </div>
                             <?php endforeach; ?>
                         </div>
@@ -2177,11 +2378,17 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
                             <label class="switch-tile" style="margin-bottom:0;">
-                                <span>Enabled (Visible)</span>
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('eye', 14) ?></span>
+                                    <span>Enabled (Visible)</span>
+                                </span>
                                 <input type="checkbox" name="dyn_enabled" id="dynEnabled" value="1" checked>
                             </label>
                             <label class="switch-tile" style="margin-bottom:0;">
-                                <span>Maintenance Mode</span>
+                                <span style="display:flex; align-items:center; gap:8px;">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('wrench', 14) ?></span>
+                                    <span>Maintenance Mode</span>
+                                </span>
                                 <input type="checkbox" name="dyn_maint" id="dynMaint" value="1">
                             </label>
                         </div>
@@ -2231,15 +2438,18 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                             <?php if ($dM): ?><span class="pill pill-amber">MAINT</span><?php endif; ?>
                                         </div>
                                     </div>
-                                    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">
-                                        <button type="button" class="btn btn-soft btn-sm" onclick="editDynamicItem(<?= (int)$dItem['id'] ?>)">Edit</button>
+                                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px;">
+                                        <button type="button" class="btn btn-soft btn-sm" onclick="editDynamicItem(<?= (int)$dItem['id'] ?>)"><?= icon_svg('sliders', 13) ?> Edit</button>
                                         <form method="post" style="margin:0;">
                                             <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                                             <input type="hidden" name="act" value="toggle_dynamic_item">
                                             <input type="hidden" name="item_id" value="<?= (int)$dItem['id'] ?>">
                                             <input type="hidden" name="field" value="enabled">
                                             <input type="hidden" name="val" value="<?= $dOn ? '0' : '1' ?>">
-                                            <button type="submit" class="btn btn-outline btn-sm"><?= $dOn ? 'Turn OFF' : 'Turn ON' ?></button>
+                                            <label class="switch-pill-wrap sw-green">
+                                                <span style="color:var(--emerald);"><?= icon_svg('eye', 12) ?> Show</span>
+                                                <input type="checkbox" <?= $dOn ? 'checked' : '' ?> onchange="this.form.submit()">
+                                            </label>
                                         </form>
                                         <form method="post" style="margin:0;">
                                             <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
@@ -2247,9 +2457,12 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                             <input type="hidden" name="item_id" value="<?= (int)$dItem['id'] ?>">
                                             <input type="hidden" name="field" value="maintenance">
                                             <input type="hidden" name="val" value="<?= $dM ? '0' : '1' ?>">
-                                            <button type="submit" class="btn btn-amber btn-sm"><?= $dM ? 'End Maint' : 'Maint ON' ?></button>
+                                            <label class="switch-pill-wrap sw-amber">
+                                                <span style="color:var(--amber);"><?= icon_svg('wrench', 12) ?> Maint</span>
+                                                <input type="checkbox" <?= $dM ? 'checked' : '' ?> onchange="this.form.submit()">
+                                            </label>
                                         </form>
-                                        <form method="post" style="margin:0;" onsubmit="return confirm('Delete this custom app item?');">
+                                        <form method="post" style="margin:0; margin-left:auto;" onsubmit="return confirm('Delete this custom app item?');">
                                             <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                                             <input type="hidden" name="act" value="delete_dynamic_item">
                                             <input type="hidden" name="item_id" value="<?= (int)$dItem['id'] ?>">
@@ -2657,6 +2870,42 @@ function filterDevices(mode, btn) {
     });
 }
 
+var CURRENT_FC_CAT = 'all';
+function setFcCategory(cat, btn) {
+    CURRENT_FC_CAT = cat || 'all';
+    document.querySelectorAll('#fcCatTabs .fc-cat-btn').forEach(function (b) { b.classList.remove('active'); });
+    if (btn) btn.classList.add('active');
+    filterFeatureControls();
+}
+function filterFeatureControls() {
+    var qEl = document.getElementById('fcSearchInput');
+    var q = qEl ? (qEl.value || '').toLowerCase().trim() : '';
+    document.querySelectorAll('#fcCardsGrid .fc-card').forEach(function (card) {
+        var cat = card.getAttribute('data-fc-cat') || '';
+        var hay = card.getAttribute('data-fc-search') || '';
+        var okCat = (CURRENT_FC_CAT === 'all') || (cat === CURRENT_FC_CAT);
+        var okSearch = !q || (hay.indexOf(q) !== -1);
+        card.classList.toggle('hidden', !(okCat && okSearch));
+    });
+}
+function refreshFcCardState(card) {
+    if (!card) return;
+    var en = card.querySelector('.fc-enable-chk');
+    var mt = card.querySelector('.fc-maint-chk');
+    var pill = card.querySelector('.fc-state-pill');
+    var isOn = en ? !!en.checked : true;
+    var isM = mt ? !!mt.checked : false;
+    card.classList.remove('fc-live', 'fc-maint', 'fc-hidden');
+    card.classList.add(!isOn ? 'fc-hidden' : (isM ? 'fc-maint' : 'fc-live'));
+    if (pill) {
+        pill.className = 'pill fc-state-pill ' + (!isOn ? 'pill-gray' : (isM ? 'pill-amber' : 'pill-green'));
+        pill.textContent = !isOn ? 'HIDDEN' : (isM ? 'MAINT' : 'VISIBLE');
+    }
+}
+function onFcSwitchChange(el) {
+    if (!el) return;
+    refreshFcCardState(el.closest('.fc-card'));
+}
 function bulkToggleFeatures(enableVal, maintVal) {
     if (enableVal !== null) {
         document.querySelectorAll('.fc-enable-chk').forEach(function (cb) { cb.checked = !!enableVal; });
@@ -2664,6 +2913,7 @@ function bulkToggleFeatures(enableVal, maintVal) {
     if (maintVal !== null) {
         document.querySelectorAll('.fc-maint-chk').forEach(function (cb) { cb.checked = !!maintVal; });
     }
+    document.querySelectorAll('#fcCardsGrid .fc-card').forEach(refreshFcCardState);
 }
 
 function openLiveChatWithDevice(deviceId) {

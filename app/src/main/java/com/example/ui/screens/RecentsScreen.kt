@@ -27,8 +27,13 @@ import androidx.compose.ui.unit.dp
 import com.example.CallHistoryRecord
 import com.example.DialerUiState
 import com.example.SimDisplayInfo
+import com.example.featureMaintenanceMessage
+import com.example.featureSubtitle
+import com.example.featureTitle
 import com.example.formatDurationTimer
 import com.example.formatTimestampShort
+import com.example.isFeatureEnabled
+import com.example.isFeatureMaint
 import com.example.ui.theme.*
 import kotlin.math.absoluteValue
 
@@ -37,7 +42,8 @@ fun RecentsScreen(
     state: DialerUiState,
     onSelectFilter: (String) -> Unit,
     onCallNumber: (String) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onShowStatusMessage: (String) -> Unit = {}
 ) {
     val sim1Name = state.simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
     val sim2Name = state.simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
@@ -67,44 +73,65 @@ fun RecentsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Recents",
+                    text = state.featureTitle("tab_recents", "Recents"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                val defaultSub = "${state.history.size} calls" + if (missedCount > 0) " • $missedCount missed" else ""
                 Text(
-                    text = "${state.history.size} calls" + if (missedCount > 0) " • $missedCount missed" else "",
+                    text = state.featureSubtitle("tab_recents", defaultSub),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (state.history.isNotEmpty()) {
+            if (state.isFeatureEnabled("history_clear") && state.history.isNotEmpty()) {
+                val clearMaint = state.isFeatureMaint("history_clear")
                 TextButton(
-                    onClick = onClearHistory,
-                    modifier = Modifier.testTag("clear_history_button")
+                    onClick = {
+                        if (clearMaint) {
+                            onShowStatusMessage(state.featureMaintenanceMessage("history_clear", "Clear History"))
+                        } else {
+                            onClearHistory()
+                        }
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("clear_history_button")
                 ) {
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Clear")
+                    Text(if (clearMaint) "Maint" else "Clear")
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filters) { (key, label) ->
-                FilterChip(
-                    selected = state.historyFilter == key,
-                    onClick = { onSelectFilter(key) },
-                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    shape = CircleShape
-                )
+        if (state.isFeatureEnabled("history_filters")) {
+            val filtersMaint = state.isFeatureMaint("history_filters")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filters) { (key, label) ->
+                    FilterChip(
+                        selected = state.historyFilter == key,
+                        onClick = {
+                            if (filtersMaint) {
+                                onShowStatusMessage(
+                                    state.featureMaintenanceMessage("history_filters", "Call History Filters")
+                                )
+                            } else {
+                                onSelectFilter(key)
+                            }
+                        },
+                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        shape = CircleShape
+                    )
+                }
             }
-        }
 
-        Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+        }
 
         if (filtered.isEmpty()) {
             Box(
@@ -268,17 +295,22 @@ private fun PixelRecentsRow(
 
         IconButton(
             onClick = onCallClick,
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+            modifier = Modifier.minimumInteractiveComponentSize()
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Call,
-                contentDescription = "Call ${record.number}",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(19.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Call,
+                    contentDescription = "Call ${record.number}",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
     }
 }

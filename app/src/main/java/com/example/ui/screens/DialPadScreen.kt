@@ -45,6 +45,11 @@ import androidx.compose.ui.unit.sp
 import com.example.DialerUiState
 import com.example.IPDialFeatureStore
 import com.example.SimDisplayInfo
+import com.example.featureMaintenanceMessage
+import com.example.featureSubtitle
+import com.example.featureTitle
+import com.example.isFeatureEnabled
+import com.example.isFeatureMaint
 import com.example.ui.theme.*
 import kotlin.math.absoluteValue
 
@@ -60,22 +65,75 @@ fun DialPadScreen(
     onForceChannelPicker: () -> Unit,
     onSelectSuggestion: (String) -> Unit,
     onRefreshBalance: () -> Unit,
-    onOpenSipSettings: () -> Unit
+    onOpenSipSettings: () -> Unit,
+    onShowStatusMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val showBalanceBar = state.isFeatureEnabled("dialpad_balance_bar")
+    val balanceBarMaint = state.isFeatureMaint("dialpad_balance_bar")
+    val showQuickActions = state.isFeatureEnabled("dialpad_quick_actions")
+    val quickActionsMaint = state.isFeatureMaint("dialpad_quick_actions")
 
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Pixel SIP Status & Balance Bar
-        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            SipStatusPixelPill(
-                state = state,
-                onRefreshBalance = onRefreshBalance,
-                onOpenSettings = onOpenSipSettings
-            )
+        // Top Pixel SIP Status & Balance Bar (Admin Controlled)
+        if (showBalanceBar) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                if (balanceBarMaint) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .clickable {
+                                onShowStatusMessage(
+                                    state.featureMaintenanceMessage("dialpad_balance_bar", "SIP Status & Balance")
+                                )
+                            }
+                            .testTag("sip_balance_maintenance"),
+                        shape = CircleShape,
+                        color = AmberSim2.copy(alpha = 0.14f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Engineering,
+                                contentDescription = "Maintenance",
+                                tint = AmberSim2,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.featureTitle("dialpad_balance_bar", "SIP Status & Balance"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Temporarily under maintenance",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmberSim2,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    SipStatusPixelPill(
+                        state = state,
+                        onRefreshBalance = onRefreshBalance,
+                        onOpenSettings = onOpenSipSettings
+                    )
+                }
+            }
         }
 
         // Suggestions list or Number Stage
@@ -186,47 +244,68 @@ fun DialPadScreen(
                     .testTag("dialed_number_display")
             )
 
-            // Pixel Inline Action Pills (Add Contact / Paste / Copy)
-            Row(
-                modifier = Modifier.padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (state.dialedNumber.isEmpty()) {
-                    SmallActionPill(
-                        icon = Icons.Rounded.ContentPaste,
-                        label = "Paste number",
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val clipText = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
-                            if (!clipText.isNullOrEmpty()) {
-                                val cleaned = clipText.filter { it.isDigit() || it in "+*#@" }
-                                if (cleaned.isNotEmpty()) onPasteNumber(cleaned)
-                            }
-                        }
-                    )
-                } else {
-                    SmallActionPill(
-                        icon = Icons.Rounded.PersonAddAlt1,
-                        label = "Create contact",
-                        onClick = {
-                            try {
-                                val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
-                                    type = ContactsContract.RawContacts.CONTENT_TYPE
-                                    putExtra(ContactsContract.Intents.Insert.PHONE, state.dialedNumber)
+            // Pixel Inline Action Pills (Add Contact / Paste / Copy) - Admin Controlled
+            if (showQuickActions) {
+                Row(
+                    modifier = Modifier.padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.dialedNumber.isEmpty()) {
+                        SmallActionPill(
+                            icon = Icons.Rounded.ContentPaste,
+                            label = "Paste number",
+                            onClick = {
+                                if (quickActionsMaint) {
+                                    onShowStatusMessage(
+                                        state.featureMaintenanceMessage("dialpad_quick_actions", "Quick Dialpad Actions")
+                                    )
+                                } else {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val clipText = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
+                                    if (!clipText.isNullOrEmpty()) {
+                                        val cleaned = clipText.filter { it.isDigit() || it in "+*#@" }
+                                        if (cleaned.isNotEmpty()) onPasteNumber(cleaned)
+                                    }
                                 }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {}
-                        }
-                    )
-                    SmallActionPill(
-                        icon = Icons.Rounded.ContentCopy,
-                        label = "Copy",
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("Phone Number", state.dialedNumber))
-                        }
-                    )
+                            }
+                        )
+                    } else {
+                        SmallActionPill(
+                            icon = Icons.Rounded.PersonAddAlt1,
+                            label = "Create contact",
+                            onClick = {
+                                if (quickActionsMaint) {
+                                    onShowStatusMessage(
+                                        state.featureMaintenanceMessage("dialpad_quick_actions", "Quick Dialpad Actions")
+                                    )
+                                } else {
+                                    try {
+                                        val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+                                            type = ContactsContract.RawContacts.CONTENT_TYPE
+                                            putExtra(ContactsContract.Intents.Insert.PHONE, state.dialedNumber)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                        )
+                        SmallActionPill(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = "Copy",
+                            onClick = {
+                                if (quickActionsMaint) {
+                                    onShowStatusMessage(
+                                        state.featureMaintenanceMessage("dialpad_quick_actions", "Quick Dialpad Actions")
+                                    )
+                                } else {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Phone Number", state.dialedNumber))
+                                    onShowStatusMessage("Number copied")
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -295,36 +374,48 @@ fun DialPadScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // SIM / Channel Selector Pill
-                    Surface(
-                        modifier = Modifier
-                            .height(52.dp)
-                            .widthIn(min = 84.dp, max = 108.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onForceChannelPicker)
-                            .testTag("channel_mode_button"),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                    if (showQuickActions) {
+                        Surface(
+                            modifier = Modifier
+                                .height(52.dp)
+                                .widthIn(min = 84.dp, max = 108.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (quickActionsMaint) {
+                                        onShowStatusMessage(
+                                            state.featureMaintenanceMessage("dialpad_quick_actions", "Channel Selector")
+                                        )
+                                    } else {
+                                        onForceChannelPicker()
+                                    }
+                                }
+                                .testTag("channel_mode_button"),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SwapCalls,
-                                contentDescription = "Select channel",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = channelLabel(state.defaultChannel, state.simSlots),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapCalls,
+                                    contentDescription = "Select channel",
+                                    tint = if (quickActionsMaint) AmberSim2 else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = channelLabel(state.defaultChannel, state.simSlots),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.width(54.dp))
                     }
 
                     // Google Phone Green Call Pill
@@ -425,10 +516,11 @@ private fun SipStatusPixelPill(
             Spacer(modifier = Modifier.width(10.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                val title = if (state.sipUsername.isNotBlank() && state.sipServer.isNotBlank())
+                val defaultTitle = if (state.sipUsername.isNotBlank() && state.sipServer.isNotBlank())
                     "${state.sipUsername}@${state.sipServer}"
                 else
                     "SIP Account Offline"
+                val title = state.featureTitle("dialpad_balance_bar", defaultTitle)
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelLarge,
@@ -436,12 +528,13 @@ private fun SipStatusPixelPill(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val sub = when {
+                val defaultSub = when {
                     !state.networkOnline -> "No network connection"
                     state.sipRegistered -> "Online • ${state.sipTransport}"
                     state.sipUsername.isBlank() -> "Tap to configure SIP"
                     else -> state.sipStatusText
                 }
+                val sub = state.featureSubtitle("dialpad_balance_bar", defaultSub)
                 Text(
                     text = sub,
                     style = MaterialTheme.typography.labelSmall,

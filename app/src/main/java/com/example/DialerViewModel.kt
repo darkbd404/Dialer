@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -159,6 +160,16 @@ data class LiveChatMessage(
     val hasFile: Boolean,
     val fileUrl: String,
     val createdAt: Long
+)
+
+data class NotificationInboxEntry(
+    val id: Int,
+    val title: String,
+    val message: String,
+    val actionUrl: String,
+    val isActive: Boolean,
+    val createdAt: Long,
+    val isUnread: Boolean
 )
 
 enum class CallScreenMode {
@@ -296,6 +307,10 @@ data class DialerUiState(
     val adminNotifMessage: String = "",
     val adminNotifUrl: String = "",
     val adminNotifDismissed: Boolean = false,
+    val notificationsHistory: List<NotificationInboxEntry> = emptyList(),
+    val unreadInboxCount: Int = 0,
+    val showNotificationInboxSheet: Boolean = false,
+    val showExplicitUpdateDialog: Boolean = false,
 
     // Advanced SIP Tools & Admin Dynamic Controls
     val blacklist: List<BlacklistEntry> = emptyList(),
@@ -320,6 +335,16 @@ data class DialerUiState(
 
     val statusBannerMessage: String? = null
 )
+
+fun DialerUiState.isFeatureEnabled(key: String): Boolean = featureControls[key]?.enabled ?: true
+fun DialerUiState.isFeatureMaint(key: String): Boolean = featureControls[key]?.maintenance ?: false
+fun DialerUiState.featureTitle(key: String, fallback: String): String =
+    featureControls[key]?.customTitle?.takeIf { it.isNotBlank() } ?: fallback
+fun DialerUiState.featureSubtitle(key: String, fallback: String): String =
+    featureControls[key]?.customSubtitle?.takeIf { it.isNotBlank() } ?: fallback
+fun DialerUiState.featureMaintenanceMessage(key: String, fallbackTitle: String): String =
+    featureControls[key]?.maintenanceMessage?.takeIf { it.isNotBlank() }
+        ?: "$fallbackTitle is temporarily under maintenance. Please try again shortly."
 
 class DialerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -418,7 +443,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
                 sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                 chatUnreadCount = IPDialToolsStore.getChatUnreadCount(ctx),
-                chatMessages = readCachedChatMessages()
+                chatMessages = readCachedChatMessages(),
+                notificationsHistory = readCachedNotificationsInbox().also { },
+                unreadInboxCount = computeUnreadInboxCount(
+                    history = readCachedNotificationsInbox(),
+                    updateAvailable = false,
+                    updateVersionName = "",
+                    maintNonBlocking = false
+                )
             )
         }
         refreshPermissionsAndSim()
@@ -525,6 +557,53 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun readCachedChatMessages(): List<LiveChatMessage> {
         return parseChatMessagesArray(IPDialToolsStore.getCachedChatMessagesJson(ctx))
+    }
+
+    private fun readCachedNotificationsInbox(): List<NotificationInboxEntry> {
+        val arr = IPDialToolsStore.getCachedNotificationsJson(ctx)
+        val lastReadId = IPDialToolsStore.getLastReadInboxNotifId(ctx)
+        val out = ArrayList<NotificationInboxEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optInt("id", 0)
+            val title = obj.optString("title", "").trim()
+            val message = obj.optString("message", "").trim()
+            if (title.isEmpty() && message.isEmpty()) continue
+            val rawTs = obj.optLong("created_at", 0L)
+            val tsMs = if (rawTs in 1L..9_999_999_999L) rawTs * 1000L else rawTs
+            out.add(
+                NotificationInboxEntry(
+                    id = id,
+                    title = title,
+                    message = message,
+                    actionUrl = obj.optString("action_url", ""),
+                    isActive = obj.optBoolean("is_active", false),
+                    createdAt = tsMs,
+                    isUnread = id > lastReadId
+                )
+            )
+        }
+        return out
+    }
+
+    private fun computeUnreadInboxCount(
+        history: List<NotificationInboxEntry>,
+        updateAvailable: Boolean,
+        updateVersionName: String,
+        maintNonBlocking: Boolean
+    ): Int {
+        var count = history.count { it.isUnread }
+        if (updateAvailable) {
+            val ackTag = IPDialToolsStore.getAcknowledgedUpdateTag(ctx)
+            val tag = updateVersionName.ifBlank { "update" }
+            if (ackTag != tag) {
+                count += 1
+            }
+        }
+        if (maintNonBlocking) {
+            count += 1
+        }
+        return count
     }
 
     private fun parseChatMessagesArray(arr: JSONArray): List<LiveChatMessage> {
@@ -2311,16 +2390,67 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
+            // Persist notification history locally so all announcements & links stay in Notification Bell Inbox
+            try {
+                val histArr = JSONArray()
+                for (item in n.history) {
+                    val obj = JSONObject()
+                    obj.put("id", item.id)
+                    obj.put("title", item.title)
+                    obj.put("message", item.message)
+                    obj.put("action_url", item.actionUrl)
+                    obj.put("is_active", item.isActive)
+                    obj.put("created_at", item.createdAt)
+                    histArr.put(obj)
+                }
+                IPDialToolsStore.setCachedNotificationsJson(ctx, histArr.toString())
+            } catch (_: Exception) {}
+
+            val lastReadInboxId = IPDialToolsStore.getLastReadInboxNotifId(ctx)
+            val inboxList = n.history.map { item ->
+                val tsMs = if (item.createdAt in 1L..9_999_999_999L) item.createdAt * 1000L else item.createdAt
+                NotificationInboxEntry(
+                    id = item.id,
+                    title = item.title,
+                    message = item.message,
+                    actionUrl = item.actionUrl,
+                    isActive = item.isActive,
+                    createdAt = tsMs,
+                    isUnread = item.id > lastReadInboxId
+                )
+            }
+
             _uiState.update { prev ->
                 val maintTurnedOn = m.enabled && !prev.maintenanceActive
                 val updateTurnedOn = u.updateAvailable && (!prev.updateAvailable || u.latestVersionName != prev.updateVersionName)
                 val notifChanged = n.enabled && n.id != prev.adminNotifId
                 val blockedByAdmin = IPDialFeatureStore.isDeviceBlocked(ctx)
                 val blockMsg = IPDialFeatureStore.getDeviceBlockedReason(ctx)
+                val nextMaintActive = m.enabled || blockedByAdmin
+                val nextMaintBlocking = m.blocking || blockedByAdmin
+                val updatedFeatures = readFeatureControlsMap()
+                val unreadBadge = if (prev.showNotificationInboxSheet) {
+                    val maxId = inboxList.maxOfOrNull { it.id } ?: 0
+                    if (maxId > 0) IPDialToolsStore.setLastReadInboxNotifId(ctx, maxId)
+                    if (u.updateAvailable) IPDialToolsStore.setAcknowledgedUpdateTag(ctx, u.latestVersionName.ifBlank { "update" })
+                    0
+                } else {
+                    computeUnreadInboxCount(
+                        history = inboxList,
+                        updateAvailable = u.updateAvailable,
+                        updateVersionName = u.latestVersionName,
+                        maintNonBlocking = nextMaintActive && !nextMaintBlocking
+                    )
+                }
+                val finalInboxList = if (prev.showNotificationInboxSheet) {
+                    inboxList.map { it.copy(isUnread = false) }
+                } else {
+                    inboxList
+                }
                 prev.copy(
                     isCheckingRemoteStatus = false,
-                    maintenanceActive = m.enabled || blockedByAdmin,
-                    maintenanceBlocking = m.blocking || blockedByAdmin,
+                    maintenanceActive = nextMaintActive,
+                    maintenanceBlocking = nextMaintBlocking,
                     maintenanceTitle = if (blockedByAdmin && !m.enabled) "Device Access Paused" else m.title,
                     maintenanceMessage = if (blockedByAdmin && !m.enabled) {
                         blockMsg.ifBlank { "Your device has been temporarily paused by the Administrator for maintenance." }
@@ -2331,7 +2461,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     remoteSimEnabled = m.simEnabled,
                     remoteMessagingEnabled = m.messagingEnabled,
                     devAboutControls = readDevAboutControls(),
-                    featureControls = readFeatureControlsMap(),
+                    featureControls = updatedFeatures,
                     dynamicItems = readDynamicItemsList(),
                     balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
                     sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
@@ -2356,7 +2486,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     adminNotifTitle = n.title,
                     adminNotifMessage = n.message,
                     adminNotifUrl = n.actionUrl,
-                    adminNotifDismissed = if (!n.enabled) false else if (!silent || notifChanged) false else prev.adminNotifDismissed
+                    adminNotifDismissed = if (!n.enabled) false else if (!silent || notifChanged) false else prev.adminNotifDismissed,
+                    notificationsHistory = finalInboxList,
+                    unreadInboxCount = unreadBadge
                 )
             }
 
@@ -2364,6 +2496,46 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 showStatusMessage("You are using the latest version (v${BuildConfig.VERSION_NAME})")
             }
         }
+    }
+
+    fun openNotificationInbox() {
+        val snap = _uiState.value
+        val bellCtrl = snap.featureControls["notification_bell"]
+        if (bellCtrl != null && bellCtrl.maintenance) {
+            val msg = bellCtrl.maintenanceMessage.ifBlank {
+                "Notifications inbox is temporarily under maintenance."
+            }
+            showStatusMessage(msg)
+            return
+        }
+        val maxId = snap.notificationsHistory.maxOfOrNull { it.id } ?: snap.adminNotifId
+        if (maxId > 0) {
+            IPDialToolsStore.setLastReadInboxNotifId(ctx, maxId)
+        }
+        if (snap.updateAvailable) {
+            IPDialToolsStore.setAcknowledgedUpdateTag(ctx, snap.updateVersionName.ifBlank { "update" })
+        }
+        _uiState.update { prev ->
+            prev.copy(
+                showNotificationInboxSheet = true,
+                unreadInboxCount = 0,
+                notificationsHistory = prev.notificationsHistory.map { it.copy(isUnread = false) }
+            )
+        }
+        checkRemoteStatus(silent = true)
+    }
+
+    fun closeNotificationInbox() {
+        _uiState.update { it.copy(showNotificationInboxSheet = false) }
+    }
+
+    fun openExplicitUpdateDialog() {
+        _uiState.update { it.copy(showExplicitUpdateDialog = true) }
+    }
+
+    fun dismissExplicitUpdateDialog() {
+        if (_uiState.value.updateForce && _uiState.value.isDownloadingUpdate) return
+        _uiState.update { it.copy(showExplicitUpdateDialog = false) }
     }
 
     fun dismissMaintenanceDialog() {
@@ -2391,14 +2563,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun openAdminNotificationUrl() {
         val safeUrl = IPDialRemoteConfigManager.sanitizeHttpUrl(_uiState.value.adminNotifUrl)
         if (safeUrl.isBlank()) return
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(intent)
-        } catch (e: Exception) {
-            showStatusMessage("Unable to open link: ${e.message}")
-        }
+        openDynamicUrl(safeUrl)
     }
 
     fun openUpdateDownloadUrl() {

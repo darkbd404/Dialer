@@ -32,6 +32,10 @@ import androidx.compose.ui.unit.dp
 import com.example.DialerUiState
 import com.example.IPDialContactReader
 import com.example.IPDialFeatureStore
+import com.example.featureMaintenanceMessage
+import com.example.featureTitle
+import com.example.isFeatureEnabled
+import com.example.isFeatureMaint
 import com.example.ui.theme.*
 import kotlin.math.absoluteValue
 
@@ -44,12 +48,15 @@ fun ContactsScreen(
     onCallContact: (String) -> Unit,
     onCallContactWithChannel: (String, String) -> Unit,
     onMessageContact: (String) -> Unit,
-    onEditContact: (IPDialContactReader.ContactItem, String, String) -> Boolean
+    onEditContact: (IPDialContactReader.ContactItem, String, String) -> Boolean,
+    onShowStatusMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var channelFilter by remember { mutableStateOf("ALL") }
     var selectedContact by remember { mutableStateOf<IPDialContactReader.ContactItem?>(null) }
     var editingContact by remember { mutableStateOf<IPDialContactReader.ContactItem?>(null) }
+    val showCreateEdit = state.isFeatureEnabled("contact_create")
+    val createEditMaint = state.isFeatureMaint("contact_create")
 
     val sim1Name = state.simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
     val sim2Name = state.simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
@@ -90,7 +97,7 @@ fun ContactsScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Contacts",
+                text = state.featureTitle("tab_contacts", "Contacts"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -208,7 +215,7 @@ fun ContactsScreen(
                 if (state.contactsQuery.isNotEmpty()) {
                     IconButton(
                         onClick = { onQueryChange("") },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -242,34 +249,42 @@ fun ContactsScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Pixel "Create new contact" Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable {
-                    try {
-                        val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
-                            type = ContactsContract.RawContacts.CONTENT_TYPE
+        // Pixel "Create new contact" Row (Admin Controlled)
+        if (showCreateEdit) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                        if (createEditMaint) {
+                            onShowStatusMessage(
+                                state.featureMaintenanceMessage("contact_create", "Create & Edit Contacts")
+                            )
+                        } else {
+                            try {
+                                val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+                                    type = ContactsContract.RawContacts.CONTENT_TYPE
+                                }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {}
                         }
-                        context.startActivity(intent)
-                    } catch (_: Exception) {}
-                }
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PersonAddAlt1,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = "Create new contact",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
+                    }
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PersonAddAlt1,
+                    contentDescription = null,
+                    tint = if (createEditMaint) AmberSim2 else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = if (createEditMaint) "Create contact (Maintenance)" else "Create new contact",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (createEditMaint) AmberSim2 else MaterialTheme.colorScheme.primary
+                )
+            }
         }
 
         if (filtered.isEmpty()) {
@@ -319,8 +334,17 @@ fun ContactsScreen(
                                     ContactRow(
                                         contact = contact,
                                         simSlots = state.simSlots,
+                                        showEditButton = showCreateEdit,
                                         onRowClick = { selectedContact = contact },
-                                        onEditClick = { editingContact = contact },
+                                        onEditClick = {
+                                            if (createEditMaint) {
+                                                onShowStatusMessage(
+                                                    state.featureMaintenanceMessage("contact_create", "Create & Edit Contacts")
+                                                )
+                                            } else {
+                                                editingContact = contact
+                                            }
+                                        },
                                         onQuickCall = { onCallContact(contact.number) }
                                     )
                                     if (idx < itemsInGroup.lastIndex) {
@@ -404,15 +428,23 @@ fun ContactsScreen(
                         onMessageContact(contact.number)
                     }
                 )
-                ContactActionRow(
-                    icon = Icons.Rounded.Edit,
-                    tint = IndigoAccent,
-                    label = "Edit Contact Name / Number",
-                    onClick = {
-                        selectedContact = null
-                        editingContact = contact
-                    }
-                )
+                if (showCreateEdit) {
+                    ContactActionRow(
+                        icon = Icons.Rounded.Edit,
+                        tint = if (createEditMaint) AmberSim2 else IndigoAccent,
+                        label = if (createEditMaint) "Edit Contact (Maintenance)" else "Edit Contact Name / Number",
+                        onClick = {
+                            selectedContact = null
+                            if (createEditMaint) {
+                                onShowStatusMessage(
+                                    state.featureMaintenanceMessage("contact_create", "Create & Edit Contacts")
+                                )
+                            } else {
+                                editingContact = contact
+                            }
+                        }
+                    )
+                }
                 ContactActionRow(
                     icon = Icons.Rounded.ContentCopy,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -453,6 +485,7 @@ fun ContactsScreen(
 private fun ContactRow(
     contact: IPDialContactReader.ContactItem,
     simSlots: List<com.example.SimDisplayInfo>,
+    showEditButton: Boolean,
     onRowClick: () -> Unit,
     onEditClick: () -> Unit,
     onQuickCall: () -> Unit
@@ -489,34 +522,39 @@ private fun ContactRow(
                 maxLines = 1
             )
         }
-        Spacer(modifier = Modifier.width(4.dp))
-        IconButton(
-            onClick = onEditClick,
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Edit,
-                contentDescription = "Edit ${contact.name}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
+        if (showEditButton) {
+            Spacer(modifier = Modifier.width(4.dp))
+            IconButton(
+                onClick = onEditClick,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Edit ${contact.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.width(2.dp))
         IconButton(
             onClick = onQuickCall,
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+            modifier = Modifier.minimumInteractiveComponentSize()
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Call,
-                contentDescription = "Call ${contact.name}",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Call,
+                    contentDescription = "Call ${contact.name}",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

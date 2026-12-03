@@ -64,8 +64,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.BlockingMaintenanceScreen
 import com.example.ui.components.ChannelPickerSheet
-import com.example.ui.components.MaintenanceNoticeDialog
-import com.example.ui.components.RemotePushBannersColumn
+import com.example.ui.components.NotificationCenterSheet
+import com.example.ui.components.TabMaintenancePlaceholder
+import com.example.ui.components.TopAppNotificationHeader
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.DialPadScreen
 import com.example.ui.screens.InCallOverlay
@@ -307,6 +308,7 @@ class MainActivity : ComponentActivity() {
 
 private data class NavTabItem(
     val index: Int,
+    val featureKey: String,
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
@@ -344,14 +346,24 @@ private fun SalamCallerApp(
         viewModel.selectTab(2)
     }
 
-    val navTabs = remember {
+    val allTabs = remember {
         listOf(
-            NavTabItem(0, "Recents", Icons.Rounded.History, Icons.Outlined.History, "nav_recents"),
-            NavTabItem(1, "Contacts", Icons.Rounded.Contacts, Icons.Outlined.Contacts, "nav_contacts"),
-            NavTabItem(2, "Keypad", Icons.Rounded.Dialpad, Icons.Outlined.Dialpad, "nav_dialpad"),
-            NavTabItem(3, "Messages", Icons.Rounded.Sms, Icons.Outlined.Sms, "nav_messages"),
-            NavTabItem(4, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
+            NavTabItem(0, "tab_recents", "Recents", Icons.Rounded.History, Icons.Outlined.History, "nav_recents"),
+            NavTabItem(1, "tab_contacts", "Contacts", Icons.Rounded.Contacts, Icons.Outlined.Contacts, "nav_contacts"),
+            NavTabItem(2, "tab_dialpad", "Keypad", Icons.Rounded.Dialpad, Icons.Outlined.Dialpad, "nav_dialpad"),
+            NavTabItem(3, "tab_messages", "Messages", Icons.Rounded.Sms, Icons.Outlined.Sms, "nav_messages"),
+            NavTabItem(4, "tab_settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
         )
+    }
+
+    val visibleTabs = remember(state.featureControls) {
+        allTabs.filter { state.isFeatureEnabled(it.featureKey) }.ifEmpty { listOf(allTabs.last()) }
+    }
+
+    LaunchedEffect(visibleTabs, state.selectedTab) {
+        if (visibleTabs.none { it.index == state.selectedTab }) {
+            viewModel.selectTab(visibleTabs.first().index)
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -365,8 +377,9 @@ private fun SalamCallerApp(
                     containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 0.dp
                 ) {
-                    navTabs.forEach { tab ->
+                    visibleTabs.forEach { tab ->
                         val selected = state.selectedTab == tab.index
+                        val tabTitle = state.featureTitle(tab.featureKey, tab.label)
                         NavigationBarItem(
                             selected = selected,
                             onClick = { viewModel.selectTab(tab.index) },
@@ -374,12 +387,12 @@ private fun SalamCallerApp(
                             icon = {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.label
+                                    contentDescription = tabTitle
                                 )
                             },
                             label = {
                                 Text(
-                                    text = tab.label,
+                                    text = tabTitle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelSmall
@@ -402,14 +415,14 @@ private fun SalamCallerApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                RemotePushBannersColumn(
+                val activeTabItem = visibleTabs.firstOrNull { it.index == state.selectedTab }
+                val activeTabTitle = activeTabItem?.let { state.featureTitle(it.featureKey, it.label) } ?: "Salam Caller"
+
+                TopAppNotificationHeader(
                     state = state,
-                    onRetryMaintenance = { viewModel.checkRemoteStatus(silent = false) },
-                    onDismissMaintenanceBanner = viewModel::dismissMaintenanceBanner,
-                    onUpdateNow = viewModel::openUpdateDownloadUrl,
-                    onDismissUpdateBanner = viewModel::dismissUpdateBanner,
-                    onOpenAdminNotificationLink = viewModel::openAdminNotificationUrl,
-                    onDismissAdminNotification = viewModel::dismissAdminNotification
+                    currentTabTitle = activeTabTitle,
+                    onOpenInbox = viewModel::openNotificationInbox,
+                    onRefreshStatus = { viewModel.checkRemoteStatus(silent = false) }
                 )
 
                 Box(
@@ -418,68 +431,90 @@ private fun SalamCallerApp(
                         .weight(1f)
                 ) {
                     Crossfade(targetState = state.selectedTab, label = "tab_crossfade") { tabIndex ->
-                    when (tabIndex) {
-                        0 -> RecentsScreen(
-                            state = state,
-                            onSelectFilter = viewModel::setHistoryFilter,
-                            onCallNumber = { num ->
-                                viewModel.updateDialedNumber(num)
-                                viewModel.initiateCall(num, forceShowPicker = true)
-                            },
-                            onClearHistory = viewModel::clearHistory
-                        )
-                        1 -> ContactsScreen(
-                            state = state,
-                            onQueryChange = viewModel::updateContactsQuery,
-                            onRequestContactsPermission = onRequestAllPermissions,
-                            onCallContact = { num ->
-                                viewModel.updateDialedNumber(num)
-                                viewModel.initiateCall(num, forceShowPicker = true)
-                            },
-                            onCallContactWithChannel = { num, channel ->
-                                viewModel.updateDialedNumber(num)
-                                viewModel.placeCallOnChannel(num, channel)
-                            },
-                            onMessageContact = viewModel::openConversationWith,
-                            onEditContact = viewModel::updateContact
-                        )
-                        2 -> DialPadScreen(
-                            state = state,
-                            onDigitPress = viewModel::appendDigit,
-                            onBackspace = viewModel::backspaceDigit,
-                            onClearNumber = viewModel::clearDialedNumber,
-                            onPasteNumber = viewModel::updateDialedNumber,
-                            onCallClick = { viewModel.initiateCall() },
-                            onForceChannelPicker = {
-                                if (state.dialedNumber.isNotBlank()) {
-                                    viewModel.initiateCall(forceShowPicker = true)
-                                } else {
-                                    viewModel.selectTab(4)
-                                }
-                            },
-                            onSelectSuggestion = { num ->
-                                viewModel.updateDialedNumber(num)
-                                viewModel.initiateCall(num, forceShowPicker = true)
-                            },
-                            onRefreshBalance = viewModel::refreshBalance,
-                            onOpenSipSettings = { viewModel.selectTab(4) }
-                        )
-                        3 -> MessagesScreen(
-                            state = state,
-                            onOpenConversation = viewModel::openConversationWith,
-                            onCloseConversation = viewModel::closeConversation,
-                            onSelectMessageChannel = viewModel::setMessageChannel,
-                            onSendMessage = viewModel::sendMessage,
-                            onDeleteConversation = viewModel::deleteConversation,
-                            onCallNumber = { num ->
-                                viewModel.updateDialedNumber(num)
-                                viewModel.initiateCall(num, forceShowPicker = true)
-                            },
-                            onRefreshBalance = viewModel::refreshBalance,
-                            onOpenSipSettings = { viewModel.selectTab(4) },
-                            onRequestSmsPermission = onRequestAllPermissions
-                        )
-                        else -> SettingsScreen(
+                        val tabKey = when (tabIndex) {
+                            0 -> "tab_recents"
+                            1 -> "tab_contacts"
+                            2 -> "tab_dialpad"
+                            3 -> "tab_messages"
+                            else -> "tab_settings"
+                        }
+                        val defaultTabLabel = allTabs.firstOrNull { it.index == tabIndex }?.label ?: "Section"
+                        val customTabTitle = state.featureTitle(tabKey, defaultTabLabel)
+
+                        if (state.isFeatureMaint(tabKey)) {
+                            TabMaintenancePlaceholder(
+                                title = "$customTabTitle Under Maintenance",
+                                message = state.featureMaintenanceMessage(tabKey, customTabTitle),
+                                isRefreshing = state.isCheckingRemoteStatus,
+                                onRetry = { viewModel.checkRemoteStatus(silent = false) }
+                            )
+                        } else {
+                            when (tabIndex) {
+                                0 -> RecentsScreen(
+                                    state = state,
+                                    onSelectFilter = viewModel::setHistoryFilter,
+                                    onCallNumber = { num ->
+                                        viewModel.updateDialedNumber(num)
+                                        viewModel.initiateCall(num, forceShowPicker = true)
+                                    },
+                                    onClearHistory = viewModel::clearHistory,
+                                    onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
+                                )
+                                1 -> ContactsScreen(
+                                    state = state,
+                                    onQueryChange = viewModel::updateContactsQuery,
+                                    onRequestContactsPermission = onRequestAllPermissions,
+                                    onCallContact = { num ->
+                                        viewModel.updateDialedNumber(num)
+                                        viewModel.initiateCall(num, forceShowPicker = true)
+                                    },
+                                    onCallContactWithChannel = { num, channel ->
+                                        viewModel.updateDialedNumber(num)
+                                        viewModel.placeCallOnChannel(num, channel)
+                                    },
+                                    onMessageContact = viewModel::openConversationWith,
+                                    onEditContact = viewModel::updateContact,
+                                    onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
+                                )
+                                2 -> DialPadScreen(
+                                    state = state,
+                                    onDigitPress = viewModel::appendDigit,
+                                    onBackspace = viewModel::backspaceDigit,
+                                    onClearNumber = viewModel::clearDialedNumber,
+                                    onPasteNumber = viewModel::updateDialedNumber,
+                                    onCallClick = { viewModel.initiateCall() },
+                                    onForceChannelPicker = {
+                                        if (state.dialedNumber.isNotBlank()) {
+                                            viewModel.initiateCall(forceShowPicker = true)
+                                        } else {
+                                            viewModel.selectTab(4)
+                                        }
+                                    },
+                                    onSelectSuggestion = { num ->
+                                        viewModel.updateDialedNumber(num)
+                                        viewModel.initiateCall(num, forceShowPicker = true)
+                                    },
+                                    onRefreshBalance = viewModel::refreshBalance,
+                                    onOpenSipSettings = { viewModel.selectTab(4) },
+                                    onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
+                                )
+                                3 -> MessagesScreen(
+                                    state = state,
+                                    onOpenConversation = viewModel::openConversationWith,
+                                    onCloseConversation = viewModel::closeConversation,
+                                    onSelectMessageChannel = viewModel::setMessageChannel,
+                                    onSendMessage = viewModel::sendMessage,
+                                    onDeleteConversation = viewModel::deleteConversation,
+                                    onCallNumber = { num ->
+                                        viewModel.updateDialedNumber(num)
+                                        viewModel.initiateCall(num, forceShowPicker = true)
+                                    },
+                                    onRefreshBalance = viewModel::refreshBalance,
+                                    onOpenSipSettings = { viewModel.selectTab(4) },
+                                    onRequestSmsPermission = onRequestAllPermissions,
+                                    onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
+                                )
+                                else -> SettingsScreen(
                             state = state,
                             onRequestDefaultDialer = onRequestDefaultDialer,
                             onRequestBatteryOptimization = onRequestBatteryOptimization,
@@ -508,7 +543,7 @@ private fun SalamCallerApp(
                                 viewModel.initiateCall(num, forceShowPicker = true, displayLabel = label)
                             },
                             onCheckForUpdates = { viewModel.checkRemoteStatus(silent = false) },
-                            onUpdateNow = viewModel::openUpdateDownloadUrl,
+                            onUpdateNow = viewModel::openExplicitUpdateDialog,
                             onTransferSipBalance = viewModel::transferSipBalance,
                             onSubmitSipVoucher = viewModel::submitSipVoucherRecharge,
                             onClearSipRechargeResult = viewModel::clearSipRechargeResult,
@@ -530,8 +565,9 @@ private fun SalamCallerApp(
                             onOpenDynamicUrl = viewModel::openDynamicUrl,
                             onShowStatusMessage = viewModel::showStatusMessage
                         )
+                            }
+                        }
                     }
-                }
                 }
             }
         }
@@ -567,22 +603,26 @@ private fun SalamCallerApp(
             )
         }
 
+        if (state.showNotificationInboxSheet) {
+            NotificationCenterSheet(
+                state = state,
+                onDismiss = viewModel::closeNotificationInbox,
+                onRefresh = { viewModel.checkRemoteStatus(silent = false) },
+                onUpdateNow = viewModel::openUpdateDownloadUrl,
+                onOpenUrl = viewModel::openDynamicUrl
+            )
+        }
+
         if (state.maintenanceActive && state.maintenanceBlocking && state.callScreenMode == CallScreenMode.NONE) {
             BlockingMaintenanceScreen(
                 state = state,
                 onRetry = { viewModel.checkRemoteStatus(silent = false) }
             )
-        } else if (state.maintenanceActive && !state.maintenanceDialogDismissed && state.callScreenMode == CallScreenMode.NONE) {
-            MaintenanceNoticeDialog(
-                state = state,
-                onRetry = { viewModel.checkRemoteStatus(silent = false) },
-                onDismiss = viewModel::dismissMaintenanceDialog
-            )
-        } else if (state.updateAvailable && (!state.updateDialogDismissed || state.updateForce) && state.callScreenMode == CallScreenMode.NONE) {
+        } else if (state.showExplicitUpdateDialog && state.updateAvailable && state.callScreenMode == CallScreenMode.NONE) {
             AppUpdateDialog(
                 state = state,
                 onUpdateNow = viewModel::openUpdateDownloadUrl,
-                onDismiss = viewModel::dismissUpdateDialog
+                onDismiss = viewModel::dismissExplicitUpdateDialog
             )
         }
 

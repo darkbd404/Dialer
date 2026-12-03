@@ -28,7 +28,12 @@ import androidx.compose.ui.unit.dp
 import com.example.ChatMessageRecord
 import com.example.DialerUiState
 import com.example.IPDialFeatureStore
+import com.example.featureMaintenanceMessage
+import com.example.featureSubtitle
+import com.example.featureTitle
 import com.example.formatTimestampShort
+import com.example.isFeatureEnabled
+import com.example.isFeatureMaint
 import com.example.ui.theme.*
 import kotlin.math.absoluteValue
 
@@ -50,8 +55,11 @@ fun MessagesScreen(
     onCallNumber: (String) -> Unit,
     onRefreshBalance: () -> Unit,
     onOpenSipSettings: () -> Unit,
-    onRequestSmsPermission: () -> Unit
+    onRequestSmsPermission: () -> Unit,
+    onShowStatusMessage: (String) -> Unit = {}
 ) {
+    val composeEnabled = state.remoteMessagingEnabled && state.isFeatureEnabled("messages_compose")
+    val composeMaint = state.isFeatureMaint("messages_compose")
     val activePeer = state.activeMessagePeer
     if (activePeer != null) {
         BackHandler { onCloseConversation() }
@@ -110,24 +118,36 @@ fun MessagesScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Messages",
+                    text = state.featureTitle("tab_messages", "Messages"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Send via SIM 1, SIM 2, or SIP Balance",
+                    text = state.featureSubtitle("tab_messages", "Send via SIM 1, SIM 2, or SIP Balance"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            FilledTonalButton(
-                onClick = { onOpenConversation("") },
-                shape = CircleShape,
-                modifier = Modifier.testTag("new_message_button")
-            ) {
-                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("New")
+            if (composeEnabled) {
+                FilledTonalButton(
+                    onClick = {
+                        if (composeMaint) {
+                            onShowStatusMessage(
+                                state.featureMaintenanceMessage("messages_compose", "New Message Compose")
+                            )
+                        } else {
+                            onOpenConversation("")
+                        }
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("new_message_button")
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (composeMaint) "Maint" else "New")
+                }
             }
         }
 
@@ -245,7 +265,10 @@ fun MessagesScreen(
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(32.dp)) {
+                    IconButton(
+                        onClick = { searchQuery = "" },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
                         Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                     }
                 }
@@ -288,14 +311,25 @@ fun MessagesScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = { onOpenConversation(searchQuery.trim()) },
-                        shape = CircleShape
-                    ) {
-                        Icon(Icons.Rounded.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Start Chat")
+                    if (composeEnabled) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = {
+                                if (composeMaint) {
+                                    onShowStatusMessage(
+                                        state.featureMaintenanceMessage("messages_compose", "New Message Compose")
+                                    )
+                                } else {
+                                    onOpenConversation(searchQuery.trim())
+                                }
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Rounded.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Start Chat")
+                        }
                     }
                 }
             }
@@ -396,7 +430,7 @@ private fun ConversationRowCard(
                 }
             }
 
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onDelete, modifier = Modifier.minimumInteractiveComponentSize()) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = "Delete thread",
@@ -587,124 +621,153 @@ private fun MessageThreadView(
             }
         }
 
-        // Composer + SIM 1 / SIM 2 / SIP Selector
+        // Composer + SIM 1 / SIM 2 / SIP Selector (Admin Controlled)
+        val threadCanCompose = state.remoteMessagingEnabled &&
+            state.isFeatureEnabled("messages_compose") &&
+            !state.isFeatureMaint("messages_compose")
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Channel strip (SIM 1 / SIM 2 / SIP with live balance)
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    item {
-                        FilterChip(
-                            selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIM1,
-                            onClick = { onSelectChannel(IPDialFeatureStore.CHANNEL_SIM1) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text(sim1Label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            shape = CircleShape,
-                            modifier = Modifier.testTag("msg_channel_sim1")
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIM2,
-                            onClick = { onSelectChannel(IPDialFeatureStore.CHANNEL_SIM2) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text(sim2Label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            shape = CircleShape,
-                            modifier = Modifier.testTag("msg_channel_sim2")
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIP,
-                            onClick = {
-                                onSelectChannel(IPDialFeatureStore.CHANNEL_SIP)
-                                onRefreshBalance()
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text(sipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            shape = CircleShape,
-                            modifier = Modifier.testTag("msg_channel_sip")
-                        )
-                    }
-                }
-
-                if (state.messageChannel != IPDialFeatureStore.CHANNEL_SIP && !state.hasSmsPermission) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AmberSim2.copy(alpha = 0.14f))
-                            .clickable(onClick = onRequestSmsPermission)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Grant SMS permission for direct SIM sending",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Allow",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
+            if (!threadCanCompose) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(
-                        value = messageBody,
-                        onValueChange = { messageBody = it },
-                        placeholder = {
-                            val chName = when (state.messageChannel) {
-                                IPDialFeatureStore.CHANNEL_SIM1 -> sim1Label
-                                IPDialFeatureStore.CHANNEL_SIM2 -> sim2Label
-                                else -> "SIP"
-                            }
-                            Text("Message via $chName...")
-                        },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("message_body_input")
+                    Icon(
+                        imageVector = Icons.Rounded.Engineering,
+                        contentDescription = null,
+                        tint = AmberSim2,
+                        modifier = Modifier.size(20.dp)
                     )
-
-                    FilledIconButton(
-                        onClick = {
-                            val text = messageBody.trim()
-                            if (cleanPeer.isNotEmpty() && text.isNotEmpty()) {
-                                onSend(cleanPeer, text, state.messageChannel)
-                                messageBody = ""
-                            }
+                    Text(
+                        text = if (state.isFeatureMaint("messages_compose")) {
+                            state.featureMaintenanceMessage("messages_compose", "Message Composer")
+                        } else {
+                            "Messaging compose is currently turned off by Admin."
                         },
-                        enabled = cleanPeer.isNotEmpty() && messageBody.isNotBlank() && !state.isSendingMessage,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .testTag("send_message_button")
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Channel strip (SIM 1 / SIM 2 / SIP with live balance)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send Message")
+                        item {
+                            FilterChip(
+                                selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIM1,
+                                onClick = { onSelectChannel(IPDialFeatureStore.CHANNEL_SIM1) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(sim1Label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("msg_channel_sim1")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIM2,
+                                onClick = { onSelectChannel(IPDialFeatureStore.CHANNEL_SIM2) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(sim2Label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("msg_channel_sim2")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIP,
+                                onClick = {
+                                    onSelectChannel(IPDialFeatureStore.CHANNEL_SIP)
+                                    onRefreshBalance()
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(sipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("msg_channel_sip")
+                            )
+                        }
+                    }
+
+                    if (state.messageChannel != IPDialFeatureStore.CHANNEL_SIP && !state.hasSmsPermission) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AmberSim2.copy(alpha = 0.14f))
+                                .clickable(onClick = onRequestSmsPermission)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Grant SMS permission for direct SIM sending",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Allow",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = messageBody,
+                            onValueChange = { messageBody = it },
+                            placeholder = {
+                                val chName = when (state.messageChannel) {
+                                    IPDialFeatureStore.CHANNEL_SIM1 -> sim1Label
+                                    IPDialFeatureStore.CHANNEL_SIM2 -> sim2Label
+                                    else -> "SIP"
+                                }
+                                Text("Message via $chName...")
+                            },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("message_body_input")
+                        )
+
+                        FilledIconButton(
+                            onClick = {
+                                val text = messageBody.trim()
+                                if (cleanPeer.isNotEmpty() && text.isNotEmpty()) {
+                                    onSend(cleanPeer, text, state.messageChannel)
+                                    messageBody = ""
+                                }
+                            },
+                            enabled = cleanPeer.isNotEmpty() && messageBody.isNotBlank() && !state.isSendingMessage,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .testTag("send_message_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send Message")
+                        }
                     }
                 }
             }
