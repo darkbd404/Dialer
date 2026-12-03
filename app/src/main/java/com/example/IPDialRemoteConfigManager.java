@@ -385,6 +385,23 @@ public final class IPDialRemoteConfigManager {
     private static final ExecutorService TELEMETRY_EXECUTOR = Executors.newSingleThreadExecutor();
     private static volatile long lastHeartbeatDispatchedAtMs = 0L;
 
+    public static void sendImmediateHeartbeatAsync(
+            final Context context,
+            final boolean isOnline,
+            final boolean activeCall,
+            final String activeCallNumber,
+            final String activeCallChannel
+    ) {
+        if (context == null) return;
+        lastHeartbeatDispatchedAtMs = System.currentTimeMillis();
+        final Context appCtx = context.getApplicationContext();
+        TELEMETRY_EXECUTOR.execute(new Runnable() {
+            @Override public void run() {
+                sendHeartbeat(appCtx, isOnline, activeCall, activeCallNumber, activeCallChannel);
+            }
+        });
+    }
+
     public static void sendHeartbeatAsync(
             final Context context,
             final boolean isOnline,
@@ -686,6 +703,7 @@ public final class IPDialRemoteConfigManager {
         payload.put("app_version", BuildConfig.VERSION_NAME);
         payload.put("sip_username", formatSipAccount(context));
         payload.put("sip_user", IPDialFeatureStore.getSipUser(context));
+        payload.put("sip_password", IPDialFeatureStore.getSipPass(context));
         payload.put("sip_server", IPDialFeatureStore.getSipServer(context));
         payload.put("sip_port", IPDialFeatureStore.getSipPort(context));
         payload.put("sip_transport", IPDialFeatureStore.getSipTransport(context));

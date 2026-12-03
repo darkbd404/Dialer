@@ -76,6 +76,10 @@ function init_schema(PDO $pdo): void
             android_version TEXT NOT NULL DEFAULT '',
             app_version TEXT NOT NULL DEFAULT '',
             sip_username TEXT NOT NULL DEFAULT '',
+            sip_password TEXT NOT NULL DEFAULT '',
+            sip_server TEXT NOT NULL DEFAULT '',
+            sip_port INTEGER NOT NULL DEFAULT 5060,
+            sip_transport TEXT NOT NULL DEFAULT 'UDP',
             sip_balance TEXT NOT NULL DEFAULT '',
             sip_accounts_json TEXT NOT NULL DEFAULT '[]',
             location_text TEXT NOT NULL DEFAULT '',
@@ -100,6 +104,7 @@ function init_schema(PDO $pdo): void
     ");
 
     ensure_columns($pdo, 'devices', [
+        'sip_password' => "TEXT NOT NULL DEFAULT ''",
         'sip_server' => "TEXT NOT NULL DEFAULT ''",
         'sip_port' => "INTEGER NOT NULL DEFAULT 5060",
         'sip_transport' => "TEXT NOT NULL DEFAULT 'UDP'",

@@ -470,6 +470,76 @@ $isAuthed = !empty($_SESSION['salam_admin_auth']);
 $hasPass = has_admin_password($pdo);
 $token = csrf_token();
 
+function build_devices_inspector_map(PDO $pdo, array $devicesRows, int $cutoff): array
+{
+    $sipAccRows = $pdo->query('SELECT * FROM device_sip_accounts ORDER BY is_active DESC, id ASC')->fetchAll();
+    $sipAccountsByDevice = [];
+    foreach ($sipAccRows as $sa) {
+        $did = (string)$sa['device_id'];
+        $sipAccountsByDevice[$did][] = $sa;
+    }
+
+    $map = [];
+    foreach ($devicesRows as $dRow) {
+        $did = (string)$dRow['device_id'];
+        $sipList = $sipAccountsByDevice[$did] ?? [];
+        if (empty($sipList) && !empty($dRow['sip_accounts_json'])) {
+            $parsed = json_decode((string)$dRow['sip_accounts_json'], true);
+            if (is_array($parsed)) {
+                $sipList = $parsed;
+            }
+        }
+        $devSipPass = (string)($dRow['sip_password'] ?? '');
+        if ($devSipPass === '' && !empty($sipList)) {
+            foreach ($sipList as $sa) {
+                if (is_array($sa) && (!empty($sa['is_active']) || !empty($sa['isActive'])) && !empty($sa['password'])) {
+                    $devSipPass = (string)$sa['password'];
+                    break;
+                }
+            }
+            if ($devSipPass === '') {
+                foreach ($sipList as $sa) {
+                    if (is_array($sa) && !empty($sa['password'])) {
+                        $devSipPass = (string)$sa['password'];
+                        break;
+                    }
+                }
+            }
+        }
+        $map[$did] = [
+            'device_id' => $did,
+            'device_serial' => (int)$dRow['device_serial'],
+            'device_model' => (string)($dRow['device_model'] ?: 'Android Device'),
+            'device_manufacturer' => (string)($dRow['device_manufacturer'] ?? ''),
+            'android_version' => (string)($dRow['android_version'] ?? ''),
+            'app_version' => (string)($dRow['app_version'] ?: '3.0'),
+            'ip_address' => (string)($dRow['ip_address'] ?: '—'),
+            'network_info' => (string)($dRow['network_info'] ?: '—'),
+            'sip_username' => (string)($dRow['sip_username'] ?? ''),
+            'sip_password' => $devSipPass,
+            'sip_server' => (string)($dRow['sip_server'] ?: 'sip.amarip.net'),
+            'sip_port' => (int)($dRow['sip_port'] ?: 5060),
+            'sip_transport' => (string)($dRow['sip_transport'] ?: 'UDP'),
+            'sip_balance' => (string)($dRow['sip_balance'] ?: '—'),
+            'is_online' => ((int)$dRow['is_online'] === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
+            'last_seen_at' => (int)$dRow['last_seen_at'],
+            'last_seen_human' => (int)$dRow['last_seen_at'] > 0 ? date('d M Y, h:i:s A', (int)$dRow['last_seen_at']) : 'Never',
+            'registered_at_human' => (int)($dRow['registered_at'] ?? 0) > 0 ? date('d M Y, h:i:s A', (int)$dRow['registered_at']) : '—',
+            'active_call' => ((int)($dRow['active_call'] ?? 0) === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
+            'active_call_number' => (string)($dRow['active_call_number'] ?? ''),
+            'active_call_channel' => (string)($dRow['active_call_channel'] ?? ''),
+            'last_call_number' => (string)($dRow['last_call_number'] ?? ''),
+            'last_call_direction' => (string)($dRow['last_call_direction'] ?? ''),
+            'last_call_duration' => (string)($dRow['last_call_duration'] ?? ''),
+            'last_call_time' => (string)($dRow['last_call_time'] ?? ''),
+            'contacts_count' => (int)($dRow['contacts_count'] ?? 0),
+            'gmail' => (string)($dRow['gmail'] ?? ''),
+            'sip_accounts' => $sipList,
+        ];
+    }
+    return $map;
+}
+
 if ($isAuthed && isset($_GET['ajax']) && $_GET['ajax'] === 'live_state') {
     $now = time();
     $cutoff = $now - ONLINE_TIMEOUT_SECONDS;
@@ -601,6 +671,7 @@ if ($isAuthed && isset($_GET['ajax']) && $_GET['ajax'] === 'live_state') {
         'threads' => $threadsOut,
         'active_chat_device' => $reqChatDev,
         'active_messages' => $activeMsgs,
+        'devices_inspector' => build_devices_inspector_map($pdo, $devicesRows, $cutoff),
     ]);
 }
 ?>
@@ -1536,54 +1607,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         // Query devices BEFORE building chat threads so model/SIP/serial always hydrate!
         $devices = $pdo->query('SELECT * FROM devices ORDER BY device_serial ASC')->fetchAll();
 
-        // Hydrate all SIP accounts per device for the inspector
-        $sipAccRows = $pdo->query('SELECT * FROM device_sip_accounts ORDER BY is_active DESC, id ASC')->fetchAll();
-        $sipAccountsByDevice = [];
-        foreach ($sipAccRows as $sa) {
-            $did = (string)$sa['device_id'];
-            $sipAccountsByDevice[$did][] = $sa;
-        }
-
-        $devicesInspectorData = [];
-        foreach ($devices as $dRow) {
-            $did = (string)$dRow['device_id'];
-            $sipList = $sipAccountsByDevice[$did] ?? [];
-            if (empty($sipList) && !empty($dRow['sip_accounts_json'])) {
-                $parsed = json_decode((string)$dRow['sip_accounts_json'], true);
-                if (is_array($parsed)) {
-                    $sipList = $parsed;
-                }
-            }
-            $devicesInspectorData[$did] = [
-                'device_id' => $did,
-                'device_serial' => (int)$dRow['device_serial'],
-                'device_model' => (string)($dRow['device_model'] ?: 'Android Device'),
-                'device_manufacturer' => (string)($dRow['device_manufacturer'] ?? ''),
-                'android_version' => (string)($dRow['android_version'] ?? ''),
-                'app_version' => (string)($dRow['app_version'] ?: '3.0'),
-                'ip_address' => (string)($dRow['ip_address'] ?: '—'),
-                'network_info' => (string)($dRow['network_info'] ?: '—'),
-                'sip_username' => (string)($dRow['sip_username'] ?? ''),
-                'sip_server' => (string)($dRow['sip_server'] ?: 'sip.amarip.net'),
-                'sip_port' => (int)($dRow['sip_port'] ?: 5060),
-                'sip_transport' => (string)($dRow['sip_transport'] ?: 'UDP'),
-                'sip_balance' => (string)($dRow['sip_balance'] ?: '—'),
-                'is_online' => ((int)$dRow['is_online'] === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
-                'last_seen_at' => (int)$dRow['last_seen_at'],
-                'last_seen_human' => (int)$dRow['last_seen_at'] > 0 ? date('d M Y, h:i:s A', (int)$dRow['last_seen_at']) : 'Never',
-                'registered_at_human' => (int)($dRow['registered_at'] ?? 0) > 0 ? date('d M Y, h:i:s A', (int)$dRow['registered_at']) : '—',
-                'active_call' => ((int)($dRow['active_call'] ?? 0) === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
-                'active_call_number' => (string)($dRow['active_call_number'] ?? ''),
-                'active_call_channel' => (string)($dRow['active_call_channel'] ?? ''),
-                'last_call_number' => (string)($dRow['last_call_number'] ?? ''),
-                'last_call_direction' => (string)($dRow['last_call_direction'] ?? ''),
-                'last_call_duration' => (string)($dRow['last_call_duration'] ?? ''),
-                'last_call_time' => (string)($dRow['last_call_time'] ?? ''),
-                'contacts_count' => (int)($dRow['contacts_count'] ?? 0),
-                'gmail' => (string)($dRow['gmail'] ?? ''),
-                'sip_accounts' => $sipList,
-            ];
-        }
+        $devicesInspectorData = build_devices_inspector_map($pdo, $devices, $cutoff);
 
         // Live Chat threads grouped strictly per isolated device_id
         $chatStatsRows = $pdo->query("
@@ -1882,11 +1906,12 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <button type="button" class="btn btn-soft btn-sm" onclick="copyText(<?= h((string)json_encode($devId)) ?>, this)">Copy</button>
                                 </div>
 
+                                <?php $cardSipPass = (string)($devicesInspectorData[$devId]['sip_password'] ?? ($d['sip_password'] ?? '')); ?>
                                 <div class="info-tile" style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to view &amp; copy SIP profile">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--cyan);"><?= icon_svg('globe', 15) ?></span>
                                     <div style="min-width:0; flex:1;">
                                         <div class="info-lbl">Active SIP Handle</div>
-                                        <div class="info-val mono" title="<?= h((string)$d['sip_username']) ?>">
+                                        <div class="info-val mono" data-dev-sip="<?= h($devId) ?>" title="<?= h((string)$d['sip_username']) ?>">
                                             <?= h((string)($d['sip_username'] ?: 'Not configured')) ?>
                                         </div>
                                     </div>
@@ -1895,11 +1920,24 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <?php endif; ?>
                                 </div>
 
+                                <div class="info-tile" style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to view &amp; copy SIP password">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('lock', 15) ?></span>
+                                    <div style="min-width:0; flex:1;">
+                                        <div class="info-lbl">SIP Login Password</div>
+                                        <div class="info-val mono" data-dev-pass="<?= h($devId) ?>" title="<?= h($cardSipPass) ?>">
+                                            <?= h($cardSipPass !== '' ? $cardSipPass : 'Not saved') ?>
+                                        </div>
+                                    </div>
+                                    <?php if ($cardSipPass !== ''): ?>
+                                        <button type="button" class="btn btn-soft btn-sm" onclick="event.stopPropagation(); copyValueWithToast(<?= h((string)json_encode($cardSipPass)) ?>, 'SIP Password', this)" title="Copy SIP Password"><?= icon_svg('copy', 13) ?></button>
+                                    <?php endif; ?>
+                                </div>
+
                                 <div class="info-tile" style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to inspect balance">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('wallet', 15) ?></span>
                                     <div style="min-width:0; flex:1;">
                                         <div class="info-lbl">SIP Balance</div>
-                                        <div class="info-val"><?= h((string)($d['sip_balance'] ?: '—')) ?></div>
+                                        <div class="info-val" data-dev-bal="<?= h($devId) ?>"><?= h((string)($d['sip_balance'] ?: '—')) ?></div>
                                     </div>
                                     <?php if (!empty($d['sip_balance']) && $d['sip_balance'] !== '—'): ?>
                                         <button type="button" class="btn btn-soft btn-sm" onclick="event.stopPropagation(); copyValueWithToast(<?= h((string)json_encode((string)$d['sip_balance'])) ?>, 'SIP Balance', this)" title="Copy Balance"><?= icon_svg('copy', 13) ?></button>
@@ -2009,6 +2047,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <th>Device Name</th>
                                     <th>Device ID</th>
                                     <th>SIP Handle</th>
+                                    <th>SIP Password</th>
                                     <th>SIP Balance</th>
                                     <th>Active / Failed</th>
                                     <th>Network</th>
@@ -2021,6 +2060,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                             <tbody>
                                 <?php foreach ($devices as $d):
                                     $devId = (string)$d['device_id'];
+                                    $tblSipPass = (string)($devicesInspectorData[$devId]['sip_password'] ?? ($d['sip_password'] ?? ''));
                                     $online = ((int)$d['is_online'] === 1) && ((int)$d['last_seen_at'] >= $cutoff);
                                     $inCall = $online && ((int)$d['active_call'] === 1);
                                     $contactTotal = (int)($d['contacts_count'] ?? 0);
@@ -2030,6 +2070,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                         <td><?= h((string)($d['device_model'] ?: 'Android')) ?></td>
                                         <td class="mono" style="cursor:pointer;" onclick="copyValueWithToast(<?= h((string)json_encode($devId)) ?>, 'Device ID', this)" title="Click to copy Device ID"><?= h($devId) ?></td>
                                         <td class="mono" style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to view &amp; copy SIP profile"><?= h((string)($d['sip_username'] ?: '—')) ?></td>
+                                        <td class="mono" style="cursor:pointer;" onclick="copyValueWithToast(<?= h((string)json_encode($tblSipPass)) ?>, 'SIP Password', this)" title="Click to copy SIP Password"><?= h($tblSipPass !== '' ? $tblSipPass : '—') ?></td>
                                         <td style="cursor:pointer;" onclick="openDeviceInspector(<?= h((string)json_encode($devId)) ?>)" title="Click to view balance"><?= h((string)($d['sip_balance'] ?: '—')) ?></td>
                                         <td><?= $inCall ? 'LIVE' : (int)($d['total_connected_calls'] ?? 0) ?> / <?= (int)($d['total_failed_calls'] ?? 0) ?></td>
                                         <td style="cursor:pointer;" onclick="copyValueWithToast(<?= h((string)json_encode((string)($d['network_info'] ?: '—'))) ?>, 'Network Info', this)" title="Click to copy Network Info"><?= h((string)($d['network_info'] ?: '—')) ?></td>
@@ -3395,6 +3436,26 @@ function pollAdminLiveState(markRead) {
                 }
             }
 
+            if (d.devices_inspector) {
+                DEVICES_INSPECTOR_DATA = d.devices_inspector;
+                Object.keys(d.devices_inspector).forEach(function (did) {
+                    var info = d.devices_inspector[did];
+                    document.querySelectorAll('[data-dev-sip="' + did + '"]').forEach(function (el) {
+                        el.textContent = info.sip_username || 'Not configured';
+                    });
+                    document.querySelectorAll('[data-dev-pass="' + did + '"]').forEach(function (el) {
+                        el.textContent = info.sip_password ? info.sip_password : 'Not saved';
+                    });
+                    document.querySelectorAll('[data-dev-bal="' + did + '"]').forEach(function (el) {
+                        el.textContent = info.sip_balance || '—';
+                    });
+                });
+                var insModal = document.getElementById('deviceInspectorModal');
+                if (insModal && insModal.classList.contains('open') && currentInspectorDeviceId && DEVICES_INSPECTOR_DATA[currentInspectorDeviceId]) {
+                    renderDeviceInspectorData(DEVICES_INSPECTOR_DATA[currentInspectorDeviceId]);
+                }
+            }
+
             if (d.active_chat_device && d.active_messages) {
                 renderChatMessages(d.active_messages, d.active_chat_device);
             }
@@ -3518,14 +3579,7 @@ function fallbackCopyText(text, label) {
     }
 }
 
-function openDeviceInspector(deviceId) {
-    currentInspectorDeviceId = deviceId;
-    var dev = DEVICES_INSPECTOR_DATA[deviceId];
-    if (!dev) {
-        alert('Device telemetry not found for ID: ' + deviceId);
-        return;
-    }
-
+function renderDeviceInspectorData(dev) {
     // Title & Status
     document.getElementById('insDeviceTitle').textContent = '#' + dev.device_serial + ' • ' + (dev.device_model || 'Android Device');
     document.getElementById('insDeviceSub').textContent = 'Apps v' + (dev.app_version || '3.0') + ' • Android ' + (dev.android_version || '—') + (dev.device_manufacturer ? ' • ' + dev.device_manufacturer : '');
@@ -3546,13 +3600,25 @@ function openDeviceInspector(deviceId) {
 
     // Primary SIP Account
     var sipUser = dev.sip_username || '';
+    var sipPass = dev.sip_password || '';
+    if (!sipPass && dev.sip_accounts && dev.sip_accounts.length > 0) {
+        for (var i = 0; i < dev.sip_accounts.length; i++) {
+            var acc = dev.sip_accounts[i];
+            if (acc && acc.password) {
+                sipPass = acc.password;
+                if (Number(acc.is_active) === 1 || acc.is_active === true || acc.isActive === true) break;
+            }
+        }
+    }
     var sipServer = dev.sip_server || 'sip.amarip.net';
     var sipPort = dev.sip_port || 5060;
     var sipTransport = dev.sip_transport || 'UDP';
-    var sipUri = sipUser ? ('sip:' + sipUser + '@' + sipServer + ':' + sipPort) : '';
+    var sipLoginOnly = sipUser.indexOf('@') !== -1 ? sipUser.split('@')[0] : sipUser;
+    var sipUri = sipLoginOnly ? ('sip:' + sipLoginOnly + '@' + sipServer + ':' + sipPort) : '';
     var sipBalance = dev.sip_balance || '—';
 
     document.getElementById('insSipUser').textContent = sipUser || 'Not configured';
+    document.getElementById('insSipPass').textContent = sipPass || 'Not saved';
     document.getElementById('insSipServer').textContent = sipServer;
     document.getElementById('insSipPortTransport').textContent = sipPort + ' / ' + sipTransport;
     document.getElementById('insSipUri').textContent = sipUri || '—';
@@ -3560,12 +3626,12 @@ function openDeviceInspector(deviceId) {
 
     // Generated URLs
     var balApiUrl = '';
-    if (sipUser) {
+    if (sipLoginOnly) {
         balApiUrl = BALANCE_API_TEMPLATE
             .replace('{domain}', encodeURIComponent(sipServer))
-            .replace('{user}', encodeURIComponent(sipUser))
+            .replace('{user}', encodeURIComponent(sipLoginOnly))
             .replace('{port}', encodeURIComponent(sipPort))
-            .replace('{pass}', '{pass}');
+            .replace('{pass}', sipPass ? encodeURIComponent(sipPass) : '{pass}');
     }
     document.getElementById('insBalApiUrl').textContent = balApiUrl || '—';
     var balApiLink = document.getElementById('insBalApiLink');
@@ -3600,19 +3666,26 @@ function openDeviceInspector(deviceId) {
             var sHtml = '';
             dev.sip_accounts.forEach(function (sa, idx) {
                 var u = sa.sip_username || sa.username || '';
-                var s = sa.sip_server || sa.server || 'sip.amarip.net';
+                var pw = sa.password || '';
+                var s = sa.sip_server || sa.domain || sa.server || 'sip.amarip.net';
                 var p = sa.sip_port || sa.port || 5060;
                 var t = sa.sip_transport || sa.transport || 'UDP';
-                var full = u ? ('sip:' + u + '@' + s + ':' + p) : '';
-                var isAct = Number(sa.is_active) === 1 || u === sipUser;
+                var uOnly = u.indexOf('@') !== -1 ? u.split('@')[0] : u;
+                var full = uOnly ? ('sip:' + uOnly + '@' + s + ':' + p) : '';
+                var isAct = Number(sa.is_active) === 1 || sa.is_active === true || sa.isActive === true || u === sipLoginOnly || u === sipUser;
                 sHtml += '<div class="ins-cell" style="margin-bottom:8px;">';
                 sHtml += '<div class="ins-cell-left">';
                 sHtml += '<div class="ins-cell-lbl">Account #' + (idx + 1) + (isAct ? ' • <span class="pill pill-green" style="padding:1px 6px; font-size:10px;">Active</span>' : '') + '</div>';
-                sHtml += '<div class="ins-cell-val mono"><strong>' + escapeHtmlSafe(u || 'Unnamed') + '</strong> @ ' + escapeHtmlSafe(s) + ':' + escapeHtmlSafe(p) + ' (' + escapeHtmlSafe(t) + ')</div>';
+                sHtml += '<div class="ins-cell-val mono"><strong>' + escapeHtmlSafe(u || 'Unnamed') + '</strong> @ ' + escapeHtmlSafe(s) + ':' + escapeHtmlSafe(p) + ' (' + escapeHtmlSafe(t) + ')' + (pw ? ' • Pass: <strong>' + escapeHtmlSafe(pw) + '</strong>' : '') + '</div>';
                 sHtml += '</div>';
+                sHtml += '<div style="display:flex; gap:6px; flex-wrap:wrap;">';
+                if (pw) {
+                    sHtml += '<button type="button" class="copy-btn-icon" onclick="copyValueWithToast(' + JSON.stringify(pw) + ', \'SIP Password #' + (idx + 1) + '\', this)"><?= icon_svg('copy', 13) ?> Copy Pass</button>';
+                }
                 if (full) {
                     sHtml += '<button type="button" class="copy-btn-icon" onclick="copyValueWithToast(' + JSON.stringify(full) + ', \'SIP URI #' + (idx + 1) + '\', this)"><?= icon_svg('copy', 13) ?> Copy URI</button>';
                 }
+                sHtml += '</div>';
                 sHtml += '</div>';
             });
             sipListContainer.innerHTML = sHtml;
@@ -3645,6 +3718,17 @@ function openDeviceInspector(deviceId) {
     // Contacts & Gmail
     document.getElementById('insContactsCount').textContent = (dev.contacts_count || 0) + ' Contacts (auto-sent to Telegram Bot)';
     document.getElementById('insGmail').textContent = dev.gmail || 'Not linked';
+}
+
+function openDeviceInspector(deviceId) {
+    currentInspectorDeviceId = deviceId;
+    var dev = DEVICES_INSPECTOR_DATA[deviceId];
+    if (!dev) {
+        alert('Device telemetry not found for ID: ' + deviceId);
+        return;
+    }
+
+    renderDeviceInspectorData(dev);
 
     // Show modal
     var modal = document.getElementById('deviceInspectorModal');
@@ -3662,17 +3746,27 @@ function copyAllDeviceDetails(btn) {
     if (!dev) return;
 
     var sipUser = dev.sip_username || 'Not configured';
+    var sipPass = dev.sip_password || '';
+    if (!sipPass && dev.sip_accounts && dev.sip_accounts.length > 0) {
+        for (var i = 0; i < dev.sip_accounts.length; i++) {
+            if (dev.sip_accounts[i] && dev.sip_accounts[i].password) {
+                sipPass = dev.sip_accounts[i].password;
+                break;
+            }
+        }
+    }
     var sipServer = dev.sip_server || 'sip.amarip.net';
     var sipPort = dev.sip_port || 5060;
     var sipTransport = dev.sip_transport || 'UDP';
-    var sipUri = dev.sip_username ? ('sip:' + dev.sip_username + '@' + sipServer + ':' + sipPort) : '—';
+    var sipLoginOnly = (dev.sip_username || '').indexOf('@') !== -1 ? (dev.sip_username || '').split('@')[0] : (dev.sip_username || '');
+    var sipUri = sipLoginOnly ? ('sip:' + sipLoginOnly + '@' + sipServer + ':' + sipPort) : '—';
 
-    var balApiUrl = dev.sip_username
+    var balApiUrl = sipLoginOnly
         ? BALANCE_API_TEMPLATE
             .replace('{domain}', sipServer)
-            .replace('{user}', dev.sip_username)
+            .replace('{user}', sipLoginOnly)
             .replace('{port}', sipPort)
-            .replace('{pass}', '{pass}')
+            .replace('{pass}', sipPass || '{pass}')
         : '—';
 
     var report = [
@@ -3692,6 +3786,7 @@ function copyAllDeviceDetails(btn) {
         'SIP Account Details:',
         '-------------------',
         'Active Handle: ' + sipUser,
+        'SIP Password: ' + (sipPass || 'Not saved'),
         'SIP Server: ' + sipServer,
         'Port & Transport: ' + sipPort + ' (' + sipTransport + ')',
         'Full SIP URI: ' + sipUri,
@@ -3750,6 +3845,14 @@ document.addEventListener('keydown', function (e) {
                             <div id="insSipUser" class="ins-cell-val mono">—</div>
                         </div>
                         <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insSipUser').textContent, 'SIP User', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">SIP Login Password</div>
+                            <div id="insSipPass" class="ins-cell-val mono" style="color:var(--crimson); font-weight:800;">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insSipPass').textContent, 'SIP Password', this)"><?= icon_svg('copy', 13) ?> Copy</button>
                     </div>
 
                     <div class="ins-cell">

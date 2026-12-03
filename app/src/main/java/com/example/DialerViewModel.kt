@@ -1603,7 +1603,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        IPDialRemoteConfigManager.sendImmediateHeartbeatAsync(ctx, true, false, "", "")
         IPDialTelegramReporter.reportSipLogin(
             ctx,
             if (existingAccountId.isNotBlank()) "SIP ACCOUNT UPDATED & LOGIN" else "NEW SIP ACCOUNT LOGIN"
@@ -1659,7 +1659,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipStatusText = "Switching..."
             )
         }
-        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        IPDialRemoteConfigManager.sendImmediateHeartbeatAsync(ctx, true, false, "", "")
         IPDialTelegramReporter.reportSipLogin(ctx, "SIP ACCOUNT SWITCHED")
 
         viewModelScope.launch(Dispatchers.IO) {
