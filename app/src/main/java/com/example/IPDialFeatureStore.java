@@ -179,8 +179,8 @@ public final class IPDialFeatureStore {
                 String existingId = item.optString("id", "");
                 if (existingId.equals(targetId)
                         || (existingId.equals(accountId) && !existingId.isEmpty())) {
-                    preservedBal = item.optString("balance", "");
-                    preservedCur = item.optString("currency", "");
+                    preservedBal = sanitizeBalanceValue(item.optString("balance", ""));
+                    preservedCur = preservedBal.isEmpty() ? "" : item.optString("currency", "");
                     JSONObject replaced = new JSONObject();
                     replaced.put("id", targetId);
                     replaced.put("domain", cleanDomain);
@@ -229,6 +229,8 @@ public final class IPDialFeatureStore {
                 setBalanceApi(c, cleanBalUrl, cleanBalTok);
                 if (!preservedBal.isEmpty()) {
                     setBalance(c, preservedBal, preservedCur);
+                } else {
+                    p(c).edit().remove("last_balance").remove("last_currency").remove("last_balance_time").apply();
                 }
             }
         } catch (Exception ignored) {}
@@ -262,7 +264,7 @@ public final class IPDialFeatureStore {
                     match.optString("display_name", "")
             );
             setBalanceApi(c, match.optString("balance_api_url", ""), match.optString("balance_api_token", ""));
-            String bal = match.optString("balance", "");
+            String bal = sanitizeBalanceValue(match.optString("balance", ""));
             String cur = match.optString("currency", "");
             if (!bal.isEmpty()) {
                 setBalance(c, bal, cur);
@@ -536,20 +538,38 @@ public final class IPDialFeatureStore {
         return p(c).getString("balance_token", "");
     }
 
+    private static String sanitizeBalanceValue(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (t.isEmpty() || "Active".equalsIgnoreCase(t) || "Unknown".equalsIgnoreCase(t)) return "";
+        return t;
+    }
+
     public static void setBalance(Context c, String balance, String currency) {
-        p(c).edit()
-                .putString("last_balance", balance == null ? "" : balance)
-                .putString("last_currency", currency == null ? "" : currency)
-                .putLong("last_balance_time", System.currentTimeMillis())
-                .apply();
-        syncActiveSipBalanceToAccountList(c, balance, currency);
+        String cleanBal = sanitizeBalanceValue(balance);
+        String cleanCur = cleanBal.isEmpty() ? "" : (currency == null ? "" : currency.trim());
+        if (cleanBal.isEmpty()) {
+            p(c).edit()
+                    .remove("last_balance")
+                    .remove("last_currency")
+                    .remove("last_balance_time")
+                    .apply();
+        } else {
+            p(c).edit()
+                    .putString("last_balance", cleanBal)
+                    .putString("last_currency", cleanCur)
+                    .putLong("last_balance_time", System.currentTimeMillis())
+                    .apply();
+        }
+        syncActiveSipBalanceToAccountList(c, cleanBal, cleanCur);
     }
 
     public static String getBalance(Context c) {
-        return p(c).getString("last_balance", "");
+        return sanitizeBalanceValue(p(c).getString("last_balance", ""));
     }
 
     public static String getBalanceCurrency(Context c) {
+        if (getBalance(c).isEmpty()) return "";
         return p(c).getString("last_currency", "");
     }
 

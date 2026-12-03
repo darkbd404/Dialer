@@ -30,6 +30,9 @@ public class SipEngine {
         void onCallState(String state);
         void onIncomingCall(String number);
         void onBalance(String value);
+        default void onBalanceWithCurrency(String balance, String currency) {
+            onBalance(balance);
+        }
         default void onIncomingMessage(String sender, String body) {}
     }
 
@@ -122,9 +125,20 @@ public class SipEngine {
     private String incomingCallerNumber = "";
     private String incomingCallerDisplayName = "";
     private volatile boolean isIncomingCallRing = false;
+    private volatile String lastSipBalance = "";
+    private volatile String lastSipBalanceCurrency = "";
+    private volatile String subscribeAuthCallId = "";
 
     public String getIncomingCallerDisplayName() {
         return incomingCallerDisplayName == null ? "" : incomingCallerDisplayName;
+    }
+
+    public String getLastSipBalance() {
+        return lastSipBalance == null ? "" : lastSipBalance;
+    }
+
+    public String getLastSipBalanceCurrency() {
+        return lastSipBalanceCurrency == null ? "" : lastSipBalanceCurrency;
     }
 
     private final java.util.Map<String, PendingSipMessage> pendingMessages =
@@ -324,6 +338,9 @@ public class SipEngine {
         registered = false;
         inCall = false;
         isIncomingCallRing = false;
+        lastSipBalance = "";
+        lastSipBalanceCurrency = "";
+        subscribeAuthCallId = "";
         realm = null;
         nonce = null;
         opaque = null;
@@ -477,6 +494,45 @@ public class SipEngine {
         b.append("Content-Length: ").append(bodyBytes.length).append("\r\n\r\n");
         b.append(body);
 
+        sendSip(b.toString());
+    }
+
+    public void requestSipBalanceProbe() {
+        if (!registered || username == null || server == null || !running || sipSocket == null) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String subCallId = token(20) + "@" + localIp;
+                    sendBalanceSubscribePacket(subCallId, null, null);
+                } catch (Exception ignored) {}
+            }
+        }, "SIP-BAL-PROBE").start();
+    }
+
+    private void sendBalanceSubscribePacket(String subCallId, String authHeaderName, String authValue) throws Exception {
+        if (username == null || server == null) return;
+        String targetUri = "sip:" + username + "@" + server;
+        String branch = "z9hG4bK" + token(12);
+        StringBuilder b = new StringBuilder();
+        b.append("SUBSCRIBE ").append(targetUri).append(" SIP/2.0\r\n");
+        b.append("Via: SIP/2.0/UDP ").append(localIp).append(":")
+                .append(localSipPort).append(";branch=").append(branch).append(";rport\r\n");
+        b.append("Max-Forwards: 70\r\n");
+        b.append("From: <sip:").append(username).append("@").append(server)
+                .append(">;tag=").append(fromTag != null ? fromTag : token(10)).append("\r\n");
+        b.append("To: <").append(targetUri).append(">\r\n");
+        b.append("Call-ID: ").append(subCallId).append("\r\n");
+        b.append("CSeq: ").append(++cseq).append(" SUBSCRIBE\r\n");
+        b.append("Contact: <sip:").append(username).append("@").append(localIp)
+                .append(":").append(localSipPort).append(";transport=udp>\r\n");
+        b.append("Event: balance\r\n");
+        b.append("Expires: 0\r\n");
+        b.append("Accept: application/json, text/plain, application/xml\r\n");
+        b.append("User-Agent: Salam-SIP/Pro\r\n");
+        if (authHeaderName != null && authValue != null) {
+            b.append(authHeaderName).append(": ").append(authValue).append("\r\n");
+        }
+        b.append("Content-Length: 0\r\n\r\n");
         sendSip(b.toString());
     }
 
@@ -761,9 +817,22 @@ public class SipEngine {
     }
 
     public void notifyBalance(String value) {
+        notifyBalance(value, "");
+    }
+
+    public void notifyBalance(final String value, final String currency) {
+        final String cleanVal = value == null ? "" : value.trim();
+        final String cleanCur = currency == null ? "" : currency.trim();
+        if (!cleanVal.isEmpty() && !"Active".equalsIgnoreCase(cleanVal)) {
+            lastSipBalance = cleanVal;
+            lastSipBalanceCurrency = cleanCur;
+            try {
+                IPDialFeatureStore.setBalance(context, cleanVal, cleanCur);
+            } catch (Exception ignored) {}
+        }
         final SipListener sl = sipListener;
         if (sl != null) {
-            try { sl.onBalance(value == null ? "" : value); } catch (Exception ignored) {}
+            try { sl.onBalanceWithCurrency(cleanVal, cleanCur); } catch (Exception ignored) {}
         }
     }
 
@@ -786,6 +855,9 @@ public class SipEngine {
         } catch (Exception ignored) {}
 
         registered = false;
+        lastSipBalance = "";
+        lastSipBalanceCurrency = "";
+        subscribeAuthCallId = "";
         hangup();
         running = false;
         if (sipSocket != null) {
@@ -823,10 +895,14 @@ public class SipEngine {
 
         if (msg.startsWith("INVITE ") || msg.startsWith("OPTIONS ") ||
             msg.startsWith("CANCEL ") || msg.startsWith("BYE ") ||
-            msg.startsWith("ACK ") || msg.startsWith("MESSAGE ")) {
+            msg.startsWith("ACK ") || msg.startsWith("MESSAGE ") ||
+            msg.startsWith("NOTIFY ")) {
             handleIncomingRequest(msg);
             return;
         }
+
+        // Check every SIP response for provider-embedded balance headers/body (X-Balance, X-Credit, etc.)
+        extractAndEmitSipBalance(msg, false);
 
         int code = responseCode(msg);
         String cseqHeader = header(msg, "CSeq");
@@ -879,6 +955,20 @@ public class SipEngine {
                     return;
                 }
 
+                if (method.contains("SUBSCRIBE")) {
+                    if (msgCallId != null && !msgCallId.equals(subscribeAuthCallId) && username != null && server != null) {
+                        subscribeAuthCallId = msgCallId;
+                        String targetUri = "sip:" + username + "@" + server;
+                        String auth = buildDigest("SUBSCRIBE", targetUri);
+                        sendBalanceSubscribePacket(
+                                msgCallId,
+                                code == 407 ? "Proxy-Authorization" : "Authorization",
+                                auth
+                        );
+                    }
+                    return;
+                }
+
                 String auth = buildDigest(
                     method.indexOf("REGISTER") >= 0 ? "REGISTER" : "INVITE",
                     method.indexOf("REGISTER") >= 0 ? "sip:" + server : currentTarget
@@ -897,6 +987,10 @@ public class SipEngine {
             } catch (Exception e) {
                 status("Authentication error: " + safeMessage(e));
             }
+            return;
+        }
+
+        if (method.contains("SUBSCRIBE") || method.contains("OPTIONS")) {
             return;
         }
 
@@ -971,6 +1065,9 @@ public class SipEngine {
         if (code >= 200 && code < 300 && method.indexOf("REGISTER") >= 0) {
             registered = true;
             status("REGISTERED");
+            if (lastSipBalance.isEmpty()) {
+                requestSipBalanceProbe();
+            }
             final SipListener sl = sipListener;
             if (sl != null) {
                 try { sl.onRegistration(code, "Registered"); } catch (Exception ignored) {}
@@ -1165,6 +1262,28 @@ public class SipEngine {
                 return;
             }
 
+            if (msg.startsWith("NOTIFY ")) {
+                String via = viaHeadersBlock(msg);
+                String from = header(msg, "From");
+                String to = header(msg, "To");
+                String callIdHeader = header(msg, "Call-ID");
+                String cseqHeader = header(msg, "CSeq");
+
+                StringBuilder b = new StringBuilder();
+                b.append("SIP/2.0 200 OK\r\n");
+                b.append("Via: ").append(via).append("\r\n");
+                b.append("From: ").append(from).append("\r\n");
+                b.append("To: ").append(to).append(to != null && to.contains("tag=") ? "" : ";tag=" + token(10)).append("\r\n");
+                b.append("Call-ID: ").append(callIdHeader).append("\r\n");
+                b.append("CSeq: ").append(cseqHeader).append("\r\n");
+                b.append("User-Agent: Salam-SIP/Pro\r\n");
+                b.append("Content-Length: 0\r\n\r\n");
+                sendSip(b.toString());
+
+                extractAndEmitSipBalance(msg, true);
+                return;
+            }
+
             if (msg.startsWith("MESSAGE ")) {
                 String via = viaHeadersBlock(msg);
                 String from = header(msg, "From");
@@ -1182,6 +1301,8 @@ public class SipEngine {
                 b.append("User-Agent: Salam-SIP/Pro\r\n");
                 b.append("Content-Length: 0\r\n\r\n");
                 sendSip(b.toString());
+
+                extractAndEmitSipBalance(msg, true);
 
                 String sender = extractCallerNumber(from);
                 int bodyIdx = msg.indexOf("\r\n\r\n");
@@ -1217,6 +1338,116 @@ public class SipEngine {
         } catch (Exception e) {
             Log.e(TAG, "handleIncomingRequest error", e);
         }
+    }
+
+    private void extractAndEmitSipBalance(String msg, boolean checkBody) {
+        if (msg == null || msg.isEmpty()) return;
+        try {
+            String cur = "";
+            String[] curHeaders = new String[]{
+                    "X-Balance-Currency", "X-Currency", "Currency", "X-Unit", "X-Account-Currency"
+            };
+            for (String ch : curHeaders) {
+                String v = header(msg, ch);
+                if (v != null && !v.trim().isEmpty()) {
+                    cur = v.trim();
+                    break;
+                }
+            }
+
+            String[] balHeaders = new String[]{
+                    "X-Balance", "X-User-Balance", "X-Account-Balance", "X-Remaining-Balance",
+                    "X-Available-Balance", "X-Call-Balance", "X-Credit", "P-Balance",
+                    "Balance", "User-Balance", "Account-Balance", "Credit"
+            };
+            for (String bh : balHeaders) {
+                String raw = header(msg, bh);
+                if (raw != null && !raw.trim().isEmpty()) {
+                    String[] pair = splitNumericAndCurrency(raw, cur);
+                    if (pair != null && !pair[0].isEmpty()) {
+                        notifyBalance(pair[0], pair[1]);
+                        return;
+                    }
+                }
+            }
+
+            // Check Contact / Call-Info / P-Charge-Info params e.g. balance=125.50
+            String[] paramHdrs = new String[]{header(msg, "Contact"), header(msg, "Call-Info"), header(msg, "P-Charge-Info")};
+            for (String ph : paramHdrs) {
+                if (ph == null || ph.isEmpty()) continue;
+                Matcher pm = Pattern.compile("(?i)\\b(?:balance|credit|bal|amount)\\s*[=:]\\s*\"?(-?\\d+(?:\\.\\d+)?(?:\\s*[A-Za-z$৳€£₹]{1,5})?)\"?").matcher(ph);
+                if (pm.find()) {
+                    String[] pair = splitNumericAndCurrency(pm.group(1), cur);
+                    if (pair != null && !pair[0].isEmpty()) {
+                        notifyBalance(pair[0], pair[1]);
+                        return;
+                    }
+                }
+            }
+
+            if (checkBody) {
+                int bodyIdx = msg.indexOf("\r\n\r\n");
+                String body = bodyIdx >= 0 ? msg.substring(bodyIdx + 4).trim() : "";
+                if (!body.isEmpty() && body.length() < 800) {
+                    String[] bodyPair = parseBodyForSipBalance(body, cur);
+                    if (bodyPair != null && !bodyPair[0].isEmpty()) {
+                        notifyBalance(bodyPair[0], bodyPair[1]);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private String[] parseBodyForSipBalance(String body, String fallbackCurrency) {
+        if (body == null || body.trim().isEmpty()) return null;
+        String trimmed = body.trim();
+        // JSON format
+        if (trimmed.startsWith("{")) {
+            try {
+                org.json.JSONObject jo = new org.json.JSONObject(trimmed);
+                String[] keys = new String[]{"balance", "credit", "amount", "user_balance", "account_balance", "remaining_credit", "bal"};
+                String cur = fallbackCurrency;
+                for (String ck : new String[]{"currency", "unit", "currency_code", "symbol"}) {
+                    String cv = jo.optString(ck, "").trim();
+                    if (!cv.isEmpty()) { cur = cv; break; }
+                }
+                for (String k : keys) {
+                    if (jo.has(k) && !jo.isNull(k)) {
+                        String v = jo.optString(k, "").trim();
+                        String[] pair = splitNumericAndCurrency(v, cur);
+                        if (pair != null) return pair;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        // XML tag <balance>12.50</balance>
+        Matcher xmlM = Pattern.compile("(?is)<(?:balance|credit|amount|user_balance|account_balance|bal)[^>]*>\\s*([^<]{1,40})\\s*</").matcher(trimmed);
+        if (xmlM.find()) {
+            String[] pair = splitNumericAndCurrency(xmlM.group(1), fallbackCurrency);
+            if (pair != null) return pair;
+        }
+        // Text phrases: "Your balance is 125.50 BDT", "Balance: $5.00", "Credit=45.0"
+        Matcher txtM = Pattern.compile("(?i)(?:current\\s+balance|account\\s+balance|your\\s+balance(?:\\s+is)?|remaining\\s+balance|balance|credit|talktime|bal)\\s*(?:is|[:=\\-])\\s*([$৳€£₹]?\\s*-?\\d+(?:,\\d{3})*(?:\\.\\d+)?\\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\\$|৳)?)").matcher(trimmed);
+        if (txtM.find()) {
+            return splitNumericAndCurrency(txtM.group(1), fallbackCurrency);
+        }
+        return null;
+    }
+
+    private String[] splitNumericAndCurrency(String raw, String fallbackCurrency) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty()) return null;
+        Matcher numM = Pattern.compile("(-?\\d+(?:,\\d{3})*(?:\\.\\d+)?)").matcher(s);
+        if (!numM.find()) return null;
+        String num = numM.group(1).replace(",", "");
+        String cur = fallbackCurrency == null ? "" : fallbackCurrency.trim();
+        String rem = (s.substring(0, numM.start()) + " " + s.substring(numM.end())).trim();
+        Matcher curM = Pattern.compile("(BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\\$|৳|€|£|₹)", Pattern.CASE_INSENSITIVE).matcher(rem);
+        if (curM.find()) {
+            cur = curM.group(1).toUpperCase(Locale.US);
+        }
+        return new String[]{num, cur};
     }
 
     private String extractIncomingCallerNumber(String msg) {

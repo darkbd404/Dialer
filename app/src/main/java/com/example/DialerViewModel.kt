@@ -648,7 +648,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     displayName = obj.optString("display_name", ""),
                     balanceApiUrl = obj.optString("balance_api_url", ""),
                     balanceApiToken = obj.optString("balance_api_token", ""),
-                    balance = obj.optString("balance", ""),
+                    balance = obj.optString("balance", "").trim().takeUnless { it.equals("Active", ignoreCase = true) }.orEmpty(),
                     currency = obj.optString("currency", ""),
                     isActive = obj.optBoolean("is_active", false)
                 )
@@ -836,9 +836,25 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             override fun onBalance(value: String) {
-                if (value.isNotBlank()) {
+                onBalanceWithCurrency(value, IPDialFeatureStore.getBalanceCurrency(ctx))
+            }
+
+            override fun onBalanceWithCurrency(balance: String, currency: String) {
+                val cleanBal = balance.trim()
+                if (cleanBal.isNotEmpty() && !cleanBal.equals("Active", ignoreCase = true)) {
+                    val cleanCur = currency.trim()
+                    IPDialFeatureStore.setBalance(ctx, cleanBal, cleanCur)
                     mainHandler.post {
-                        _uiState.update { it.copy(balanceText = value) }
+                        _uiState.update {
+                            it.copy(
+                                balanceText = cleanBal,
+                                balanceCurrency = cleanCur,
+                                sipAccounts = readSipAccountsList(),
+                                balanceLastSyncTime = System.currentTimeMillis(),
+                                isBalanceSyncing = false,
+                                balanceError = null
+                            )
+                        }
                     }
                 }
             }
@@ -1672,6 +1688,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipAccounts = readSipAccountsList(),
                 balanceApiUrl = balanceApiUrl.trim(),
                 balanceApiToken = balanceApiToken.trim(),
+                balanceText = IPDialFeatureStore.getBalance(ctx),
+                balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx),
+                balanceError = null,
                 sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                 isSipConnecting = true,
                 sipStatusText = "Registering..."
@@ -1729,6 +1748,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 balanceApiToken = IPDialFeatureStore.getBalanceToken(ctx),
                 balanceText = IPDialFeatureStore.getBalance(ctx),
                 balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx),
+                balanceError = null,
                 sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                 isSipConnecting = true,
                 sipStatusText = "Switching..."
@@ -1849,14 +1869,16 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isBalanceSyncing = true, balanceError = null) }
         IPDialBalanceManager.refresh(ctx, object : IPDialBalanceManager.Listener {
             override fun onBalance(balance: String, currency: String) {
+                val cleanBal = balance.trim().takeUnless { it.equals("Active", ignoreCase = true) }.orEmpty()
+                val cleanCur = if (cleanBal.isNotEmpty()) currency.trim() else ""
                 _uiState.update {
                     it.copy(
-                        balanceText = balance,
-                        balanceCurrency = currency,
+                        balanceText = cleanBal,
+                        balanceCurrency = cleanCur,
                         sipAccounts = readSipAccountsList(),
                         balanceLastSyncTime = System.currentTimeMillis(),
                         isBalanceSyncing = false,
-                        balanceError = null
+                        balanceError = if (cleanBal.isEmpty()) "Balance unavailable" else null
                     )
                 }
                 val snap = _uiState.value
@@ -1867,8 +1889,16 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             override fun onError(message: String) {
+                val cachedBal = IPDialFeatureStore.getBalance(ctx)
+                val cachedCur = IPDialFeatureStore.getBalanceCurrency(ctx)
                 _uiState.update {
-                    it.copy(isBalanceSyncing = false, balanceError = message)
+                    it.copy(
+                        balanceText = cachedBal,
+                        balanceCurrency = cachedCur,
+                        sipAccounts = readSipAccountsList(),
+                        isBalanceSyncing = false,
+                        balanceError = if (cachedBal.isBlank()) message else null
+                    )
                 }
             }
         })

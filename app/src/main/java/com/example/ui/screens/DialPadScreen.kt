@@ -549,10 +549,11 @@ private fun SipStatusPixelPill(
                 )
             }
 
+            val cleanBal = state.balanceText.trim().takeUnless { it.equals("Active", ignoreCase = true) }.orEmpty()
             val balDisplay = when {
                 state.isBalanceSyncing -> "Syncing..."
-                state.balanceText.isNotBlank() -> "${state.balanceText} ${state.balanceCurrency}".trim()
-                state.balanceError != null -> "Retry Bal"
+                cleanBal.isNotBlank() -> "$cleanBal ${state.balanceCurrency}".trim()
+                state.balanceError != null -> "Check Bal"
                 else -> "Balance"
             }
 
