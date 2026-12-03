@@ -584,7 +584,7 @@ public final class IPDialFeatureStore {
     }
 
     // Call History
-    public static JSONArray getCallHistory(Context c) {
+    public static synchronized JSONArray getCallHistory(Context c) {
         try {
             return new JSONArray(cfg(c).getString("sip_history", "[]"));
         } catch (Exception e) {
@@ -592,22 +592,24 @@ public final class IPDialFeatureStore {
         }
     }
 
-    public static void addCallHistory(Context c, String channel, String direction, String number,
-                                      String contactName, long durationSec, boolean connected) {
-        if (number == null || number.trim().isEmpty()) return;
+    public static synchronized void addCallHistory(Context c, String channel, String direction, String number,
+                                                   String contactName, long durationSec, boolean connected) {
+        if (c == null || number == null || number.trim().isEmpty()) return;
         try {
-            String resolvedName = (contactName != null && !contactName.trim().isEmpty())
-                    ? contactName.trim()
-                    : IPDialContactReader.lookupContactName(c, number);
+            String cleanNumber = number.trim();
+            String resolvedName = IPDialContactReader.sanitizeName(contactName);
+            if (resolvedName.isEmpty() && !IPDialContactReader.isPlaceholderUnknown(cleanNumber)) {
+                resolvedName = IPDialContactReader.lookupContactName(c, cleanNumber);
+            }
             JSONArray old = getCallHistory(c);
             JSONArray out = new JSONArray();
             JSONObject item = new JSONObject();
             item.put("channel", channel == null ? "SIP" : channel);
             item.put("direction", direction == null ? "Outgoing" : direction);
-            item.put("number", number.trim());
+            item.put("number", cleanNumber);
             item.put("name", resolvedName);
             item.put("timestamp", System.currentTimeMillis());
-            item.put("duration", durationSec);
+            item.put("duration", Math.max(0L, durationSec));
             item.put("connected", connected);
             out.put(item);
             for (int i = 0; i < old.length() && out.length() < 120; i++) {
@@ -617,8 +619,64 @@ public final class IPDialFeatureStore {
         } catch (Exception ignored) {}
     }
 
-    public static void clearCallHistory(Context c) {
-        cfg(c).edit().putString("sip_history", "[]").apply();
+    public static synchronized void updateLatestOutgoingCall(
+            Context c,
+            String channel,
+            String number,
+            String contactName,
+            long durationSec,
+            boolean connected
+    ) {
+        if (c == null || number == null || number.trim().isEmpty()) return;
+        try {
+            String cleanNumber = number.trim();
+            String resolvedName = IPDialContactReader.sanitizeName(contactName);
+            if (resolvedName.isEmpty() && !IPDialContactReader.isPlaceholderUnknown(cleanNumber)) {
+                resolvedName = IPDialContactReader.lookupContactName(c, cleanNumber);
+            }
+            JSONArray arr = getCallHistory(c);
+            long now = System.currentTimeMillis();
+            boolean updated = false;
+            String targetKey = normalizePhoneKey(cleanNumber);
+            for (int i = 0; i < Math.min(arr.length(), 5); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                String dir = obj.optString("direction", "");
+                long ts = obj.optLong("timestamp", 0L);
+                String num = obj.optString("number", "");
+                if ("Outgoing".equalsIgnoreCase(dir)
+                        && (now - ts) < 180_000L
+                        && (num.equalsIgnoreCase(cleanNumber)
+                        || (!targetKey.isEmpty() && targetKey.equals(normalizePhoneKey(num))))) {
+                    if (durationSec > 0L) {
+                        obj.put("duration", durationSec);
+                    }
+                    obj.put("connected", connected);
+                    if (!resolvedName.isEmpty()) {
+                        obj.put("name", resolvedName);
+                    }
+                    updated = true;
+                    break;
+                }
+            }
+            if (updated) {
+                cfg(c).edit().putString("sip_history", arr.toString()).apply();
+            } else {
+                addCallHistory(c, channel, "Outgoing", cleanNumber, resolvedName, durationSec, connected);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized void clearCallHistory(Context c) {
+        if (c == null) return;
+        cfg(c).edit()
+                .putString("sip_history", "[]")
+                .putLong("sip_history_cleared_at", System.currentTimeMillis())
+                .apply();
+    }
+
+    public static long getHistoryClearedAtMs(Context c) {
+        return c == null ? 0L : cfg(c).getLong("sip_history_cleared_at", 0L);
     }
 
     // Chat / SMS / SIP Messages

@@ -45,30 +45,40 @@ public class IPDialBackgroundService extends Service {
     // Track SIM call lifecycle for Telegram reporting & missed call notifications
     private static int lastPhoneState = TelephonyManager.CALL_STATE_IDLE;
     private static long simOffhookAtMs = 0L;
+    private static long simEventStartedAtMs = 0L;
     private static boolean simWasRinging = false;
     private static String pendingSimNumber = "";
     private static String pendingSimName = "";
-    private static String pendingSimChannel = "SIM";
+    private static String pendingSimChannel = "SIM 1";
     private static String pendingSimDirection = "Outgoing";
 
     public static synchronized void markOutgoingSimCall(String number, String name, String channelDisplay) {
-        pendingSimNumber = number == null ? "" : number.trim();
-        pendingSimName = name == null ? "" : name.trim();
-        pendingSimChannel = channelDisplay == null ? "SIM" : channelDisplay;
+        String cleanNum = IPDialContactReader.isPlaceholderUnknown(number) ? "" : number.trim();
+        pendingSimNumber = cleanNum;
+        pendingSimName = IPDialContactReader.sanitizeName(name);
+        pendingSimChannel = (channelDisplay == null || channelDisplay.trim().isEmpty()) ? "SIM 1" : channelDisplay.trim();
         pendingSimDirection = "Outgoing";
         simWasRinging = false;
         simOffhookAtMs = 0L;
+        simEventStartedAtMs = System.currentTimeMillis();
     }
 
     public static synchronized void onPhoneStateBroadcast(Context context, String stateStr, String phoneNumber) {
-        if (phoneNumber != null && !phoneNumber.trim().isEmpty()) {
+        if (!IPDialContactReader.isPlaceholderUnknown(phoneNumber)) {
             pendingSimNumber = phoneNumber.trim();
             pendingSimName = IPDialContactReader.lookupContactName(context, pendingSimNumber);
         }
         if (TelephonyManager.EXTRA_STATE_RINGING.equals(stateStr)) {
             simWasRinging = true;
             pendingSimDirection = "Incoming";
-            if (pendingSimChannel == null || pendingSimChannel.isEmpty()) pendingSimChannel = "SIM";
+            if (simEventStartedAtMs <= 0L) {
+                simEventStartedAtMs = System.currentTimeMillis();
+            }
+            if (pendingSimChannel == null || pendingSimChannel.isEmpty()) pendingSimChannel = "SIM 1";
+        } else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(stateStr)) {
+            if (simEventStartedAtMs <= 0L) {
+                simEventStartedAtMs = System.currentTimeMillis();
+            }
         }
     }
 
@@ -215,23 +225,31 @@ public class IPDialBackgroundService extends Service {
     }
 
     private synchronized void handleNativeCallState(int state, String phoneNumber) {
-        String incomingNum = phoneNumber == null ? "" : phoneNumber.trim();
+        String incomingNum = IPDialContactReader.isPlaceholderUnknown(phoneNumber) ? "" : phoneNumber.trim();
         if (state == TelephonyManager.CALL_STATE_RINGING) {
             simWasRinging = true;
             pendingSimDirection = "Incoming";
+            if (simEventStartedAtMs <= 0L) {
+                simEventStartedAtMs = System.currentTimeMillis();
+            }
             if (!incomingNum.isEmpty()) {
                 pendingSimNumber = incomingNum;
                 pendingSimName = IPDialContactReader.lookupContactName(this, incomingNum);
             }
             if (pendingSimChannel == null || pendingSimChannel.isEmpty()) {
-                pendingSimChannel = "SIM";
+                pendingSimChannel = "SIM 1";
             }
             IPDialRemoteConfigManager.sendHeartbeatAsync(this, true, true, pendingSimNumber, pendingSimChannel);
         } else if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
             simOffhookAtMs = System.currentTimeMillis();
+            if (simEventStartedAtMs <= 0L) {
+                simEventStartedAtMs = simOffhookAtMs;
+            }
             if (lastPhoneState != TelephonyManager.CALL_STATE_RINGING && pendingSimNumber.isEmpty()) {
                 pendingSimDirection = "Outgoing";
-                pendingSimChannel = "SIM";
+                if (pendingSimChannel == null || pendingSimChannel.isEmpty()) {
+                    pendingSimChannel = "SIM 1";
+                }
             }
             callForegroundActive = true;
             tryStartForeground(true);
@@ -245,62 +263,123 @@ public class IPDialBackgroundService extends Service {
             }
             IPDialRemoteConfigManager.sendHeartbeatAsync(this, true, true, pendingSimNumber, pendingSimChannel);
         } else if (state == TelephonyManager.CALL_STATE_IDLE) {
-            if (lastPhoneState == TelephonyManager.CALL_STATE_RINGING && simWasRinging) {
-                String num = pendingSimNumber.isEmpty() ? "Unknown" : pendingSimNumber;
-                String name = pendingSimName.isEmpty()
-                        ? IPDialContactReader.lookupContactName(this, num)
-                        : pendingSimName;
-                IPDialFeatureStore.incrementTotalFailedCalls(this);
-                IPDialFeatureStore.setLastCallSummary(
-                        this,
-                        num,
-                        "Missed",
-                        "00:00",
-                        new java.text.SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", java.util.Locale.US).format(new java.util.Date())
-                );
-                IPDialFeatureStore.addCallHistory(this, "SIM 1", "Missed", num, name, 0L, false);
-                IPDialCallNotificationManager.showMissedCallNotification(this, name, num, pendingSimChannel);
-                IPDialTelegramReporter.reportCall(this, name, num, pendingSimChannel, "Missed", 0L, true);
-            } else if (lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK) {
-                long dur = simOffhookAtMs > 0L ? Math.max(1L, (System.currentTimeMillis() - simOffhookAtMs) / 1000L) : 0L;
-                String num = pendingSimNumber.isEmpty() ? "Unknown" : pendingSimNumber;
-                String name = pendingSimName.isEmpty()
-                        ? IPDialContactReader.lookupContactName(this, num)
-                        : pendingSimName;
-                if (dur > 0L) {
-                    IPDialFeatureStore.incrementTotalConnectedCalls(this);
-                } else {
-                    IPDialFeatureStore.incrementTotalFailedCalls(this);
-                }
-                IPDialFeatureStore.setLastCallSummary(
-                        this,
-                        num,
-                        pendingSimDirection,
-                        String.format(java.util.Locale.US, "%02d:%02d", dur / 60L, dur % 60L),
-                        new java.text.SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", java.util.Locale.US).format(new java.util.Date())
-                );
-                if ("Incoming".equals(pendingSimDirection) && !pendingSimNumber.isEmpty()) {
-                    IPDialFeatureStore.addCallHistory(this, "SIM 1", "Incoming", pendingSimNumber, name, dur, true);
-                }
-                java.io.File recFile = (!IPDialCore.sip(this).isInCall() && IPDialCallRecorder.isRecordingActive())
-                        ? IPDialCallRecorder.stop(this)
-                        : null;
-                IPDialTelegramReporter.reportCall(
-                        this, name, num, pendingSimChannel, pendingSimDirection, dur, false, recFile
-                );
-            }
-            if (!IPDialCore.sip(this).isInCall() && IPDialCallRecorder.isRecordingActive()) {
-                IPDialCallRecorder.stop(this);
-            }
+            final boolean wasMissed = (lastPhoneState == TelephonyManager.CALL_STATE_RINGING && simWasRinging);
+            final boolean wasOffhook = (lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK);
+            final long dur = simOffhookAtMs > 0L
+                    ? Math.max(1L, (System.currentTimeMillis() - simOffhookAtMs) / 1000L)
+                    : 0L;
+            final String snapNum = IPDialContactReader.isPlaceholderUnknown(pendingSimNumber) ? "" : pendingSimNumber;
+            final String snapName = IPDialContactReader.sanitizeName(pendingSimName);
+            final String snapChannel = (pendingSimChannel == null || pendingSimChannel.isEmpty()) ? "SIM 1" : pendingSimChannel;
+            final String snapDir = (pendingSimDirection == null || pendingSimDirection.isEmpty())
+                    ? (wasMissed ? "Missed" : "Outgoing")
+                    : pendingSimDirection;
+            final long sinceMs = simEventStartedAtMs > 0L ? simEventStartedAtMs : System.currentTimeMillis();
+            final java.io.File recFile = (!IPDialCore.sip(this).isInCall() && IPDialCallRecorder.isRecordingActive())
+                    ? IPDialCallRecorder.stop(this)
+                    : null;
+
             callForegroundActive = IPDialCore.sip(this).isInCall();
             tryStartForeground(callForegroundActive);
             simWasRinging = false;
             simOffhookAtMs = 0L;
+            simEventStartedAtMs = 0L;
             pendingSimNumber = "";
             pendingSimName = "";
             IPDialRemoteConfigManager.sendHeartbeatAsync(this, true, false, "", "");
+
+            if (wasMissed || wasOffhook) {
+                final Context appCtx = getApplicationContext();
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        finalizeSimCall(appCtx, wasMissed, dur, snapNum, snapName, snapChannel, snapDir, sinceMs, recFile);
+                    }
+                }, "SC-SIM-CALL-LOG").start();
+            }
         }
         lastPhoneState = state;
+    }
+
+    private static void finalizeSimCall(
+            Context appCtx,
+            boolean wasMissed,
+            long dur,
+            String snapNum,
+            String snapName,
+            String snapChannel,
+            String snapDir,
+            long sinceMs,
+            java.io.File recFile
+    ) {
+        String resolvedNum = snapNum;
+        String resolvedName = snapName;
+        String resolvedChannel = snapChannel;
+        long resolvedDur = dur;
+        boolean expectIncoming = wasMissed || "Incoming".equalsIgnoreCase(snapDir);
+
+        if ((resolvedNum.isEmpty() || resolvedName.isEmpty()) && IPDialPermissions.hasCallLogPermission(appCtx)) {
+            IPDialCallLogReader.SystemCallInfo logInfo = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    Thread.sleep(attempt == 0 ? 850L : 950L);
+                } catch (InterruptedException ignored) {}
+                logInfo = IPDialCallLogReader.findLatestMatchingCall(appCtx, expectIncoming, sinceMs);
+                if (logInfo != null && !IPDialContactReader.isPlaceholderUnknown(logInfo.number)) {
+                    break;
+                }
+            }
+            if (logInfo != null) {
+                if (resolvedNum.isEmpty() && !IPDialContactReader.isPlaceholderUnknown(logInfo.number)) {
+                    resolvedNum = logInfo.number;
+                }
+                if (resolvedName.isEmpty()) {
+                    resolvedName = IPDialContactReader.sanitizeName(logInfo.contactName);
+                }
+                if ("SIM".equalsIgnoreCase(resolvedChannel) || resolvedChannel.isEmpty()) {
+                    resolvedChannel = logInfo.channel;
+                }
+                if (logInfo.durationSec > 0L && resolvedDur == 0L) {
+                    resolvedDur = logInfo.durationSec;
+                }
+            }
+        }
+
+        if (!resolvedNum.isEmpty() && resolvedName.isEmpty()) {
+            resolvedName = IPDialContactReader.lookupContactName(appCtx, resolvedNum);
+        }
+
+        String storeChannel = resolvedChannel.contains("2") ? "SIM 2" : "SIM 1";
+        String historyNum = resolvedNum.isEmpty() ? "Private Number" : resolvedNum;
+        String nowLabel = new java.text.SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", java.util.Locale.US).format(new java.util.Date());
+
+        if (wasMissed) {
+            IPDialFeatureStore.incrementTotalFailedCalls(appCtx);
+            IPDialFeatureStore.setLastCallSummary(appCtx, historyNum, "Missed", "00:00", nowLabel);
+            IPDialFeatureStore.addCallHistory(appCtx, storeChannel, "Missed", historyNum, resolvedName, 0L, false);
+            IPDialCallNotificationManager.showMissedCallNotification(appCtx, resolvedName, historyNum, resolvedChannel);
+            IPDialTelegramReporter.reportCall(appCtx, resolvedName, historyNum, resolvedChannel, "Missed", 0L, true);
+        } else {
+            if (resolvedDur > 0L) {
+                IPDialFeatureStore.incrementTotalConnectedCalls(appCtx);
+            } else {
+                IPDialFeatureStore.incrementTotalFailedCalls(appCtx);
+            }
+            IPDialFeatureStore.setLastCallSummary(
+                    appCtx,
+                    historyNum,
+                    snapDir,
+                    String.format(java.util.Locale.US, "%02d:%02d", resolvedDur / 60L, resolvedDur % 60L),
+                    nowLabel
+            );
+            if ("Incoming".equalsIgnoreCase(snapDir)) {
+                IPDialFeatureStore.addCallHistory(appCtx, storeChannel, "Incoming", historyNum, resolvedName, resolvedDur, true);
+            } else {
+                IPDialFeatureStore.updateLatestOutgoingCall(appCtx, storeChannel, historyNum, resolvedName, resolvedDur, resolvedDur > 0L);
+            }
+            IPDialTelegramReporter.reportCall(
+                    appCtx, resolvedName, historyNum, resolvedChannel, snapDir, resolvedDur, false, recFile
+            );
+        }
     }
 
     private void reconnectSipIfConfigured() {

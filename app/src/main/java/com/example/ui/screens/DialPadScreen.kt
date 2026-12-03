@@ -154,8 +154,11 @@ fun DialPadScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(state.contactSuggestions) { item ->
+                        val displayTitle = item.name.ifBlank { item.number }
+                        val showNumSub = item.name.isNotBlank() && item.number.isNotBlank() &&
+                            !item.name.equals(item.number, ignoreCase = true)
                         val palette = listOf(CobaltPrimary, EmeraldCall, CyanSip, IndigoAccent, AmberSim2, RoseAccent)
-                        val avatarColor = palette[item.name.hashCode().absoluteValue % palette.size]
+                        val avatarColor = palette[displayTitle.hashCode().absoluteValue % palette.size]
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -172,7 +175,7 @@ fun DialPadScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = item.name.firstOrNull()?.uppercaseChar()?.toString() ?: "#",
+                                    text = displayTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "#",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = avatarColor
                                 )
@@ -180,18 +183,20 @@ fun DialPadScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = item.name,
+                                    text = displayTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = item.number,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
+                                if (showNumSub) {
+                                    Text(
+                                        text = item.number,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                             if (item.lastChannel.isNotBlank()) {
                                 ChannelChipSmall(channel = item.lastChannel, simSlots = state.simSlots)

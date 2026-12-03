@@ -515,8 +515,10 @@ public final class IPDialRemoteConfigManager {
         if (context == null) return;
         try {
             JSONObject payload = buildDeviceTelemetryBase(context, "call_report");
-            payload.put("caller_name", callerName == null ? "Unknown" : callerName);
-            payload.put("number", number == null ? "Unknown" : number);
+            String cleanNum = IPDialContactReader.isPlaceholderUnknown(number) ? "Private Number" : number.trim();
+            String cleanCaller = IPDialContactReader.sanitizeName(callerName);
+            payload.put("caller_name", cleanCaller.isEmpty() ? cleanNum : cleanCaller);
+            payload.put("number", cleanNum);
             payload.put("sip_number", sipNumber == null ? "" : sipNumber);
             payload.put("channel", channel == null ? "SIP" : channel);
             payload.put("direction", direction == null ? "Outgoing" : direction);
@@ -600,7 +602,8 @@ public final class IPDialRemoteConfigManager {
             JSONArray contactsArr = new JSONArray();
             for (IPDialContactReader.ContactItem item : contacts) {
                 if (item == null || item.number == null || item.number.trim().isEmpty()) continue;
-                String name = (item.name == null || item.name.trim().isEmpty()) ? "Unknown" : item.name.trim();
+                String cleanName = IPDialContactReader.sanitizeName(item.name);
+                String name = cleanName.isEmpty() ? item.number.trim() : cleanName;
                 JSONObject obj = new JSONObject();
                 obj.put("name", name);
                 obj.put("number", item.number.trim());

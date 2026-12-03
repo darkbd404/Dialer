@@ -48,10 +48,10 @@ public final class IPDialCallNotificationManager {
                 nm.createNotificationChannel(ch);
             }
 
-            String displayTitle = (callerName != null && !callerName.trim().isEmpty())
-                    ? callerName.trim()
-                    : (callerNumber == null || callerNumber.trim().isEmpty() ? "Unknown Caller" : callerNumber.trim());
-            String numberSub = (callerNumber == null || callerNumber.trim().isEmpty()) ? "SIP Call" : callerNumber.trim();
+            String cleanName = IPDialContactReader.sanitizeName(callerName);
+            boolean hasNum = !IPDialContactReader.isPlaceholderUnknown(callerNumber);
+            String numberSub = hasNum ? callerNumber.trim() : "SIP Call";
+            String displayTitle = !cleanName.isEmpty() ? cleanName : (hasNum ? callerNumber.trim() : "Private Number");
 
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
                     (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
@@ -121,9 +121,11 @@ public final class IPDialCallNotificationManager {
                 nm.createNotificationChannel(ch);
             }
 
-            String display = (callerName != null && !callerName.trim().isEmpty())
-                    ? callerName.trim() + " (" + (number == null ? "" : number) + ")"
-                    : (number == null || number.trim().isEmpty() ? "Unknown" : number.trim());
+            String cleanName = IPDialContactReader.sanitizeName(callerName);
+            String cleanNum = IPDialContactReader.isPlaceholderUnknown(number) ? "Private Number" : number.trim();
+            String display = (!cleanName.isEmpty() && !cleanName.equalsIgnoreCase(cleanNum))
+                    ? (cleanName + " (" + cleanNum + ")")
+                    : (!cleanName.isEmpty() ? cleanName : cleanNum);
 
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
                     (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
@@ -168,8 +170,9 @@ public final class IPDialCallNotificationManager {
                 nm.createNotificationChannel(ch);
             }
 
-            String title = (senderName != null && !senderName.trim().isEmpty())
-                    ? senderName.trim() + " (SIP)"
+            String cleanSenderName = IPDialContactReader.sanitizeName(senderName);
+            String title = !cleanSenderName.isEmpty()
+                    ? cleanSenderName + " (SIP)"
                     : ((senderNumber == null || senderNumber.trim().isEmpty()) ? "SIP Message" : senderNumber.trim());
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
                     (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);

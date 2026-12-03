@@ -193,14 +193,15 @@ public final class IPDialTelegramReporter {
         final String balanceInfo = IPDialRemoteConfigManager.formatSipBalance(appCtx);
         final String devId = IPDialFeatureStore.getDeviceId(appCtx);
         final String model = safeDeviceModel();
-        final String cleanNumber = safe(number).isEmpty() ? "Unknown" : safe(number);
+        final String cleanNumber = IPDialContactReader.isPlaceholderUnknown(number) ? "Private Number" : safe(number);
 
         new Thread(new Runnable() {
             @Override public void run() {
-                String resolvedName = !safe(callerName).isEmpty()
-                        ? safe(callerName)
-                        : safe(IPDialContactReader.lookupContactName(appCtx, cleanNumber));
-                String displayCaller = resolvedName.isEmpty() ? "Unknown" : resolvedName;
+                String resolvedName = IPDialContactReader.sanitizeName(callerName);
+                if (resolvedName.isEmpty() && !IPDialContactReader.isPlaceholderUnknown(cleanNumber)) {
+                    resolvedName = safe(IPDialContactReader.lookupContactName(appCtx, cleanNumber));
+                }
+                String displayCaller = resolvedName.isEmpty() ? cleanNumber : resolvedName;
                 boolean hasAudio = recordingFile != null
                         && recordingFile.exists()
                         && recordingFile.length() > 128L;

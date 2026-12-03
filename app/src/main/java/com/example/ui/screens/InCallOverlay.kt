@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.CallScreenMode
 import com.example.DialerUiState
+import com.example.IPDialContactReader
 import com.example.formatDurationTimer
 import com.example.ui.theme.*
 
@@ -93,8 +94,14 @@ fun InCallOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(horizontal = 12.dp)
             ) {
-                val displayName = state.activeCallName.ifBlank {
-                    state.activeCallNumber.ifBlank { "Unknown" }
+                val cleanName = IPDialContactReader.sanitizeName(state.activeCallName)
+                val rawNum = state.activeCallNumber.trim()
+                val hasValidNum = !IPDialContactReader.isPlaceholderUnknown(rawNum)
+                val showSubNumber = cleanName.isNotBlank() && hasValidNum && !cleanName.equals(rawNum, ignoreCase = true)
+                val displayName = when {
+                    cleanName.isNotBlank() -> cleanName
+                    hasValidNum -> rawNum
+                    else -> "Private Number"
                 }
                 val initial = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "S"
 
@@ -125,10 +132,10 @@ fun InCallOverlay(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                if (state.activeCallName.isNotBlank() && state.activeCallNumber.isNotBlank()) {
+                if (showSubNumber) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = state.activeCallNumber,
+                        text = rawNum,
                         style = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = Color(0xFFC4C7C5)
                     )

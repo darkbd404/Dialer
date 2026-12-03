@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.CallHistoryRecord
 import com.example.DialerUiState
+import com.example.IPDialContactReader
 import com.example.SimDisplayInfo
 import com.example.featureMaintenanceMessage
 import com.example.featureSubtitle
@@ -43,6 +44,7 @@ fun RecentsScreen(
     onSelectFilter: (String) -> Unit,
     onCallNumber: (String) -> Unit,
     onClearHistory: () -> Unit,
+    onRequestPermissions: () -> Unit = {},
     onShowStatusMessage: (String) -> Unit = {}
 ) {
     val sim1Name = state.simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
@@ -133,6 +135,46 @@ fun RecentsScreen(
             Spacer(modifier = Modifier.height(10.dp))
         }
 
+        if (!state.hasCallLogPermission || !state.hasContactsPermission) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Allow Call Log & Contacts to show caller numbers and names",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = onRequestPermissions,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("grant_call_log_button")
+                    ) {
+                        Text("Allow", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
         if (filtered.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -177,7 +219,13 @@ fun RecentsScreen(
                                 PixelRecentsRow(
                                     record = item,
                                     simSlots = state.simSlots,
-                                    onCallClick = { onCallNumber(item.number) }
+                                    onCallClick = {
+                                        if (IPDialContactReader.isPlaceholderUnknown(item.number)) {
+                                            onShowStatusMessage("Phone number unavailable for this call")
+                                        } else {
+                                            onCallNumber(item.number)
+                                        }
+                                    }
                                 )
                                 if (idx < filtered.lastIndex) {
                                     HorizontalDivider(
@@ -214,8 +262,15 @@ private fun PixelRecentsRow(
         else -> Icons.AutoMirrored.Rounded.CallMade
     }
 
-    val hasName = record.contactName.isNotBlank()
-    val primaryTitle = if (hasName) record.contactName else record.number
+    val cleanName = IPDialContactReader.sanitizeName(record.contactName)
+    val rawNumber = record.number.trim()
+    val hasValidNumber = !IPDialContactReader.isPlaceholderUnknown(rawNumber)
+    val hasName = cleanName.isNotBlank() && (!hasValidNumber || !cleanName.equals(rawNumber, ignoreCase = true))
+    val primaryTitle = when {
+        hasName -> cleanName
+        hasValidNumber -> rawNumber
+        else -> "Private Number"
+    }
     val palette = listOf(CobaltPrimary, EmeraldCall, CyanSip, IndigoAccent, AmberSim2, RoseAccent)
     val avatarColor = palette[primaryTitle.hashCode().absoluteValue % palette.size]
     val initial = primaryTitle.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "#"
@@ -259,10 +314,10 @@ private fun PixelRecentsRow(
                 ChannelChipSmall(channel = record.channel, simSlots = simSlots)
             }
 
-            if (hasName && record.number.isNotBlank()) {
+            if (hasName && hasValidNumber) {
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
-                    text = record.number,
+                    text = rawNumber,
                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

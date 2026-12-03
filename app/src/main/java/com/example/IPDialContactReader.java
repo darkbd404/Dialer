@@ -49,10 +49,32 @@ public final class IPDialContactReader {
             this.rawContactId = rawContactId;
             this.phoneDataId = phoneDataId;
             this.lookupKey = lookupKey != null ? lookupKey : "";
-            this.name = (n != null && !n.trim().isEmpty()) ? n.trim() : "Unknown";
+            this.name = sanitizeName(n);
             this.number = p != null ? p.trim() : "";
             this.lastChannel = ch != null ? ch : "";
         }
+    }
+
+    public static boolean isPlaceholderUnknown(String value) {
+        if (value == null) return true;
+        String s = value.trim();
+        if (s.isEmpty()) return true;
+        String lower = s.toLowerCase(java.util.Locale.US);
+        return "unknown".equals(lower)
+                || "unknown caller".equals(lower)
+                || "null".equals(lower)
+                || "anonymous".equals(lower)
+                || "private".equals(lower)
+                || "private number".equals(lower)
+                || "withheld".equals(lower)
+                || "-1".equals(lower)
+                || "-2".equals(lower)
+                || "-3".equals(lower);
+    }
+
+    public static String sanitizeName(String value) {
+        if (isPlaceholderUnknown(value)) return "";
+        return value.trim();
     }
 
     public static boolean hasPermission(Context c) {
@@ -143,12 +165,16 @@ public final class IPDialContactReader {
                     ContactItem item = new ContactItem(contactId, rawContactId, dataId, lookupKey, name, trimmedNum, lastCh);
                     list.add(item);
 
-                    if (!item.name.isEmpty() && !"Unknown".equals(item.name)) {
-                        EXACT_NAME_CACHE.putIfAbsent(trimmedNum, item.name);
+                    if (!item.name.isEmpty()) {
+                        EXACT_NAME_CACHE.put(trimmedNum, item.name);
                         String digits = extractDigitsFast(trimmedNum);
                         if (digits.length() >= 7) {
-                            String suffix = digits.substring(Math.max(0, digits.length() - 8));
-                            SUFFIX_NAME_CACHE.putIfAbsent(suffix, item.name);
+                            String suffix8 = digits.substring(Math.max(0, digits.length() - 8));
+                            SUFFIX_NAME_CACHE.put(suffix8, item.name);
+                            if (digits.length() >= 10) {
+                                String suffix10 = digits.substring(digits.length() - 10);
+                                SUFFIX_NAME_CACHE.put(suffix10, item.name);
+                            }
                         }
                     }
                 }
@@ -247,35 +273,83 @@ public final class IPDialContactReader {
     }
 
     public static String lookupContactName(Context context, String phoneNumber) {
-        if (context == null || phoneNumber == null || phoneNumber.trim().isEmpty()) return "";
+        if (context == null || isPlaceholderUnknown(phoneNumber)) return "";
         if (!hasPermission(context)) return "";
 
         String clean = phoneNumber.trim();
+        if (clean.startsWith("<") && clean.endsWith(">") && clean.length() > 2) {
+            clean = clean.substring(1, clean.length() - 1).trim();
+        }
+        int semiIdx = clean.indexOf(';');
+        if (semiIdx > 0) {
+            clean = clean.substring(0, semiIdx).trim();
+        }
+        String lower = clean.toLowerCase(java.util.Locale.US);
+        if (lower.startsWith("sips:")) {
+            clean = clean.substring(5).trim();
+        } else if (lower.startsWith("sip:")) {
+            clean = clean.substring(4).trim();
+        } else if (lower.startsWith("tel:")) {
+            clean = clean.substring(4).trim();
+        }
         if (clean.contains("@")) {
-            clean = clean.substring(0, clean.indexOf('@'));
+            clean = clean.substring(0, clean.indexOf('@')).trim();
         }
-        if (clean.toLowerCase().startsWith("sip:")) {
-            clean = clean.substring(4);
-        }
+        if (isPlaceholderUnknown(clean)) return "";
 
-        String cachedExact = EXACT_NAME_CACHE.get(clean);
-        if (cachedExact != null && !cachedExact.isEmpty()) {
+        String cachedExact = sanitizeName(EXACT_NAME_CACHE.get(clean));
+        if (!cachedExact.isEmpty()) {
             return cachedExact;
         }
         String digits = extractDigitsFast(clean);
-        String suffix = digits.length() >= 7 ? digits.substring(Math.max(0, digits.length() - 8)) : "";
-        if (!suffix.isEmpty()) {
-            String cachedSuffix = SUFFIX_NAME_CACHE.get(suffix);
-            if (cachedSuffix != null && !cachedSuffix.isEmpty()) {
-                return cachedSuffix;
-            }
+        String suffix10 = digits.length() >= 10 ? digits.substring(digits.length() - 10) : "";
+        String suffix8 = digits.length() >= 7 ? digits.substring(Math.max(0, digits.length() - 8)) : "";
+        if (!suffix10.isEmpty()) {
+            String cached10 = sanitizeName(SUFFIX_NAME_CACHE.get(suffix10));
+            if (!cached10.isEmpty()) return cached10;
+        }
+        if (!suffix8.isEmpty()) {
+            String cached8 = sanitizeName(SUFFIX_NAME_CACHE.get(suffix8));
+            if (!cached8.isEmpty()) return cached8;
         }
 
+        String found = queryPhoneLookup(context, clean);
+        if (found.isEmpty() && !digits.isEmpty()) {
+            if (digits.startsWith("880") && digits.length() >= 13 && !clean.startsWith("+")) {
+                found = queryPhoneLookup(context, "+" + digits);
+                if (found.isEmpty()) {
+                    found = queryPhoneLookup(context, "0" + digits.substring(3));
+                }
+            } else if (digits.startsWith("01") && digits.length() == 11) {
+                found = queryPhoneLookup(context, "+88" + digits);
+            }
+        }
+        if (!found.isEmpty()) {
+            EXACT_NAME_CACHE.put(clean, found);
+            if (!suffix8.isEmpty()) SUFFIX_NAME_CACHE.put(suffix8, found);
+            if (!suffix10.isEmpty()) SUFFIX_NAME_CACHE.put(suffix10, found);
+            return found;
+        }
+
+        if (!suffix8.isEmpty() && (System.currentTimeMillis() - lastCacheLoadedAtMs > 30_000L)) {
+            read(context);
+            if (!suffix10.isEmpty()) {
+                String after10 = sanitizeName(SUFFIX_NAME_CACHE.get(suffix10));
+                if (!after10.isEmpty()) return after10;
+            }
+            String after8 = sanitizeName(SUFFIX_NAME_CACHE.get(suffix8));
+            if (!after8.isEmpty()) return after8;
+        }
+        return "";
+    }
+
+    private static String queryPhoneLookup(Context context, String queryNumber) {
+        if (queryNumber == null || queryNumber.trim().isEmpty()) return "";
         Cursor c = null;
         try {
             Uri lookupUri = Uri.withAppendedPath(
                     ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                    Uri.encode(clean)
+                    Uri.encode(queryNumber.trim())
             );
             c = context.getContentResolver().query(
                     lookupUri,
@@ -283,25 +357,11 @@ public final class IPDialContactReader {
                     null, null, null
             );
             if (c != null && c.moveToFirst()) {
-                String found = c.getString(0);
-                if (found != null && !found.trim().isEmpty()) {
-                    String trimmed = found.trim();
-                    EXACT_NAME_CACHE.put(clean, trimmed);
-                    if (!suffix.isEmpty()) SUFFIX_NAME_CACHE.put(suffix, trimmed);
-                    return trimmed;
-                }
+                return sanitizeName(c.getString(0));
             }
         } catch (Exception ignored) {
         } finally {
             if (c != null) c.close();
-        }
-
-        if (!suffix.isEmpty() && (System.currentTimeMillis() - lastCacheLoadedAtMs > 60_000L)) {
-            read(context);
-            String afterRead = SUFFIX_NAME_CACHE.get(suffix);
-            if (afterRead != null && !afterRead.isEmpty()) {
-                return afterRead;
-            }
         }
         return "";
     }

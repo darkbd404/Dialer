@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
     ) {
         viewModel.refreshPermissionsAndSim()
         viewModel.refreshContacts()
+        viewModel.refreshHistory()
     }
 
     private val systemRoleLauncher = registerForActivityResult(
@@ -458,6 +459,7 @@ private fun SalamCallerApp(
                                         viewModel.initiateCall(num, forceShowPicker = true)
                                     },
                                     onClearHistory = viewModel::clearHistory,
+                                    onRequestPermissions = onRequestAllPermissions,
                                     onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
                                 )
                                 1 -> ContactsScreen(

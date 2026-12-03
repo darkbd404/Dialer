@@ -263,6 +263,7 @@ data class DialerUiState(
     val isDefaultDialer: Boolean = false,
     val isIgnoringBatteryOpt: Boolean = false,
     val hasPhonePermission: Boolean = false,
+    val hasCallLogPermission: Boolean = false,
     val hasContactsPermission: Boolean = false,
     val hasWriteContactsPermission: Boolean = false,
     val hasSmsPermission: Boolean = false,
@@ -688,6 +689,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 isDefaultDialer = IPDialPermissions.isDefaultDialer(ctx),
                 isIgnoringBatteryOpt = IPDialPermissions.isIgnoringBatteryOptimizations(ctx),
                 hasPhonePermission = IPDialPermissions.hasPhonePermissions(ctx),
+                hasCallLogPermission = IPDialPermissions.hasCallLogPermission(ctx),
                 hasContactsPermission = IPDialPermissions.hasContactsPermission(ctx),
                 hasWriteContactsPermission = IPDialPermissions.hasWriteContactsPermission(ctx),
                 hasSmsPermission = IPDialPermissions.hasSmsPermission(ctx),
@@ -766,8 +768,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
             override fun onIncomingCall(number: String) {
                 mainHandler.post {
-                    val caller = number.ifBlank { "Unknown" }
-                    val resolvedName = IPDialContactReader.lookupContactName(ctx, caller)
+                    val rawCaller = number.trim()
+                    val hasRealNum = !IPDialContactReader.isPlaceholderUnknown(rawCaller)
+                    val caller = if (hasRealNum) rawCaller else "Private Number"
+                    var resolvedName = if (hasRealNum) IPDialContactReader.lookupContactName(ctx, caller) else ""
+                    if (resolvedName.isBlank()) {
+                        resolvedName = IPDialContactReader.sanitizeName(IPDialCore.sip(ctx).incomingCallerDisplayName)
+                    }
 
                     // Enforce Blacklist automatically
                     val blacklistCtrl = _uiState.value.featureControls["blacklist"]
@@ -1036,6 +1043,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val target = (numberInput ?: _uiState.value.dialedNumber).trim()
         if (target.isEmpty()) {
             showStatusMessage("Enter a phone or SIP number first")
+            return
+        }
+        if (IPDialContactReader.isPlaceholderUnknown(target)) {
+            showStatusMessage("Phone number unavailable for this call")
             return
         }
 
@@ -1376,28 +1387,92 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     // History
     fun refreshHistory() {
         viewModelScope.launch(Dispatchers.IO) {
+            val clearedAtMs = IPDialFeatureStore.getHistoryClearedAtMs(ctx)
+            val systemCalls = IPDialCallLogReader.readRecentCalls(ctx, clearedAtMs, 120)
             val arr: JSONArray = IPDialFeatureStore.getCallHistory(ctx)
-            val list = ArrayList<CallHistoryRecord>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val num = obj.optString("number", "")
-                var name = obj.optString("name", "")
-                if (name.isBlank() && num.isNotBlank()) {
-                    name = IPDialContactReader.lookupContactName(ctx, num)
-                }
-                list.add(
+
+            val merged = ArrayList<CallHistoryRecord>()
+            systemCalls.forEach { sc ->
+                merged.add(
                     CallHistoryRecord(
-                        channel = obj.optString("channel", "SIP"),
-                        direction = obj.optString("direction", "Outgoing"),
-                        number = num,
-                        contactName = name,
-                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                        durationSec = obj.optLong("duration", 0L),
-                        connected = obj.optBoolean("connected", false)
+                        channel = sc.channel,
+                        direction = sc.direction,
+                        number = sc.number,
+                        contactName = IPDialContactReader.sanitizeName(sc.contactName),
+                        timestamp = sc.timestamp,
+                        durationSec = sc.durationSec,
+                        connected = sc.connected
                     )
                 )
             }
-            _uiState.update { it.copy(history = list) }
+
+            fun normDigits(s: String): String {
+                val atIdx = s.indexOf('@')
+                val core = if (atIdx > 0) s.substring(0, atIdx) else s
+                val d = core.filter { it.isDigit() }
+                return if (d.length > 8) d.takeLast(8) else core.trim().lowercase(Locale.US)
+            }
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                var ch = obj.optString("channel", "SIP").ifBlank { "SIP" }
+                val dir = obj.optString("direction", "Outgoing").ifBlank { "Outgoing" }
+                var num = obj.optString("number", "").trim()
+                var name = IPDialContactReader.sanitizeName(obj.optString("name", ""))
+                val ts = obj.optLong("timestamp", System.currentTimeMillis())
+                var dur = obj.optLong("duration", 0L).coerceAtLeast(0L)
+                var conn = obj.optBoolean("connected", false)
+
+                if (ch.equals("SIM", ignoreCase = true)) {
+                    ch = "SIM 1"
+                }
+
+                // Recover real number/name for any legacy "Unknown" SIM log using Android CallLog
+                if (IPDialContactReader.isPlaceholderUnknown(num) && !ch.equals("SIP", ignoreCase = true)) {
+                    val nearby = IPDialCallLogReader.findNearbyCallByTimestamp(ctx, ts, dir)
+                    if (nearby != null && !IPDialContactReader.isPlaceholderUnknown(nearby.number)) {
+                        num = nearby.number
+                        if (name.isBlank()) name = IPDialContactReader.sanitizeName(nearby.contactName)
+                        if (dur == 0L) dur = nearby.durationSec
+                        conn = nearby.connected
+                        ch = nearby.channel
+                    } else if (systemCalls.isNotEmpty()) {
+                        // Skip stale unresolvable legacy "Unknown" SIM record when system CallLog is available
+                        continue
+                    } else {
+                        num = "Private Number"
+                    }
+                }
+
+                if (num.isBlank()) continue
+                if (name.isBlank() && !IPDialContactReader.isPlaceholderUnknown(num)) {
+                    name = IPDialContactReader.lookupContactName(ctx, num)
+                }
+
+                val key = normDigits(num)
+                val alreadyInSystemLog = !ch.equals("SIP", ignoreCase = true) && merged.any { existing ->
+                    !existing.channel.equals("SIP", ignoreCase = true) &&
+                        kotlin.math.abs(existing.timestamp - ts) <= 65_000L &&
+                        (existing.number.equals(num, ignoreCase = true) ||
+                            (key.isNotEmpty() && normDigits(existing.number) == key))
+                }
+                if (!alreadyInSystemLog) {
+                    merged.add(
+                        CallHistoryRecord(
+                            channel = ch,
+                            direction = dir,
+                            number = num,
+                            contactName = name,
+                            timestamp = ts,
+                            durationSec = dur,
+                            connected = conn
+                        )
+                    )
+                }
+            }
+
+            merged.sortByDescending { it.timestamp }
+            _uiState.update { it.copy(history = merged.take(150)) }
         }
     }
 
@@ -1419,8 +1494,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val num = obj.optString("peerNumber", "")
-                var name = obj.optString("peerName", "")
-                if (name.isBlank() && num.isNotBlank()) {
+                var name = IPDialContactReader.sanitizeName(obj.optString("peerName", ""))
+                if (name.isBlank() && !IPDialContactReader.isPlaceholderUnknown(num)) {
                     name = IPDialContactReader.lookupContactName(ctx, num)
                 }
                 list.add(
@@ -2316,6 +2391,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun onAppForeground() {
         val snap = _uiState.value
         val callRunning = snap.callScreenMode != CallScreenMode.NONE
+        refreshContacts()
+        refreshHistory()
         IPDialRemoteConfigManager.sendHeartbeatAsync(
             ctx,
             true,

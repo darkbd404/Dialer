@@ -20,6 +20,7 @@ public class IPDialPermissions {
     public static String[] requiredPermissions() {
         ArrayList<String> list = new ArrayList<>();
         list.add(Manifest.permission.READ_PHONE_STATE);
+        list.add(Manifest.permission.READ_CALL_LOG);
         list.add(Manifest.permission.CALL_PHONE);
         list.add(Manifest.permission.READ_CONTACTS);
         list.add(Manifest.permission.WRITE_CONTACTS);
@@ -41,6 +42,10 @@ public class IPDialPermissions {
     public static boolean hasPhonePermissions(Context c) {
         return hasPermission(c, Manifest.permission.READ_PHONE_STATE)
                 && hasPermission(c, Manifest.permission.CALL_PHONE);
+    }
+
+    public static boolean hasCallLogPermission(Context c) {
+        return hasPermission(c, Manifest.permission.READ_CALL_LOG);
     }
 
     public static boolean hasContactsPermission(Context c) {

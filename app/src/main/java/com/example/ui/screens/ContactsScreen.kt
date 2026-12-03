@@ -79,7 +79,8 @@ fun ContactsScreen(
 
     val grouped = remember(filtered) {
         filtered.groupBy { item ->
-            val first = item.name.trim().firstOrNull()?.uppercaseChar() ?: '#'
+            val label = item.name.ifBlank { item.number }
+            val first = label.trim().firstOrNull()?.uppercaseChar() ?: '#'
             if (first.isLetter()) first.toString() else "#"
         }
     }
@@ -374,16 +375,19 @@ fun ContactsScreen(
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
             ) {
+                val sheetTitle = contact.name.ifBlank { contact.number }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    ContactAvatar(name = contact.name, sizeDp = 50)
+                    ContactAvatar(name = sheetTitle, sizeDp = 50)
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(contact.name, style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            text = contact.number,
-                            style = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(sheetTitle, style = MaterialTheme.typography.titleLarge)
+                        if (contact.name.isNotBlank() && contact.number.isNotBlank()) {
+                            Text(
+                                text = contact.number,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     if (contact.lastChannel.isNotBlank()) {
                         ChannelChipSmall(channel = contact.lastChannel, simSlots = state.simSlots)
@@ -490,6 +494,9 @@ private fun ContactRow(
     onEditClick: () -> Unit,
     onQuickCall: () -> Unit
 ) {
+    val displayTitle = contact.name.ifBlank { contact.number }
+    val showNumberSub = contact.name.isNotBlank() && contact.number.isNotBlank() &&
+        !contact.name.equals(contact.number, ignoreCase = true)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -497,13 +504,15 @@ private fun ContactRow(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ContactAvatar(name = contact.name, sizeDp = 42)
+        ContactAvatar(name = displayTitle, sizeDp = 42)
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = contact.name,
-                    style = MaterialTheme.typography.titleMedium,
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = if (!showNumberSub) JetBrainsMonoFontFamily else PlusJakartaFontFamily
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -514,13 +523,15 @@ private fun ContactRow(
                     ChannelChipSmall(channel = contact.lastChannel, simSlots = simSlots)
                 }
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = contact.number,
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
+            if (showNumberSub) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = contact.number,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
         }
         if (showEditButton) {
             Spacer(modifier = Modifier.width(4.dp))

@@ -1069,7 +1069,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    PermissionGridTile(Icons.Rounded.Phone, "Phone & SIM", state.hasPhonePermission, onPermClick, Modifier.weight(1f), permMaint)
+                    PermissionGridTile(Icons.Rounded.Phone, "Phone & Log", state.hasPhonePermission && state.hasCallLogPermission, onPermClick, Modifier.weight(1f), permMaint)
                     PermissionGridTile(Icons.Rounded.Contacts, "Contacts", state.hasContactsPermission && state.hasWriteContactsPermission, onPermClick, Modifier.weight(1f), permMaint)
                     PermissionGridTile(Icons.Rounded.Sms, "SIM SMS", state.hasSmsPermission, onPermClick, Modifier.weight(1f), permMaint)
                 }

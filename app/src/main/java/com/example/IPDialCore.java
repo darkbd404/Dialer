@@ -217,8 +217,8 @@ public class IPDialCore {
     }
 
     public static void placeSimCall(Context context, String number, int simSlot) throws Exception {
-        if (number == null || number.trim().isEmpty()) {
-            throw new Exception("Phone number is empty");
+        if (IPDialContactReader.isPlaceholderUnknown(number)) {
+            throw new Exception("Phone number is unavailable");
         }
         if (Build.VERSION.SDK_INT >= 23 &&
                 context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
@@ -226,16 +226,12 @@ public class IPDialCore {
         }
 
         String channelCode = simSlot == 0 ? IPDialFeatureStore.CHANNEL_SIM1 : IPDialFeatureStore.CHANNEL_SIM2;
-        String channelDisplay = "SIM " + (simSlot + 1);
-        String customSim = IPDialFeatureStore.getCustomSimName(context, simSlot);
-        if (!customSim.isEmpty()) {
-            channelDisplay = customSim;
-        }
+        String channelLabel = "SIM " + (simSlot + 1);
         String contactName = IPDialContactReader.lookupContactName(context, number);
 
         IPDialFeatureStore.setLastChannelForNumber(context, number, channelCode);
-        IPDialFeatureStore.addCallHistory(context, "SIM " + (simSlot + 1), "Outgoing", number, contactName, 0L, true);
-        IPDialBackgroundService.markOutgoingSimCall(number, contactName, channelDisplay);
+        IPDialFeatureStore.addCallHistory(context, channelLabel, "Outgoing", number, contactName, 0L, true);
+        IPDialBackgroundService.markOutgoingSimCall(number, contactName, channelLabel);
         IPDialBackgroundService.start(context);
 
         Uri uri = Uri.fromParts("tel", number.trim(), null);

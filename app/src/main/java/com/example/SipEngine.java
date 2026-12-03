@@ -120,7 +120,12 @@ public class SipEngine {
     private String incomingTo;
     private String incomingCSeq;
     private String incomingCallerNumber = "";
+    private String incomingCallerDisplayName = "";
     private volatile boolean isIncomingCallRing = false;
+
+    public String getIncomingCallerDisplayName() {
+        return incomingCallerDisplayName == null ? "" : incomingCallerDisplayName;
+    }
 
     private final java.util.Map<String, PendingSipMessage> pendingMessages =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -1049,7 +1054,7 @@ public class SipEngine {
                 callId = incomingCallId;
                 extractRecordRoutes(msg, false);
 
-                incomingCallerNumber = extractCallerNumber(incomingFrom);
+                incomingCallerNumber = extractIncomingCallerNumber(msg);
 
                 StringBuilder b = new StringBuilder();
                 b.append("SIP/2.0 180 Ringing\r\n");
@@ -1064,8 +1069,12 @@ public class SipEngine {
 
                 isIncomingCallRing = true;
                 String callerName = IPDialContactReader.lookupContactName(context, incomingCallerNumber);
+                if (callerName.isEmpty()) {
+                    callerName = extractIncomingDisplayName(msg, incomingCallerNumber);
+                }
+                incomingCallerDisplayName = callerName;
                 IPDialCallNotificationManager.showIncomingCallNotification(context, incomingCallerNumber, callerName);
-                status("Incoming call from: " + incomingCallerNumber);
+                status("Incoming call from: " + (!callerName.isEmpty() ? callerName : incomingCallerNumber));
 
                 if (sipListener != null) {
                     try {
@@ -1105,8 +1114,11 @@ public class SipEngine {
                 }
 
                 IPDialCallNotificationManager.cancelIncomingCallNotification(context);
-                if (isIncomingCallRing && incomingCallerNumber != null && !incomingCallerNumber.isEmpty()) {
+                if (isIncomingCallRing && !IPDialContactReader.isPlaceholderUnknown(incomingCallerNumber)) {
                     String missedName = IPDialContactReader.lookupContactName(context, incomingCallerNumber);
+                    if (missedName.isEmpty()) {
+                        missedName = IPDialContactReader.sanitizeName(incomingCallerDisplayName);
+                    }
                     IPDialCallNotificationManager.showMissedCallNotification(context, missedName, incomingCallerNumber, "SIP");
                     if (sipListener == null) {
                         IPDialFeatureStore.addCallHistory(context, "SIP", "Missed", incomingCallerNumber, missedName, 0L, false);
@@ -1207,13 +1219,64 @@ public class SipEngine {
         }
     }
 
-    private String extractCallerNumber(String fromHeader) {
-        if (fromHeader == null) return "Unknown";
-        try {
-            Matcher m = Pattern.compile("sip:([^@>]+)").matcher(fromHeader);
-            if (m.find()) return m.group(1);
-        } catch (Exception ignored) {}
+    private String extractIncomingCallerNumber(String msg) {
+        String[] headers = new String[]{
+                header(msg, "P-Asserted-Identity"),
+                header(msg, "Remote-Party-ID"),
+                header(msg, "From"),
+                header(msg, "Contact")
+        };
+        for (String hdr : headers) {
+            String candidate = extractCallerNumber(hdr);
+            if (!IPDialContactReader.isPlaceholderUnknown(candidate)) {
+                return candidate;
+            }
+        }
         return "Unknown";
+    }
+
+    private String extractIncomingDisplayName(String msg, String resolvedNumber) {
+        String[] headers = new String[]{
+                header(msg, "From"),
+                header(msg, "P-Asserted-Identity"),
+                header(msg, "Remote-Party-ID")
+        };
+        for (String hdr : headers) {
+            if (hdr == null) continue;
+            int lt = hdr.indexOf('<');
+            if (lt > 0) {
+                String raw = hdr.substring(0, lt).trim();
+                if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length() >= 2) {
+                    raw = raw.substring(1, raw.length() - 1).trim();
+                }
+                String clean = IPDialContactReader.sanitizeName(raw);
+                if (!clean.isEmpty() && !clean.equalsIgnoreCase(resolvedNumber)) {
+                    return clean;
+                }
+            }
+        }
+        return "";
+    }
+
+    private String extractCallerNumber(String fromHeader) {
+        if (fromHeader == null) return "";
+        try {
+            Matcher m = Pattern.compile("(?i)sips?:([^@>;\\s]+)").matcher(fromHeader);
+            if (m.find()) {
+                String user = m.group(1) == null ? "" : m.group(1).trim();
+                int semi = user.indexOf(';');
+                if (semi > 0) user = user.substring(0, semi).trim();
+                if (!IPDialContactReader.isPlaceholderUnknown(user)) return user;
+            }
+            Matcher tm = Pattern.compile("(?i)tel:([^>;\\s]+)").matcher(fromHeader);
+            if (tm.find()) {
+                String tel = tm.group(1) == null ? "" : tm.group(1).trim();
+                int semi = tel.indexOf(';');
+                if (semi > 0) tel = tel.substring(0, semi).trim();
+                if (!IPDialContactReader.isPlaceholderUnknown(tel)) return tel;
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     private void parseChallenge(String challenge) {
