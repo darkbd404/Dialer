@@ -1093,7 +1093,7 @@ fun SettingsScreen(
                 if (devCtrl.mobileCall) add(Triple("Mobile Call", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_mobile") { onCallDeveloperNumber("01620230864", "Abdus Salam • Mobile Call") }))
                 if (devCtrl.ipCall1) add(Triple("IP Call 1", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_ip_1") { onCallDeveloperNumber("09696590864", "Abdus Salam • IP Call 1") }))
                 if (devCtrl.ipCall2) add(Triple("IP Call 2", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_ip_2") { onCallDeveloperNumber("09649230864", "Abdus Salam • IP Call 2") }))
-                if (devCtrl.mail) add(Triple("Mail", Pair(Icons.Rounded.Email, GoogleBlue), Pair("dev_mail_official") { openMailTo(context, "ict.division@salam864.shop") }))
+                if (devCtrl.mail) add(Triple("Mail", Pair(Icons.Rounded.Email, GoogleBlue), Pair("dev_mail_official") { openMailTo(context, "info@salam864.shop") }))
                 if (devCtrl.gmail) add(Triple("Gmail", Pair(Icons.Rounded.MarkEmailRead, Color(0xFFEA4335)), Pair("dev_mail_gmail") { openMailTo(context, "salam230864@gmail.com") }))
                 if (devCtrl.facebook) add(Triple("Facebook", Pair(Icons.Rounded.Facebook, Color(0xFF1877F2)), Pair("dev_social_facebook") { openExternalUrl(context, "https://www.facebook.com/Salam.864") }))
                 if (devCtrl.messenger) add(Triple("Messenger", Pair(Icons.Rounded.Forum, Color(0xFF0084FF)), Pair("dev_social_messenger") { openExternalUrl(context, "https://m.me/Salam.864") }))

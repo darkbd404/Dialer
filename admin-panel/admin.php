@@ -3014,10 +3014,10 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         <span class="dev-tile-sub">09649230864</span>
                     </a>
 
-                    <a class="dev-tile" href="mailto:ict.division@salam864.shop">
+                    <a class="dev-tile" href="mailto:info@salam864.shop">
                         <span class="icon-badge" style="--c: var(--blue);"><?= icon_svg('mail', 20) ?></span>
                         <span class="dev-tile-title">Mail</span>
-                        <span class="dev-tile-sub">ict.division@salam864.shop</span>
+                        <span class="dev-tile-sub">info@salam864.shop</span>
                     </a>
                     <a class="dev-tile" href="mailto:salam230864@gmail.com">
                         <span class="icon-badge" style="--c: var(--gmail);"><?= icon_svg('mail', 20) ?></span>
