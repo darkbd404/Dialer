@@ -22,26 +22,33 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.awaitCancellation
 import com.example.DialerUiState
 import com.example.IPDialFeatureStore
 import com.example.SimDisplayInfo
@@ -53,7 +60,7 @@ import com.example.isFeatureMaint
 import com.example.ui.theme.*
 import kotlin.math.absoluteValue
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun DialPadScreen(
     state: DialerUiState,
@@ -61,6 +68,7 @@ fun DialPadScreen(
     onBackspace: () -> Unit,
     onClearNumber: () -> Unit,
     onPasteNumber: (String) -> Unit,
+    onNumberCursorChange: (String, Int, Int) -> Unit = { v, _, _ -> onPasteNumber(v) },
     onCallClick: () -> Unit,
     onForceChannelPicker: () -> Unit,
     onSelectSuggestion: (String) -> Unit,
@@ -227,27 +235,44 @@ fun DialPadScreen(
                 }
             }
 
-            Text(
-                text = state.dialedNumber.ifEmpty { "" },
-                style = MaterialTheme.typography.displaySmall.copy(
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = when {
-                        state.dialedNumber.length > 15 -> 24.sp
-                        state.dialedNumber.length > 11 -> 30.sp
-                        else -> 36.sp
+            val safeLen = state.dialedNumber.length
+            val selStart = state.dialedSelectionStart.coerceIn(0, safeLen)
+            val selEnd = state.dialedSelectionEnd.coerceIn(0, safeLen)
+            InterceptPlatformTextInput(
+                interceptor = { _, _ -> awaitCancellation() }
+            ) {
+                BasicTextField(
+                    value = TextFieldValue(
+                        text = state.dialedNumber,
+                        selection = TextRange(selStart, selEnd)
+                    ),
+                    onValueChange = { tfv ->
+                        val filtered = tfv.text.filter { it.isDigit() || it in "+*#@.-" }
+                        val nextStart = tfv.selection.start.coerceIn(0, filtered.length)
+                        val nextEnd = tfv.selection.end.coerceIn(0, filtered.length)
+                        onNumberCursorChange(filtered, nextStart, nextEnd)
                     },
-                    letterSpacing = 1.sp
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp)
-                    .testTag("dialed_number_display")
-            )
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.displaySmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = when {
+                            state.dialedNumber.length > 15 -> 24.sp
+                            state.dialedNumber.length > 11 -> 30.sp
+                            else -> 36.sp
+                        },
+                        letterSpacing = 1.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .padding(vertical = 4.dp)
+                        .testTag("dialed_number_display")
+                )
+            }
 
             // Pixel Inline Action Pills (Add Contact / Paste / Copy) - Admin Controlled
             if (showQuickActions) {

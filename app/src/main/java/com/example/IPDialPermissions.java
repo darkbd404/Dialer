@@ -28,6 +28,9 @@ public class IPDialPermissions {
         list.add(Manifest.permission.RECORD_AUDIO);
         list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         list.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        if (Build.VERSION.SDK_INT >= 31) {
+            list.add(Manifest.permission.BLUETOOTH_CONNECT);
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             list.add(Manifest.permission.POST_NOTIFICATIONS);
         }
@@ -72,6 +75,11 @@ public class IPDialPermissions {
     public static boolean hasNotificationPermission(Context c) {
         if (Build.VERSION.SDK_INT < 33) return true;
         return hasPermission(c, Manifest.permission.POST_NOTIFICATIONS);
+    }
+
+    public static boolean hasBluetoothPermission(Context c) {
+        if (Build.VERSION.SDK_INT < 31) return true;
+        return hasPermission(c, Manifest.permission.BLUETOOTH_CONNECT);
     }
 
     public static void request(Activity activity) {

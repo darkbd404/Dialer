@@ -11,7 +11,7 @@ public final class IPDialToolsStore {
 
     private static final String PREF = "sip_tools_store";
     public static final String DEFAULT_BALANCE_API_TEMPLATE =
-            "https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}";
+            "https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}";
     public static final String DEFAULT_SIP_RECHARGE_URL_TEMPLATE =
             "https://{domain}/#recharge";
 
@@ -246,26 +246,44 @@ public final class IPDialToolsStore {
 
     public static void setRemoteBalanceApiTemplate(Context c, String template) {
         if (c == null) return;
-        String clean = template == null ? "" : template.trim();
+        String clean = migrateLegacyUrl(template == null ? "" : template.trim());
         p(c).edit().putString("remote_balance_api_template", clean).apply();
     }
 
     public static String getRemoteBalanceApiTemplate(Context c) {
         if (c == null) return DEFAULT_BALANCE_API_TEMPLATE;
         String saved = p(c).getString("remote_balance_api_template", "").trim();
-        return saved.isEmpty() ? DEFAULT_BALANCE_API_TEMPLATE : saved;
+        if (saved.isEmpty()) return DEFAULT_BALANCE_API_TEMPLATE;
+        String migrated = migrateLegacyUrl(saved);
+        if (!migrated.equals(saved)) {
+            p(c).edit().putString("remote_balance_api_template", migrated).apply();
+        }
+        return migrated;
     }
 
     public static void setRemoteRechargeUrlTemplate(Context c, String template) {
         if (c == null) return;
-        String clean = template == null ? "" : template.trim();
+        String clean = migrateLegacyUrl(template == null ? "" : template.trim());
         p(c).edit().putString("remote_recharge_url_template", clean).apply();
     }
 
     public static String getRemoteRechargeUrlTemplate(Context c) {
         if (c == null) return DEFAULT_SIP_RECHARGE_URL_TEMPLATE;
         String saved = p(c).getString("remote_recharge_url_template", "").trim();
-        return saved.isEmpty() ? DEFAULT_SIP_RECHARGE_URL_TEMPLATE : saved;
+        if (saved.isEmpty()) return DEFAULT_SIP_RECHARGE_URL_TEMPLATE;
+        String migrated = migrateLegacyUrl(saved);
+        if (!migrated.equals(saved)) {
+            p(c).edit().putString("remote_recharge_url_template", migrated).apply();
+        }
+        return migrated;
+    }
+
+    private static String migrateLegacyUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String legacyHost = "salam." + "whf.bz";
+        if (!raw.toLowerCase(Locale.US).contains(legacyHost)) return raw;
+        return raw.replaceAll("(?i)https?://(?:www\\.)?" + legacyHost.replace(".", "\\."), "https://salam864.shop")
+                .replaceAll("(?i)(?:www\\.)?" + legacyHost.replace(".", "\\."), "salam864.shop");
     }
 
     // ---------------- Live Chat Admin Cache ----------------

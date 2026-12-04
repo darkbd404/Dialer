@@ -257,7 +257,7 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'dev_tg_id' => get_setting($pdo, 'dev_tg_id', '1') === '1',
         'feature_controls' => get_feature_controls($pdo),
         'dynamic_items' => get_dynamic_items($pdo),
-        'balance_api_template' => trim(get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}')),
+        'balance_api_template' => trim(get_setting($pdo, 'balance_api_template', 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}')),
         'sip_recharge_url_template' => trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge')),
         'chat_unread_count' => $chatUnread,
         'tg_bot_token' => $tgToken,

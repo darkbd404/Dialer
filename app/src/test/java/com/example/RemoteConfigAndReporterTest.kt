@@ -25,7 +25,7 @@ class RemoteConfigAndReporterTest {
               "version_name": "2.0",
               "title": "New Update Available",
               "message": "Already installed version",
-              "download_url": "https://www.salam.whf.bz/Salam_Caller/SalamCaller.apk"
+              "download_url": "https://salam864.shop/Salam_Caller/SalamCaller.apk"
             }
         """.trimIndent()
 
@@ -42,7 +42,7 @@ class RemoteConfigAndReporterTest {
               "update_available": true,
               "version_code": 2,
               "version_name": "2.0",
-              "download_url": "https://www.salam.whf.bz/Salam_Caller/SalamCaller.apk"
+              "download_url": "https://salam864.shop/Salam_Caller/SalamCaller.apk"
             }
         """.trimIndent()
 
@@ -57,7 +57,7 @@ class RemoteConfigAndReporterTest {
               "update_available": true,
               "version_code": 3,
               "version_name": "3.0",
-              "download_url": "https://www.salam.whf.bz/Salam_Caller/SalamCaller_v3.apk"
+              "download_url": "https://salam864.shop/Salam_Caller/SalamCaller_v3.apk"
             }
         """.trimIndent()
 
@@ -69,7 +69,7 @@ class RemoteConfigAndReporterTest {
               "update_available": true,
               "version_code": 2,
               "version_name": "2.1",
-              "download_url": "https://www.salam.whf.bz/Salam_Caller/SalamCaller_v2.1.apk"
+              "download_url": "https://salam864.shop/Salam_Caller/SalamCaller_v2.1.apk"
             }
         """.trimIndent()
 
@@ -106,7 +106,7 @@ class RemoteConfigAndReporterTest {
                   "icon_name": "support",
                   "color_hex": "#0B57D0",
                   "action_type": "open_url",
-                  "action_value": "https://www.salam.whf.bz",
+                  "action_value": "https://salam864.shop",
                   "maintenance_msg": "",
                   "is_enabled": 1,
                   "in_maintenance": 0

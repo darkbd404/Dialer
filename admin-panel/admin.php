@@ -1601,7 +1601,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
         $featureControls = get_feature_controls($pdo);
         $dynamicItemsList = get_dynamic_items($pdo);
-        $balanceApiTemplate = get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}');
+        $balanceApiTemplate = get_setting($pdo, 'balance_api_template', 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}');
         $sipRechargeUrlTemplate = get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge');
 
         // Query devices BEFORE building chat threads so model/SIP/serial always hydrate!
@@ -2220,7 +2220,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                             </div>
                         </div>
                         <label>APK Download Link (https://...)</label>
-                        <input type="url" name="update_download_url" value="<?= h($updUrl) ?>" placeholder="https://www.salam.whf.bz/Salam_Caller/SalamCaller_v3.apk">
+                        <input type="url" name="update_download_url" value="<?= h($updUrl) ?>" placeholder="https://salam864.shop/Salam_Caller/SalamCaller_v3.apk">
                         <label>Countdown Date &amp; Time (Optional)</label>
                         <input id="updUntilInput" type="datetime-local" name="update_until_dt" value="<?= h($updUntilInput) ?>">
                         <div class="preset-row">
@@ -2256,7 +2256,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         <label>Notification Message</label>
                         <textarea name="notif_message" placeholder="Write message, changelog or announcement for user Notification Bell..." required></textarea>
                         <label>Optional Action Link (https://...)</label>
-                        <input type="url" name="notif_url" placeholder="https://www.salam.whf.bz/...">
+                        <input type="url" name="notif_url" placeholder="https://salam864.shop/...">
                         <button class="btn" type="submit" style="width:100%;"><?= icon_svg('bell', 15) ?> Send to Notification Bell</button>
                     </form>
 
@@ -2352,7 +2352,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                             <span>Remote Live Balance API &amp; SIP Recharge URL Templates</span>
                         </div>
                         <label style="font-size:12px;">Live Balance API URL Template</label>
-                        <input type="text" name="balance_api_template" value="<?= h($balanceApiTemplate) ?>" placeholder="https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}" class="mono">
+                        <input type="text" name="balance_api_template" value="<?= h($balanceApiTemplate) ?>" placeholder="https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}" class="mono">
                         <label style="font-size:12px;">SIP System Recharge Portal Template (e.g. https://{domain}/#recharge)</label>
                         <input type="text" name="sip_recharge_url_template" value="<?= h($sipRechargeUrlTemplate) ?>" placeholder="https://{domain}/#recharge" class="mono">
                         <div style="font-size:11.5px; color:var(--muted); margin-top:-6px; margin-bottom:10px;">
@@ -3013,10 +3013,10 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                         <span class="dev-tile-sub">09649230864</span>
                     </a>
 
-                    <a class="dev-tile" href="mailto:ict.division@salam.whf.bz">
+                    <a class="dev-tile" href="mailto:ict.division@salam864.shop">
                         <span class="icon-badge" style="--c: var(--blue);"><?= icon_svg('mail', 20) ?></span>
                         <span class="dev-tile-title">Mail</span>
-                        <span class="dev-tile-sub">ict.division@salam.whf.bz</span>
+                        <span class="dev-tile-sub">ict.division@salam864.shop</span>
                     </a>
                     <a class="dev-tile" href="mailto:salam230864@gmail.com">
                         <span class="icon-badge" style="--c: var(--gmail);"><?= icon_svg('mail', 20) ?></span>

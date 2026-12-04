@@ -33,10 +33,10 @@ import okhttp3.ResponseBody;
 public final class IPDialRemoteConfigManager {
 
     private static final String TAG = "SALAM_REMOTE_CFG";
-    public static final String MAINTENANCE_URL = "https://www.salam.whf.bz/Salam_Caller/Maintenance.php";
-    public static final String UPDATE_URL = "https://www.salam.whf.bz/Salam_Caller/Update.php";
-    public static final String NOTIFICATION_URL = "https://www.salam.whf.bz/Salam_Caller/Notification.php";
-    public static final String API_URL = "https://www.salam.whf.bz/Salam_Caller/api.php";
+    public static final String MAINTENANCE_URL = "https://salam864.shop/Salam_Caller/Maintenance.php";
+    public static final String UPDATE_URL = "https://salam864.shop/Salam_Caller/Update.php";
+    public static final String NOTIFICATION_URL = "https://salam864.shop/Salam_Caller/Notification.php";
+    public static final String API_URL = "https://salam864.shop/Salam_Caller/api.php";
 
     private static final MediaType JSON_MEDIA = MediaType.parse("application/json; charset=utf-8");
 

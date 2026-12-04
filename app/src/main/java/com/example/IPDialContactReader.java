@@ -272,6 +272,54 @@ public final class IPDialContactReader {
         return intent;
     }
 
+    public static boolean addContact(Context context, String name, String number) {
+        if (context == null || !hasWritePermission(context)) return false;
+        String cleanNumber = number == null ? "" : number.trim();
+        String cleanName = sanitizeName(name);
+        if (cleanNumber.isEmpty() || isPlaceholderUnknown(cleanNumber)) return false;
+        try {
+            ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+            ops.add(ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                    .build());
+            if (!cleanName.isEmpty()) {
+                ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                        .build());
+            }
+            ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                    .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, cleanNumber)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                    .build());
+            context.getContentResolver().applyBatch(ContactsContract.AUTHORITY, ops);
+            EXACT_NAME_CACHE.clear();
+            SUFFIX_NAME_CACHE.clear();
+            lastCacheLoadedAtMs = 0L;
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static Intent createSystemInsertIntent(String number, String name) {
+        Intent intent = new Intent(ContactsContract.Intents.Insert.ACTION);
+        intent.setType(ContactsContract.RawContacts.CONTENT_TYPE);
+        if (number != null && !number.trim().isEmpty()) {
+            intent.putExtra(ContactsContract.Intents.Insert.PHONE, number.trim());
+        }
+        String cleanName = sanitizeName(name);
+        if (!cleanName.isEmpty()) {
+            intent.putExtra(ContactsContract.Intents.Insert.NAME, cleanName);
+        }
+        intent.putExtra("finishActivityOnSaveCompleted", true);
+        return intent;
+    }
+
     public static String lookupContactName(Context context, String phoneNumber) {
         if (context == null || isPlaceholderUnknown(phoneNumber)) return "";
         if (!hasPermission(context)) return "";

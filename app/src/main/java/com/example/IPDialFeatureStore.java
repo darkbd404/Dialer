@@ -277,6 +277,21 @@ public final class IPDialFeatureStore {
         }
     }
 
+    public static synchronized void pauseActiveSipAccount(Context c) {
+        if (c == null) return;
+        try {
+            JSONArray arr = getSipAccountsJson(c);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj != null) {
+                    obj.put("is_active", false);
+                }
+            }
+            p(c).edit().putString("sip_accounts_list", arr.toString()).apply();
+        } catch (Exception ignored) {}
+        clearSipProfile(c);
+    }
+
     public static synchronized String deleteSipAccount(Context c, String accountId) {
         if (c == null || accountId == null || accountId.trim().isEmpty()) return "";
         String target = accountId.trim();

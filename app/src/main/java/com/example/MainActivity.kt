@@ -458,6 +458,8 @@ private fun SalamCallerApp(
                                         viewModel.updateDialedNumber(num)
                                         viewModel.initiateCall(num, forceShowPicker = true)
                                     },
+                                    onEditNumber = viewModel::editNumberInDialpad,
+                                    onSaveContact = viewModel::addNewContact,
                                     onClearHistory = viewModel::clearHistory,
                                     onRequestPermissions = onRequestAllPermissions,
                                     onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
@@ -484,6 +486,7 @@ private fun SalamCallerApp(
                                     onBackspace = viewModel::backspaceDigit,
                                     onClearNumber = viewModel::clearDialedNumber,
                                     onPasteNumber = viewModel::updateDialedNumber,
+                                    onNumberCursorChange = viewModel::updateDialedNumber,
                                     onCallClick = { viewModel.initiateCall() },
                                     onForceChannelPicker = {
                                         if (state.dialedNumber.isNotBlank()) {
@@ -529,6 +532,7 @@ private fun SalamCallerApp(
                             onSelectTheme = viewModel::setThemePreference,
                             onSaveSipAccount = viewModel::saveAndRegisterSip,
                             onSwitchSipAccount = viewModel::switchSipAccount,
+                            onToggleSipAccountActive = viewModel::setSipAccountActive,
                             onDeleteSipAccount = viewModel::deleteSipAccount,
                             onLogoutSip = viewModel::logoutSip,
                             onRefreshBalance = viewModel::refreshBalance,
@@ -601,7 +605,8 @@ private fun SalamCallerApp(
                 onToggleHold = viewModel::toggleHold,
                 onToggleKeypad = viewModel::toggleInCallKeypad,
                 onSendDtmf = viewModel::sendInCallDtmf,
-                onToggleRecording = viewModel::toggleRecordingInCall
+                onToggleRecording = viewModel::toggleRecordingInCall,
+                onToggleBluetooth = viewModel::toggleBluetoothAudio
             )
         }
 

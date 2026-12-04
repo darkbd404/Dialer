@@ -2,8 +2,12 @@ package com.example
 
 import android.app.Application
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.Ringtone
@@ -15,6 +19,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -181,6 +186,8 @@ enum class CallScreenMode {
 data class DialerUiState(
     val selectedTab: Int = 2, // 0: Recents, 1: Contacts, 2: Dial Pad, 3: Messages, 4: Settings
     val dialedNumber: String = "",
+    val dialedSelectionStart: Int = 0,
+    val dialedSelectionEnd: Int = 0,
     val contactSuggestions: List<IPDialContactReader.ContactItem> = emptyList(),
     val contacts: List<IPDialContactReader.ContactItem> = emptyList(),
     val contactsQuery: String = "",
@@ -238,6 +245,9 @@ data class DialerUiState(
     val isOnHold: Boolean = false,
     val isRecordingActive: Boolean = false,
     val showInCallKeypad: Boolean = false,
+    val isBluetoothAvailable: Boolean = false,
+    val isBluetoothActive: Boolean = false,
+    val bluetoothDeviceName: String = "",
 
     // Google Drive Backup (Optional)
     val googleSignedIn: Boolean = false,
@@ -368,9 +378,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private var toneGenerator: ToneGenerator? = null
     private val audioManager: AudioManager? =
         ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioDeviceCallback: Any? = null
+    private var scoStateReceiver: BroadcastReceiver? = null
 
     init {
         loadAllState()
+        registerAudioRoutingCallbacks()
         attachSipListener()
         IPDialCore.start(ctx)
         if (IPDialFeatureStore.isBackgroundEnabled(ctx)) {
@@ -380,6 +393,64 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         startBalancePolling()
         IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
         checkRemoteStatus(silent = true)
+    }
+
+    private fun registerAudioRoutingCallbacks() {
+        syncBluetoothUiState(autoRouteIfInCall = false)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioManager != null) {
+                val cb = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                        mainHandler.post { syncBluetoothUiState(autoRouteIfInCall = true) }
+                    }
+
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                        mainHandler.post { syncBluetoothUiState(autoRouteIfInCall = true) }
+                    }
+                }
+                audioManager.registerAudioDeviceCallback(cb, mainHandler)
+                audioDeviceCallback = cb
+            }
+        } catch (_: Exception) {}
+
+        try {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    mainHandler.post { syncBluetoothUiState(autoRouteIfInCall = false) }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+                addAction("android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED")
+            }
+            ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            scoStateReceiver = receiver
+        } catch (_: Exception) {}
+    }
+
+    private fun syncBluetoothUiState(autoRouteIfInCall: Boolean) {
+        val btAvailable = IPDialCore.isBluetoothHeadsetConnected(ctx)
+        val btName = if (btAvailable) IPDialCore.getConnectedBluetoothName(ctx) else ""
+        val snap = _uiState.value
+        val inCall = snap.callScreenMode != CallScreenMode.NONE
+        var btActive = snap.isBluetoothActive && btAvailable
+        if (autoRouteIfInCall && inCall) {
+            if (btAvailable && !snap.isSpeaker) {
+                btActive = IPDialCore.applyCallAudioRoute(ctx, IPDialCore.AUDIO_ROUTE_BLUETOOTH)
+            } else if (!btAvailable && snap.isBluetoothActive) {
+                btActive = false
+                if (!snap.isSpeaker) {
+                    IPDialCore.applyCallAudioRoute(ctx, IPDialCore.AUDIO_ROUTE_EARPIECE)
+                }
+            }
+        }
+        _uiState.update {
+            it.copy(
+                isBluetoothAvailable = btAvailable,
+                bluetoothDeviceName = btName,
+                isBluetoothActive = btActive
+            )
+        }
     }
 
     fun loadAllState() {
@@ -952,6 +1023,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         isMuted = false,
                         isSpeaker = false,
                         isOnHold = false,
+                        isBluetoothActive = false,
                         showInCallKeypad = false,
                         totalConnectedCalls = IPDialFeatureStore.getTotalConnectedCalls(ctx),
                         totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
@@ -989,7 +1061,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateDialedNumber(value: String) {
+    fun updateDialedNumber(
+        value: String,
+        selStart: Int = value.length,
+        selEnd: Int = value.length
+    ) {
+        val safeStart = selStart.coerceIn(0, value.length)
+        val safeEnd = selEnd.coerceIn(0, value.length)
         val remembered = IPDialFeatureStore.getLastChannelForNumber(ctx, value)
         val suggestions = if (value.length >= 2) {
             _uiState.value.contacts.filter {
@@ -1001,17 +1079,33 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 dialedNumber = value,
+                dialedSelectionStart = safeStart,
+                dialedSelectionEnd = safeEnd,
                 rememberedChannelForInput = remembered,
                 contactSuggestions = suggestions
             )
         }
     }
 
+    fun editNumberInDialpad(number: String) {
+        val clean = number.trim()
+        updateDialedNumber(clean, clean.length, clean.length)
+        _uiState.update { it.copy(selectedTab = 2) }
+    }
+
     fun appendDigit(digit: String) {
         if (_uiState.value.dialpadTonesEnabled && digit.isNotEmpty()) {
             playDialTone(digit[0])
         }
-        updateDialedNumber(_uiState.value.dialedNumber + digit)
+        val state = _uiState.value
+        val current = state.dialedNumber
+        val rawStart = state.dialedSelectionStart.coerceIn(0, current.length)
+        val rawEnd = state.dialedSelectionEnd.coerceIn(0, current.length)
+        val start = minOf(rawStart, rawEnd)
+        val end = maxOf(rawStart, rawEnd)
+        val updated = current.substring(0, start) + digit + current.substring(end)
+        val nextCursor = start + digit.length
+        updateDialedNumber(updated, nextCursor, nextCursor)
     }
 
     private fun playDialTone(ch: Char) {
@@ -1041,14 +1135,27 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun backspaceDigit() {
-        val current = _uiState.value.dialedNumber
-        if (current.isNotEmpty()) {
-            updateDialedNumber(current.dropLast(1))
+        val state = _uiState.value
+        val current = state.dialedNumber
+        if (current.isEmpty()) return
+        val rawStart = state.dialedSelectionStart.coerceIn(0, current.length)
+        val rawEnd = state.dialedSelectionEnd.coerceIn(0, current.length)
+        val start = minOf(rawStart, rawEnd)
+        val end = maxOf(rawStart, rawEnd)
+        if (start != end) {
+            val updated = current.substring(0, start) + current.substring(end)
+            updateDialedNumber(updated, start, start)
+        } else if (start > 0) {
+            val updated = current.substring(0, start - 1) + current.substring(start)
+            updateDialedNumber(updated, start - 1, start - 1)
+        } else if (current.isNotEmpty() && state.dialedSelectionStart == 0 && state.dialedSelectionEnd == 0) {
+            val updated = current.dropLast(1)
+            updateDialedNumber(updated, updated.length, updated.length)
         }
     }
 
     fun clearDialedNumber() {
-        updateDialedNumber("")
+        updateDialedNumber("", 0, 0)
     }
 
     fun initiateCall(
@@ -1307,6 +1414,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 isMuted = false,
                 isSpeaker = false,
                 isOnHold = false,
+                isBluetoothActive = false,
                 showInCallKeypad = false,
                 totalConnectedCalls = IPDialFeatureStore.getTotalConnectedCalls(ctx),
                 totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
@@ -1326,7 +1434,40 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val next = !_uiState.value.isSpeaker
         IPDialCore.setSpeakerAudioEnabled(ctx, next)
         IPDialCore.sip(ctx).setSpeaker(next)
-        _uiState.update { it.copy(isSpeaker = next) }
+        val btAvailable = IPDialCore.isBluetoothHeadsetConnected(ctx)
+        val btName = if (btAvailable) IPDialCore.getConnectedBluetoothName(ctx) else ""
+        _uiState.update {
+            it.copy(
+                isSpeaker = next,
+                isBluetoothAvailable = btAvailable,
+                bluetoothDeviceName = btName,
+                isBluetoothActive = !next && btAvailable
+            )
+        }
+    }
+
+    fun toggleBluetoothAudio() {
+        val btAvailable = IPDialCore.isBluetoothHeadsetConnected(ctx)
+        val btName = if (btAvailable) IPDialCore.getConnectedBluetoothName(ctx) else ""
+        if (!btAvailable) {
+            _uiState.update {
+                it.copy(isBluetoothAvailable = false, isBluetoothActive = false, bluetoothDeviceName = "")
+            }
+            showStatusMessage("No Bluetooth earbud connected")
+            return
+        }
+        val nextBt = !_uiState.value.isBluetoothActive
+        val targetRoute = if (nextBt) IPDialCore.AUDIO_ROUTE_BLUETOOTH else IPDialCore.AUDIO_ROUTE_EARPIECE
+        val ok = IPDialCore.applyCallAudioRoute(ctx, targetRoute)
+        IPDialCore.sip(ctx).setSpeaker(false)
+        _uiState.update {
+            it.copy(
+                isBluetoothAvailable = true,
+                bluetoothDeviceName = btName,
+                isBluetoothActive = nextBt && ok,
+                isSpeaker = false
+            )
+        }
     }
 
     fun toggleHold() {
@@ -1396,6 +1537,28 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             showStatusMessage("Contact updated")
         } else {
             showStatusMessage("Could not update contact directly; try System Editor")
+        }
+        return ok
+    }
+
+    fun addNewContact(name: String, number: String): Boolean {
+        if (!IPDialContactReader.hasWritePermission(ctx)) {
+            showStatusMessage("Allow Contacts write permission or use System Editor")
+            return false
+        }
+        val cleanNum = number.trim()
+        if (cleanNum.isEmpty() || IPDialContactReader.isPlaceholderUnknown(cleanNum)) {
+            showStatusMessage("Phone number cannot be empty")
+            return false
+        }
+        val ok = IPDialContactReader.addContact(ctx, name, cleanNum)
+        if (ok) {
+            refreshContacts()
+            refreshHistory()
+            refreshMessages()
+            showStatusMessage("Contact saved")
+        } else {
+            showStatusMessage("Could not save contact directly; try System Editor")
         }
         return ok
     }
@@ -1813,11 +1976,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         showStatusMessage("SIP account removed")
     }
 
-    fun logoutSip() {
+    fun setSipAccountActive(accountId: String, active: Boolean) {
+        if (active) {
+            switchSipAccount(accountId)
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
         }
-        IPDialFeatureStore.clearSipProfile(ctx)
+        IPDialFeatureStore.pauseActiveSipAccount(ctx)
         _uiState.update {
             it.copy(
                 sipUsername = "",
@@ -1829,7 +1996,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipAccounts = readSipAccountsList(),
                 sipRegistered = false,
                 isSipConnecting = false,
-                sipStatusText = "Offline",
+                sipStatusText = "Inactive",
                 balanceText = "",
                 balanceCurrency = "",
                 balanceLastSyncTime = 0L,
@@ -1837,7 +2004,34 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
-        showStatusMessage("Active SIP session disconnected")
+        showStatusMessage("SIP account turned off (saved for quick reuse)")
+    }
+
+    fun logoutSip() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
+        }
+        IPDialFeatureStore.pauseActiveSipAccount(ctx)
+        _uiState.update {
+            it.copy(
+                sipUsername = "",
+                sipPassword = "",
+                sipServer = "",
+                sipPort = "5060",
+                sipAccountName = "",
+                activeSipAccountId = "",
+                sipAccounts = readSipAccountsList(),
+                sipRegistered = false,
+                isSipConnecting = false,
+                sipStatusText = "Inactive",
+                balanceText = "",
+                balanceCurrency = "",
+                balanceLastSyncTime = 0L,
+                balanceError = null
+            )
+        }
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        showStatusMessage("Active SIP session paused")
     }
 
     private fun autoLoginIfSaved() {
@@ -2769,20 +2963,34 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun prepareVoiceAudio() {
         try {
-            audioManager?.let {
-                it.mode = AudioManager.MODE_IN_COMMUNICATION
-                it.isMicrophoneMute = false
+            val btAvailable = IPDialCore.isBluetoothHeadsetConnected(ctx)
+            val btName = if (btAvailable) IPDialCore.getConnectedBluetoothName(ctx) else ""
+            val wantSpeaker = _uiState.value.isSpeaker
+            val route = when {
+                wantSpeaker -> IPDialCore.AUDIO_ROUTE_SPEAKER
+                btAvailable -> IPDialCore.AUDIO_ROUTE_BLUETOOTH
+                else -> IPDialCore.AUDIO_ROUTE_EARPIECE
             }
-            IPDialCore.setSpeakerAudioEnabled(ctx, false)
+            val routedOk = IPDialCore.applyCallAudioRoute(ctx, route)
+            audioManager?.isMicrophoneMute = _uiState.value.isMuted
+            _uiState.update {
+                it.copy(
+                    isBluetoothAvailable = btAvailable,
+                    bluetoothDeviceName = btName,
+                    isBluetoothActive = (route == IPDialCore.AUDIO_ROUTE_BLUETOOTH && routedOk)
+                )
+            }
         } catch (_: Exception) {}
     }
 
     private fun resetVoiceAudio() {
         try {
-            IPDialCore.setSpeakerAudioEnabled(ctx, false)
-            audioManager?.let {
-                it.mode = AudioManager.MODE_NORMAL
-                it.isMicrophoneMute = false
+            IPDialCore.clearCallAudioRoute(ctx)
+            _uiState.update {
+                it.copy(
+                    isBluetoothActive = false,
+                    isSpeaker = false
+                )
             }
         } catch (_: Exception) {}
     }
@@ -3202,6 +3410,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         stopChatPolling()
         stopPlayback()
         stopRingtone()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback is AudioDeviceCallback) {
+                audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback as AudioDeviceCallback)
+            }
+        } catch (_: Exception) {}
+        try {
+            scoStateReceiver?.let { ctx.unregisterReceiver(it) }
+        } catch (_: Exception) {}
         try { toneGenerator?.release() } catch (_: Exception) {}
     }
 }

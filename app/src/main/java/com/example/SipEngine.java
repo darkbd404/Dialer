@@ -52,14 +52,18 @@ public class SipEngine {
 
     private DatagramSocket sipSocket;
     private Thread sipThread;
+    private final Object socketLock = new Object();
     private volatile boolean running;
+    private volatile boolean autoReconnectEnabled;
 
-    private String username;
-    private String password;
-    private String server;
-    private int serverPort = 5060;
-    private String localIp = "0.0.0.0";
-    private int localSipPort;
+    private volatile String username;
+    private volatile String password;
+    private volatile String server;
+    private volatile int serverPort = 5060;
+    private volatile String localIp = "0.0.0.0";
+    private volatile int localSipPort;
+    private volatile InetAddress cachedServerAddress;
+    private volatile String cachedServerHost;
 
     private String realm;
     private String nonce;
@@ -79,6 +83,11 @@ public class SipEngine {
     private volatile boolean incomingDialogActive;
     private volatile boolean muted;
     private volatile boolean speaker;
+    private volatile long lastRegisterSentAtMs = 0L;
+    private volatile long lastRegisterAckAtMs = 0L;
+    private volatile long lastNatKeepAliveAtMs = 0L;
+    private volatile long outgoingDialStartedAtMs = 0L;
+    private volatile int missedKeepAliveCount = 0;
 
     private String currentTarget;
     private String remoteContactUri;
@@ -98,6 +107,10 @@ public class SipEngine {
     private String remoteRtpIp;
     private int remoteRtpPort = -1;
     private int localRtpPort = -1;
+    private volatile int remoteTelephoneEventPt = 101;
+    private volatile boolean remoteHasTelephoneEvent = false;
+    private final java.util.concurrent.ConcurrentLinkedQueue<Integer> dtmfQueue =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
 
     private AudioRecord recorder;
     private AudioTrack player;
@@ -155,23 +168,27 @@ public class SipEngine {
         }
     }
 
-    private Listener listener;
-    private SipListener sipListener;
+    private volatile Listener listener;
+    private volatile SipListener sipListener;
 
     private SipEngine(Context c) {
         context = c.getApplicationContext();
     }
 
-    public static synchronized SipEngine get(Context c) {
-        if (instance == null) instance = new SipEngine(c);
+    public static SipEngine get(Context c) {
+        if (instance == null) {
+            synchronized (SipEngine.class) {
+                if (instance == null) instance = new SipEngine(c);
+            }
+        }
         return instance;
     }
 
-    public synchronized void setListener(Listener l) {
+    public void setListener(Listener l) {
         listener = l;
     }
 
-    public synchronized void setListener(SipListener l) {
+    public void setListener(SipListener l) {
         sipListener = l;
     }
 
@@ -215,33 +232,35 @@ public class SipEngine {
         } catch (Exception ignored) {}
     }
 
-    public synchronized void start() throws Exception {
-        if (running && sipSocket != null && !sipSocket.isClosed()) return;
+    public void start() throws Exception {
+        synchronized (socketLock) {
+            if (running && sipSocket != null && !sipSocket.isClosed()) return;
 
-        try {
-            if (sipSocket != null) {
-                try { sipSocket.close(); } catch (Exception ignored) {}
+            try {
+                if (sipSocket != null) {
+                    try { sipSocket.close(); } catch (Exception ignored) {}
+                }
+
+                sipSocket = new DatagramSocket(0);
+                localSipPort = sipSocket.getLocalPort();
+                localIp = discoverLocalIp();
+
+                running = true;
+                sipThread = new Thread(new Runnable() {
+                    @Override public void run() { sipLoop(); }
+                }, "SIP-UDP");
+                sipThread.start();
+
+                startKeepAliveTimer();
+                status("SIP engine started: " + localIp + ":" + localSipPort);
+            } catch (Exception e) {
+                running = false;
+                if (sipSocket != null) {
+                    try { sipSocket.close(); } catch (Exception ignored) {}
+                }
+                sipSocket = null;
+                throw new Exception("UDP start failed: " + safeMessage(e), e);
             }
-
-            sipSocket = new DatagramSocket(0);
-            localSipPort = sipSocket.getLocalPort();
-            localIp = discoverLocalIp();
-
-            running = true;
-            sipThread = new Thread(new Runnable() {
-                @Override public void run() { sipLoop(); }
-            }, "SIP-UDP");
-            sipThread.start();
-
-            startKeepAliveTimer();
-            status("SIP engine started: " + localIp + ":" + localSipPort);
-        } catch (Exception e) {
-            running = false;
-            if (sipSocket != null) {
-                try { sipSocket.close(); } catch (Exception ignored) {}
-            }
-            sipSocket = null;
-            throw new Exception("UDP start failed: " + safeMessage(e), e);
         }
     }
 
@@ -251,15 +270,89 @@ public class SipEngine {
             @Override public void run() {
                 while (running) {
                     try {
-                        Thread.sleep(30000);
-                        if (registered && username != null && server != null) {
-                            sendRegister(null, null);
+                        Thread.sleep(5000L);
+                        if (!running) break;
+
+                        long now = System.currentTimeMillis();
+
+                        // Guard outgoing dialing so a lost INVITE never stays frozen indefinitely
+                        if (outgoingDialing && !inCall && !dialCancelled
+                                && outgoingDialStartedAtMs > 0L
+                                && (now - outgoingDialStartedAtMs) > 38000L) {
+                            outgoingDialStartedAtMs = 0L;
+                            status("Call failed: Request Timeout");
+                            hangup();
+                            continue;
                         }
-                    } catch (Exception ignored) {}
+
+                        if (!autoReconnectEnabled || username == null || password == null || server == null) {
+                            continue;
+                        }
+
+                        // Detect stalled REGISTER refresh (e.g., silent carrier NAT drop on ICC / BD VoIP)
+                        if (lastRegisterSentAtMs > 0L
+                                && lastRegisterSentAtMs > lastRegisterAckAtMs
+                                && (now - lastRegisterSentAtMs) > 10000L) {
+                            missedKeepAliveCount++;
+                            if (missedKeepAliveCount >= 2) {
+                                missedKeepAliveCount = 0;
+                                registered = false;
+                                cachedServerAddress = null;
+                                localIp = discoverLocalIp();
+                                status("SIP connection lost, reconnecting...");
+                                try {
+                                    sendAuthenticatedOrFreshRegister();
+                                } catch (Exception ignored) {}
+                                continue;
+                            }
+                        }
+
+                        // Send lightweight NAT keepalive every 15s to keep carrier UDP pinhole open
+                        if (registered && (now - lastNatKeepAliveAtMs) >= 15000L) {
+                            sendNatKeepAlive();
+                        }
+
+                        // Periodic authenticated re-REGISTER every 45s (or retry if dropped)
+                        if ((registered && (now - lastRegisterSentAtMs) >= 45000L)
+                                || (!registered && !outgoingDialing && !inCall
+                                    && (now - lastRegisterSentAtMs) >= 12000L)) {
+                            localIp = discoverLocalIp();
+                            sendAuthenticatedOrFreshRegister();
+                        }
+                    } catch (InterruptedException ie) {
+                        if (!running) break;
+                    } catch (Exception e) {
+                        Log.w(TAG, "Keepalive error: " + safeMessage(e));
+                    }
                 }
             }
         }, "SIP-KEEPALIVE");
         keepAliveThread.start();
+    }
+
+    private void sendNatKeepAlive() {
+        try {
+            DatagramSocket sock = sipSocket;
+            if (!running || sock == null || sock.isClosed() || server == null || server.isEmpty()) return;
+            InetAddress addr = resolveServerAddress();
+            byte[] crlf = new byte[]{'\r', '\n', '\r', '\n'};
+            sock.send(new DatagramPacket(crlf, crlf.length, addr, serverPort));
+            lastNatKeepAliveAtMs = System.currentTimeMillis();
+        } catch (Exception ignored) {}
+    }
+
+    private void sendAuthenticatedOrFreshRegister() throws Exception {
+        if (realm != null && nonce != null && !realm.isEmpty() && !nonce.isEmpty()) {
+            try {
+                nonceCount = Math.max(1, nonceCount + 1);
+                cnonce = token(16);
+                String auth = buildDigest("REGISTER", "sip:" + server);
+                String hdr = "Authorization";
+                sendRegister(hdr, auth, 180);
+                return;
+            } catch (Exception ignored) {}
+        }
+        sendRegister(null, null, 180);
     }
 
     public boolean isRegistered() {
@@ -271,12 +364,18 @@ public class SipEngine {
     }
 
     public void reconnect() {
-        if (username == null || password == null || server == null) return;
+        if (!autoReconnectEnabled || username == null || password == null || server == null) return;
+        final long now = System.currentTimeMillis();
+        if ((now - lastRegisterSentAtMs) < 3500L) return;
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    cachedServerAddress = null;
                     localIp = discoverLocalIp();
-                    sendRegister(null, null);
+                    if (!running || sipSocket == null || sipSocket.isClosed()) {
+                        start();
+                    }
+                    sendAuthenticatedOrFreshRegister();
                 } catch (Exception e) {
                     status("Reconnect failed: " + safeMessage(e));
                 }
@@ -285,27 +384,83 @@ public class SipEngine {
     }
 
     public void sendDtmf(final char digit) {
-        if (!inCall || currentTarget == null) return;
+        if (!inCall && !outgoingDialing) return;
+        final int code = mapDtmfCode(digit);
+        if (code < 0) return;
+
+        // 1) Enqueue RFC 2833 / 4733 RTP telephone-event on active media stream (standard for IVR call centers)
+        if (rtpSocket != null && !rtpSocket.isClosed()) {
+            dtmfQueue.offer(code);
+        }
+
+        // 2) Send SIP INFO fallback only when remote SDP did not advertise telephone-event PT
+        //    (avoids duplicate digits on Asterisk/FreeSWITCH dtmfmode=auto)
+        if (remoteHasTelephoneEvent && rtpSocket != null && !rtpSocket.isClosed()) {
+            Log.d(TAG, "Queued RFC2833 DTMF " + digit + " (code=" + code + ", pt=" + remoteTelephoneEventPt + ")");
+            return;
+        }
+
+        final String targetUri = resolveActiveDialogTarget();
+        if (targetUri == null || targetUri.isEmpty()) return;
+
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    String fromHdr;
+                    String toHdr;
+                    String dlgCallId;
+                    if (incomingDialogActive && incomingCallId != null) {
+                        fromHdr = incomingTo != null
+                                ? (incomingTo + (incomingTo.contains("tag=") ? "" : ";tag=" + incomingToTag))
+                                : ("<sip:" + username + "@" + server + ">;tag=" + incomingToTag);
+                        toHdr = incomingFrom != null ? incomingFrom : ("<" + targetUri + ">");
+                        dlgCallId = incomingCallId;
+                    } else {
+                        fromHdr = "<sip:" + username + "@" + server + ">;tag=" + fromTag;
+                        toHdr = (dialogTo != null && !dialogTo.isEmpty()) ? dialogTo : ("<" + targetUri + ">");
+                        dlgCallId = callId;
+                    }
+
                     String body = "Signal=" + digit + "\r\nDuration=160\r\n";
-                    String msg =
-                        "INFO " + currentTarget + " SIP/2.0\r\n" +
-                        "Via: SIP/2.0/UDP " + localIp + ":" + localSipPort +
-                        ";branch=z9hG4bK" + token(10) + ";rport\r\n" +
-                        "Max-Forwards: 70\r\n" +
-                        "From: <sip:" + username + "@" + server + ">;tag=" + fromTag + "\r\n" +
-                        "To: " + (dialogTo != null ? dialogTo : "<" + currentTarget + ">") + "\r\n" +
-                        "Call-ID: " + callId + "\r\n" +
-                        "CSeq: " + (++cseq) + " INFO\r\n" +
-                        "Content-Type: application/dtmf-relay\r\n" +
-                        "Content-Length: " + body.getBytes("UTF-8").length + "\r\n\r\n" +
-                        body;
-                    sendSip(msg);
+                    StringBuilder b = new StringBuilder();
+                    b.append("INFO ").append(targetUri).append(" SIP/2.0\r\n");
+                    b.append("Via: SIP/2.0/UDP ").append(localIp).append(":").append(localSipPort)
+                            .append(";branch=z9hG4bK").append(token(10)).append(";rport\r\n");
+                    b.append("Max-Forwards: 70\r\n");
+                    for (String route : routeSet) {
+                        b.append("Route: ").append(route).append("\r\n");
+                    }
+                    b.append("From: ").append(fromHdr).append("\r\n");
+                    b.append("To: ").append(toHdr).append("\r\n");
+                    b.append("Call-ID: ").append(dlgCallId).append("\r\n");
+                    b.append("CSeq: ").append(++cseq).append(" INFO\r\n");
+                    b.append("Content-Type: application/dtmf-relay\r\n");
+                    b.append("User-Agent: Salam-SIP/Pro\r\n");
+                    b.append("Content-Length: ").append(body.getBytes("UTF-8").length).append("\r\n\r\n");
+                    b.append(body);
+                    sendSip(b.toString());
                 } catch (Exception ignored) {}
             }
-        }, "SIP-DTMF").start();
+        }, "SIP-DTMF-INFO").start();
+    }
+
+    private int mapDtmfCode(char digit) {
+        if (digit >= '0' && digit <= '9') return digit - '0';
+        if (digit == '*') return 10;
+        if (digit == '#') return 11;
+        char up = Character.toUpperCase(digit);
+        if (up >= 'A' && up <= 'D') return 12 + (up - 'A');
+        return -1;
+    }
+
+    private String resolveActiveDialogTarget() {
+        if (remoteContactUri != null && !remoteContactUri.isEmpty()) return remoteContactUri;
+        if (incomingDialogActive && incomingFrom != null) {
+            String u = extractSipUri(incomingFrom);
+            if (u != null && !u.isEmpty()) return u;
+        }
+        if (currentTarget != null && !currentTarget.isEmpty()) return currentTarget;
+        return server != null ? ("sip:" + server) : "";
     }
 
     public void login(String user, String pass, String host, int port) throws Exception {
@@ -335,12 +490,20 @@ public class SipEngine {
         }
 
         serverPort = port > 0 ? port : 5060;
+        cachedServerAddress = null;
+        cachedServerHost = null;
+        autoReconnectEnabled = true;
         registered = false;
         inCall = false;
+        outgoingDialing = false;
+        dialCancelled = false;
         isIncomingCallRing = false;
         lastSipBalance = "";
         lastSipBalanceCurrency = "";
         subscribeAuthCallId = "";
+        lastRegisterSentAtMs = 0L;
+        lastRegisterAckAtMs = 0L;
+        missedKeepAliveCount = 0;
         realm = null;
         nonce = null;
         opaque = null;
@@ -359,7 +522,7 @@ public class SipEngine {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    sendRegister(null, null);
+                    sendRegister(null, null, 180);
                 } catch (Exception e) {
                     status("REGISTER failed: " + safeMessage(e));
                     Log.e(TAG, "REGISTER send failed", e);
@@ -369,6 +532,10 @@ public class SipEngine {
     }
 
     private void sendRegister(String authHeaderName, String authValue) throws Exception {
+        sendRegister(authHeaderName, authValue, 180);
+    }
+
+    private void sendRegister(String authHeaderName, String authValue, int expiresSec) throws Exception {
         String uri = "sip:" + server;
         String branch = "z9hG4bK" + token(12);
 
@@ -385,13 +552,16 @@ public class SipEngine {
         b.append("Contact: <sip:").append(username).append("@").append(localIp)
                 .append(":").append(localSipPort).append(";transport=udp>\r\n");
         b.append("User-Agent: Salam-SIP/Pro\r\n");
-        b.append("Expires: 180\r\n");
+        b.append("Expires: ").append(expiresSec).append("\r\n");
 
         if (authHeaderName != null && authValue != null) {
             b.append(authHeaderName).append(": ").append(authValue).append("\r\n");
         }
 
         b.append("Content-Length: 0\r\n\r\n");
+        if (expiresSec > 0) {
+            lastRegisterSentAtMs = System.currentTimeMillis();
+        }
         sendSip(b.toString());
     }
 
@@ -405,6 +575,9 @@ public class SipEngine {
         remoteContactUri = null;
         dialogTo = null;
         routeSet.clear();
+        dtmfQueue.clear();
+        remoteHasTelephoneEvent = false;
+        remoteTelephoneEventPt = 101;
         fromTag = token(12);
         callId = token(20) + "@" + localIp;
         cseq = 1;
@@ -413,6 +586,7 @@ public class SipEngine {
         inCall = false;
         dialCancelled = false;
         outgoingDialing = true;
+        outgoingDialStartedAtMs = System.currentTimeMillis();
         incomingDialogActive = false;
         isIncomingCallRing = false;
         inviteAuthHeaderName = null;
@@ -848,22 +1022,63 @@ public class SipEngine {
     }
 
     public void logout() {
-        try {
-            if (registered) {
-                sendRegister(null, null);
-            }
-        } catch (Exception ignored) {}
-
+        final boolean wasRegistered = registered;
+        autoReconnectEnabled = false;
         registered = false;
         lastSipBalance = "";
         lastSipBalanceCurrency = "";
         subscribeAuthCallId = "";
+        lastRegisterSentAtMs = 0L;
+        lastRegisterAckAtMs = 0L;
+        missedKeepAliveCount = 0;
         hangup();
+
+        final DatagramSocket oldSock = sipSocket;
         running = false;
-        if (sipSocket != null) {
-            try { sipSocket.close(); } catch (Exception ignored) {}
-        }
         sipSocket = null;
+        if (keepAliveThread != null) {
+            try { keepAliveThread.interrupt(); } catch (Exception ignored) {}
+        }
+
+        // Send best-effort Expires: 0 unregister asynchronously so UI/Main thread never stalls
+        if (wasRegistered && oldSock != null && !oldSock.isClosed() && username != null && server != null) {
+            final String u = username;
+            final String s = server;
+            final int p = serverPort;
+            final String lIp = localIp;
+            final int lPort = localSipPort;
+            final String fTag = fromTag != null ? fromTag : token(10);
+            final String cId = callId != null ? callId : (token(16) + "@" + lIp);
+            final int unregSeq = ++cseq;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        InetAddress addr = cachedServerAddress != null ? cachedServerAddress : InetAddress.getByName(s);
+                        StringBuilder b = new StringBuilder();
+                        b.append("REGISTER sip:").append(s).append(" SIP/2.0\r\n");
+                        b.append("Via: SIP/2.0/UDP ").append(lIp).append(":").append(lPort)
+                                .append(";branch=z9hG4bK").append(token(12)).append(";rport\r\n");
+                        b.append("Max-Forwards: 70\r\n");
+                        b.append("From: <sip:").append(u).append("@").append(s).append(">;tag=").append(fTag).append("\r\n");
+                        b.append("To: <sip:").append(u).append("@").append(s).append(">\r\n");
+                        b.append("Call-ID: ").append(cId).append("\r\n");
+                        b.append("CSeq: ").append(unregSeq).append(" REGISTER\r\n");
+                        b.append("Contact: *\r\n");
+                        b.append("Expires: 0\r\n");
+                        b.append("User-Agent: Salam-SIP/Pro\r\n");
+                        b.append("Content-Length: 0\r\n\r\n");
+                        byte[] data = b.toString().getBytes("UTF-8");
+                        oldSock.send(new DatagramPacket(data, data.length, addr, p));
+                    } catch (Exception ignored) {
+                    } finally {
+                        try { oldSock.close(); } catch (Exception ignored2) {}
+                    }
+                }
+            }, "SIP-UNREGISTER").start();
+        } else if (oldSock != null) {
+            try { oldSock.close(); } catch (Exception ignored) {}
+        }
+
         status("Logged out");
     }
 
@@ -873,19 +1088,44 @@ public class SipEngine {
 
     private void sipLoop() {
         byte[] buf = new byte[16384];
+        int errorStreak = 0;
 
         while (running) {
+            DatagramSocket sock = sipSocket;
+            if (sock == null || sock.isClosed()) {
+                if (!running) break;
+                try { Thread.sleep(200L); } catch (InterruptedException ie) { break; }
+                continue;
+            }
             try {
                 DatagramPacket p = new DatagramPacket(buf, buf.length);
-                sipSocket.receive(p);
+                sock.receive(p);
+                errorStreak = 0;
+                if (p.getLength() <= 4) continue; // ignore CRLF NAT keepalive pongs
                 String msg = new String(
                     p.getData(), p.getOffset(), p.getLength(), "UTF-8"
                 );
+                if (msg.trim().isEmpty()) continue;
                 handleSip(msg);
             } catch (SocketException e) {
-                if (running) Log.e(TAG, "SIP socket", e);
+                if (!running) break;
+                errorStreak++;
+                Log.w(TAG, "SIP socket exception (" + errorStreak + "): " + safeMessage(e));
+                // Backoff prevents 100% CPU freeze if Android OS revokes socket in background
+                try {
+                    Thread.sleep(Math.min(2000L, 200L * errorStreak));
+                } catch (InterruptedException ie) {
+                    break;
+                }
             } catch (Exception e) {
-                if (running) Log.e(TAG, "SIP receive", e);
+                if (!running) break;
+                errorStreak++;
+                Log.w(TAG, "SIP receive error: " + safeMessage(e));
+                try {
+                    Thread.sleep(Math.min(1500L, 150L * errorStreak));
+                } catch (InterruptedException ie) {
+                    break;
+                }
             }
         }
     }
@@ -1037,6 +1277,8 @@ public class SipEngine {
 
         if (code >= 300 && method.indexOf("REGISTER") >= 0) {
             registered = false;
+            lastRegisterAckAtMs = System.currentTimeMillis();
+            missedKeepAliveCount = 0;
             String regMsg = "Registration failed: SIP " + code + " " + reasonPhrase(code);
             status(regMsg);
             final SipListener sl = sipListener;
@@ -1050,6 +1292,7 @@ public class SipEngine {
             sendAck(msg, false);
             boolean wasDialing = outgoingDialing;
             outgoingDialing = false;
+            outgoingDialStartedAtMs = 0L;
             inCall = false;
             stopAudio();
             IPDialBackgroundService.stopCallForeground(context);
@@ -1064,6 +1307,9 @@ public class SipEngine {
 
         if (code >= 200 && code < 300 && method.indexOf("REGISTER") >= 0) {
             registered = true;
+            lastRegisterAckAtMs = System.currentTimeMillis();
+            lastNatKeepAliveAtMs = lastRegisterAckAtMs;
+            missedKeepAliveCount = 0;
             status("REGISTERED");
             if (lastSipBalance.isEmpty()) {
                 requestSipBalanceProbe();
@@ -1511,6 +1757,7 @@ public class SipEngine {
     }
 
     private void parseChallenge(String challenge) {
+        String prevNonce = nonce;
         realm = param(challenge, "realm");
         nonce = param(challenge, "nonce");
         opaque = param(challenge, "opaque");
@@ -1523,7 +1770,11 @@ public class SipEngine {
         }
 
         cnonce = token(16);
-        nonceCount++;
+        if (nonce == null || !nonce.equals(prevNonce)) {
+            nonceCount = 1;
+        } else {
+            nonceCount++;
+        }
     }
 
     private String buildDigest(String method, String uri) throws Exception {
@@ -1639,6 +1890,8 @@ public class SipEngine {
     }
 
     private void parseRemoteSdp(String msg) {
+        remoteHasTelephoneEvent = false;
+        remoteTelephoneEventPt = 101;
         try {
             int idx = msg.indexOf("\r\n\r\n");
             if (idx < 0) return;
@@ -1651,7 +1904,14 @@ public class SipEngine {
             Matcher m = Pattern.compile("(?m)^m=audio (\\d+)").matcher(sdp);
             if (m.find()) remoteRtpPort = Integer.parseInt(m.group(1));
 
-            Log.d(TAG, "Remote RTP: " + remoteRtpIp + ":" + remoteRtpPort);
+            Matcher dt = Pattern.compile("(?im)^a=rtpmap:(\\d+)\\s+telephone-event").matcher(sdp);
+            if (dt.find()) {
+                remoteTelephoneEventPt = Integer.parseInt(dt.group(1));
+                remoteHasTelephoneEvent = true;
+            }
+
+            Log.d(TAG, "Remote RTP: " + remoteRtpIp + ":" + remoteRtpPort
+                    + " telephone-event=" + remoteHasTelephoneEvent + "(" + remoteTelephoneEventPt + ")");
         } catch (Exception e) {
             Log.e(TAG, "SDP parse", e);
         }
@@ -1726,7 +1986,11 @@ public class SipEngine {
                 }
             } catch (Exception ignored) {}
 
-            IPDialCore.setSpeakerAudioEnabled(context, speaker);
+            IPDialCore.applyCallAudioRoute(context,
+                    speaker ? IPDialCore.AUDIO_ROUTE_SPEAKER
+                            : (IPDialCore.isBluetoothHeadsetConnected(context)
+                                ? IPDialCore.AUDIO_ROUTE_BLUETOOTH
+                                : IPDialCore.AUDIO_ROUTE_EARPIECE));
 
             recorder.startRecording();
             player.play();
@@ -1745,6 +2009,7 @@ public class SipEngine {
                     byte[] silentPcm = new byte[320];
                     byte[] payload = new byte[160];
                     byte[] packet = new byte[172];
+                    byte[] dtmfPkt = new byte[16];
                     int consecutiveErrors = 0;
 
                     while (inCall && rtpSocket != null && !rtpSocket.isClosed()) {
@@ -1766,6 +2031,41 @@ public class SipEngine {
                                 continue;
                             }
                             consecutiveErrors = 0;
+
+                            Integer pendingDtmf = dtmfQueue.poll();
+                            if (pendingDtmf != null) {
+                                int dtmfPt = remoteTelephoneEventPt & 0x7f;
+                                long evTs = timestamp;
+                                // RFC 2833 / 4733: 5 duration frames (160..800 samples = 100ms) + 3 End packets (E=1)
+                                for (int step = 1; step <= 8 && inCall && rtpSocket != null && !rtpSocket.isClosed(); step++) {
+                                    boolean isFirst = (step == 1);
+                                    boolean isEnd = (step >= 6);
+                                    int dur = Math.min(step, 5) * 160;
+                                    dtmfPkt[0] = (byte) 0x80;
+                                    dtmfPkt[1] = (byte) (dtmfPt | (isFirst ? 0x80 : 0));
+                                    dtmfPkt[2] = (byte) ((seq >> 8) & 0xff);
+                                    dtmfPkt[3] = (byte) (seq & 0xff);
+                                    dtmfPkt[4] = (byte) ((evTs >> 24) & 0xff);
+                                    dtmfPkt[5] = (byte) ((evTs >> 16) & 0xff);
+                                    dtmfPkt[6] = (byte) ((evTs >> 8) & 0xff);
+                                    dtmfPkt[7] = (byte) (evTs & 0xff);
+                                    dtmfPkt[8] = 0;
+                                    dtmfPkt[9] = 0;
+                                    dtmfPkt[10] = 0;
+                                    dtmfPkt[11] = 1;
+                                    dtmfPkt[12] = (byte) (pendingDtmf & 0xff);
+                                    dtmfPkt[13] = (byte) ((isEnd ? 0x80 : 0x00) | 10); // volume 10 (-10 dBm0)
+                                    dtmfPkt[14] = (byte) ((dur >> 8) & 0xff);
+                                    dtmfPkt[15] = (byte) (dur & 0xff);
+                                    rtpSocket.send(new DatagramPacket(dtmfPkt, dtmfPkt.length, remote, rport));
+                                    seq = (seq + 1) & 0xffff;
+                                    if (!isEnd) {
+                                        Thread.sleep(15L);
+                                    }
+                                }
+                                timestamp += 800;
+                                continue;
+                            }
 
                             if (muted) {
                                 for (int i = 0; i < 160; i++) payload[i] = (byte) 0xFF;
@@ -2100,13 +2400,7 @@ public class SipEngine {
 
     private void stopAudio() {
         stopRingback();
-        try {
-            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-            if (am != null) {
-                am.setMode(AudioManager.MODE_NORMAL);
-                am.setMicrophoneMute(false);
-            }
-        } catch (Exception ignored) {}
+        IPDialCore.clearCallAudioRoute(context);
         if (recorder != null) {
             try { recorder.stop(); } catch (Exception ignored) {}
             try { recorder.release(); } catch (Exception ignored) {}
@@ -2126,6 +2420,19 @@ public class SipEngine {
         releaseCallWakeLocks();
     }
 
+    private InetAddress resolveServerAddress() throws Exception {
+        String s = server;
+        if (s == null || s.isEmpty()) throw new Exception("SIP server is empty");
+        InetAddress cached = cachedServerAddress;
+        if (cached != null && s.equals(cachedServerHost)) {
+            return cached;
+        }
+        InetAddress resolved = InetAddress.getByName(s);
+        cachedServerAddress = resolved;
+        cachedServerHost = s;
+        return resolved;
+    }
+
     private void sendSip(String msg) throws Exception {
         if (server == null || server.length() == 0)
             throw new Exception("SIP server is empty");
@@ -2133,7 +2440,7 @@ public class SipEngine {
         if (!running || sipSocket == null || sipSocket.isClosed())
             start();
 
-        InetAddress address = InetAddress.getByName(server);
+        InetAddress address = resolveServerAddress();
         byte[] data = msg.getBytes("UTF-8");
         DatagramPacket p = new DatagramPacket(
             data, data.length, address, serverPort

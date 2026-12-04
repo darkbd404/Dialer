@@ -29,7 +29,7 @@ $devTgId = get_setting($pdo, 'dev_tg_id', '1') === '1';
 
 $featureControls = get_feature_controls($pdo);
 $dynamicItems = get_dynamic_items($pdo);
-$balanceApiTemplate = trim(get_setting($pdo, 'balance_api_template', 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}'));
+$balanceApiTemplate = trim(get_setting($pdo, 'balance_api_template', 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}'));
 $sipRechargeUrlTemplate = trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge'));
 
 if (wants_json_response()) {

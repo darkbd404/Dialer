@@ -4,12 +4,11 @@ declare(strict_types=1);
 /**
  * Salam Caller • Universal Live SIP Account Balance API
  *
- * Supported Browser / App URL formats:
+ * Supported Browser / App JSON API URL formats:
  *   1) Colon format:
- *      https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}
+ *      https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}
  *   2) Standard query format:
- *      https://www.salam.whf.bz/sip_api/api.php?domain={domain}&user={user}&port={port}&pass={pass}
- *   3) Add :format:html (or &format=html) to view a styled browser card instead of raw JSON.
+ *      https://salam864.shop/sip_api/api.php?domain={domain}&user={user}&port={port}&pass={pass}
  */
 
 @set_time_limit(35);
@@ -30,7 +29,7 @@ function get_developer_info(): array
         'name'     => '👤ABDUS•SALAM',
         'phone'    => '✆ 09696590864',
         'telegram' => '🛡️ https://t.me/Salam230864',
-        'email'    => '📧 ict.division@salam.whf.bz',
+        'email'    => '📧 ict.division@salam864.shop',
         'gmail'    => '📧 salam230864@gmail.com',
     ];
 }
@@ -169,12 +168,21 @@ function sanitize_public_host(string $raw): string
 function is_host_port_reachable(string $baseUrl): bool
 {
     static $cache = [];
+    static $dnsCache = [];
     $parts = @parse_url($baseUrl);
     if (!is_array($parts) || empty($parts['host'])) {
         return false;
     }
     $host = strtolower((string)$parts['host']);
-    if (sanitize_public_host($host) === '') {
+    if (!isset($dnsCache[$host])) {
+        $isIp = filter_var($host, FILTER_VALIDATE_IP) !== false;
+        if (!$isIp && function_exists('checkdnsrr') && !@checkdnsrr($host, 'A')) {
+            $dnsCache[$host] = false;
+        } else {
+            $dnsCache[$host] = (sanitize_public_host($host) !== '');
+        }
+    }
+    if (!$dnsCache[$host]) {
         return false;
     }
     $scheme = strtolower((string)($parts['scheme'] ?? 'https'));
@@ -183,7 +191,7 @@ function is_host_port_reachable(string $baseUrl): bool
     if (array_key_exists($key, $cache)) {
         return $cache[$key];
     }
-    $sock = @fsockopen($host, $port, $errno, $errstr, 1.5);
+    $sock = @fsockopen($host, $port, $errno, $errstr, 0.9);
     if ($sock) {
         fclose($sock);
         $cache[$key] = true;
@@ -225,8 +233,8 @@ function http_request(
         $ch = curl_init($url);
         $opts = [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 3,
-            CURLOPT_TIMEOUT        => 6,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_TIMEOUT        => 4,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_SSL_VERIFYPEER => $verifySsl,
             CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
@@ -772,9 +780,13 @@ function make_success_response(string $domain, string $user, int $port, string $
 
 function fetch_live_sip_balance(string $domain, string $user, int $port, string $pass): array
 {
+    $deadline = microtime(true) + 17.0;
     $allHosts = build_candidate_hosts($domain);
     $reachableHosts = [];
     foreach ($allHosts as $candidate) {
+        if (microtime(true) > ($deadline - 8.0) || count($reachableHosts) >= 6) {
+            break;
+        }
         if (is_host_port_reachable($candidate)) {
             $reachableHosts[] = $candidate;
         }
@@ -840,8 +852,14 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
     $pEnc = rawurlencode($pass);
 
     foreach ($reachableHosts as $baseUrl) {
+        if (microtime(true) > $deadline) {
+            break;
+        }
         // 1) JSON POST APIs (AmarIP, Webvoice, Laravel/Node dialers)
         foreach ($jsonEndpoints as $path) {
+            if (microtime(true) > $deadline) {
+                break;
+            }
             $res = http_request('POST', $baseUrl . $path, [
                 'username' => $user,
                 'user'     => $user,
@@ -896,6 +914,9 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
 
         // 2) GET Query APIs (iTelSwitch, VoipSwitch, BD PHP Billing Scripts)
         foreach ($queryPaths as $qPath) {
+            if (microtime(true) > $deadline) {
+                break;
+            }
             foreach (["?user={$uEnc}&pass={$pEnc}", "?username={$uEnc}&password={$pEnc}"] as $qs) {
                 $res = http_request('GET', $baseUrl . $qPath . $qs, null, 'json');
                 if ($res['code'] === 404 || $res['code'] === 405 || $res['code'] === 0) {
@@ -914,6 +935,9 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
 
         // 3) Form POST + Cookie Session APIs (MagnusBilling, ASTPP, PHP portals)
         foreach ($formEndpoints as $fPath) {
+            if (microtime(true) > $deadline) {
+                break;
+            }
             $res = http_request('POST', $baseUrl . $fPath, [
                 'user'     => $user,
                 'username' => $user,
@@ -947,6 +971,9 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
         // 4) HTTP Basic Auth GET
         $basicHeader = 'Authorization: Basic ' . base64_encode($user . ':' . $pass);
         foreach (['/api/balance', '/api/v1/balance', '/user/balance'] as $bPath) {
+            if (microtime(true) > $deadline) {
+                break;
+            }
             $res = http_request('GET', $baseUrl . $bPath, null, 'json', [$basicHeader]);
             if ($res['ok'] && trim($res['body']) !== '') {
                 $parsed = parse_any_balance_body($res['body']);
@@ -1000,114 +1027,38 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
     ];
 }
 
-function render_html_response(?array $result, array $input): void
+function emit_json_output(array $payload, int $statusCode = 200): void
 {
-    header('Content-Type: text/html; charset=utf-8');
-    $d = htmlspecialchars((string)($input['domain'] ?? ''), ENT_QUOTES, 'UTF-8');
-    $u = htmlspecialchars((string)($input['user'] ?? ''), ENT_QUOTES, 'UTF-8');
-    $p = (int)($input['port'] ?? 5060);
-    ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Salam Caller • Live SIP Balance API</title>
-    <style>
-        body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; display: flex; justify-content: center; }
-        .card { width: 100%; max-width: 520px; background: #1e293b; border: 1px solid #334155; border-radius: 18px; padding: 24px; box-shadow: 0 20px 45px rgba(0,0,0,0.4); }
-        h1 { margin: 0 0 6px; font-size: 20px; color: #38bdf8; }
-        .sub { font-size: 13px; color: #94a3b8; margin-bottom: 18px; }
-        .bal-box { background: #0f172a; border: 1px solid #334155; border-radius: 14px; padding: 18px; text-align: center; margin-bottom: 18px; }
-        .bal-num { font-size: 32px; font-weight: 800; color: #34d399; }
-        .err-txt { color: #f87171; font-weight: 600; font-size: 14px; }
-        .row { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px solid #334155; }
-        label { display: block; font-size: 12px; color: #94a3b8; margin: 10px 0 4px; }
-        input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 14px; }
-        button { width: 100%; margin-top: 14px; padding: 12px; border: 0; border-radius: 10px; background: #0284c7; color: #fff; font-weight: 700; cursor: pointer; }
-        code { display: block; background: #0f172a; padding: 10px; border-radius: 8px; font-size: 11px; color: #7dd3fc; word-break: break-all; margin-top: 12px; }
-    </style>
-</head>
-<body>
-<div class="card">
-    <h1>SIP Live Balance API</h1>
-    <div class="sub">Real-time SIP account balance checker</div>
-
-    <?php if ($result !== null): ?>
-        <div class="bal-box">
-            <?php if (!empty($result['ok'])): ?>
-                <div style="font-size:12px; color:#94a3b8; margin-bottom:4px;">LIVE BALANCE</div>
-                <div class="bal-num"><?= htmlspecialchars((string)$result['balance_text'], ENT_QUOTES, 'UTF-8') ?></div>
-            <?php else: ?>
-                <div class="err-txt"><?= htmlspecialchars((string)($result['error'] ?? 'Unable to fetch balance'), ENT_QUOTES, 'UTF-8') ?></div>
-            <?php endif; ?>
-        </div>
-        <div class="row"><span>SIP Domain</span><strong><?= $d ?></strong></div>
-        <div class="row"><span>Username</span><strong><?= $u ?></strong></div>
-        <div class="row"><span>Port</span><strong><?= $p ?></strong></div>
-        <div class="row"><span>Checked At</span><strong><?= htmlspecialchars((string)($result['checked_at'] ?? ''), ENT_QUOTES, 'UTF-8') ?></strong></div>
-    <?php endif; ?>
-
-    <form method="get" onsubmit="event.preventDefault(); const f=this; location.href='?domain:'+encodeURIComponent(f.domain.value)+':user:'+encodeURIComponent(f.user.value)+':port:'+encodeURIComponent(f.port.value)+':pass:'+encodeURIComponent(f.pass.value)+':format:html';">
-        <label>SIP Domain</label>
-        <input name="domain" required placeholder="SIP Domain" value="<?= $d ?>">
-        <label>SIP User</label>
-        <input name="user" required placeholder="SIP Username" value="<?= $u ?>">
-        <label>SIP Port</label>
-        <input name="port" type="number" required value="<?= $p ?: 5060 ?>">
-        <label>SIP Password</label>
-        <input name="pass" type="password" required placeholder="SIP Password">
-        <button type="submit">Check Live Balance</button>
-    </form>
-
-    <code>API URL Format:<br>https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}</code>
-
-    <?php $dev = get_developer_info(); ?>
-    <div style="margin-top:16px; padding-top:12px; border-top:1px solid #334155; font-size:12px; color:#94a3b8; line-height:1.7;">
-        <div style="color:#38bdf8; font-weight:700; margin-bottom:4px;">Developer</div>
-        <div><?= htmlspecialchars($dev['name'], ENT_QUOTES, 'UTF-8') ?></div>
-        <div><?= htmlspecialchars($dev['phone'], ENT_QUOTES, 'UTF-8') ?></div>
-        <div><?= htmlspecialchars($dev['telegram'], ENT_QUOTES, 'UTF-8') ?></div>
-        <div><?= htmlspecialchars($dev['email'], ENT_QUOTES, 'UTF-8') ?></div>
-        <div><?= htmlspecialchars($dev['gmail'], ENT_QUOTES, 'UTF-8') ?></div>
-    </div>
-</div>
-</body>
-</html>
-    <?php
+    http_response_code($statusCode);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
 }
 
 $params = parse_sip_request_params();
 
 if ($params['domain'] === '' && $params['user'] === '' && $params['pass'] === '') {
-    render_html_response(null, $params);
-    exit;
+    emit_json_output([
+        'ok'           => false,
+        'status'       => 'ready',
+        'message'      => 'Salam Caller Live SIP Balance JSON API is online',
+        'usage'        => 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
+        'alt_usage'    => 'https://salam864.shop/sip_api/api.php?domain={domain}&user={user}&port={port}&pass={pass}',
+        'checked_at'   => date('Y-m-d H:i:s'),
+        'developer'    => get_developer_info(),
+    ]);
 }
 
 $safeDomain = sanitize_public_host($params['domain']);
 if ($safeDomain === '' || $params['user'] === '' || $params['pass'] === '') {
-    $errPayload = [
+    emit_json_output([
         'ok'           => false,
         'status'       => 'invalid_parameters',
-        'error'        => 'Required format: https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
+        'error'        => 'Required format: https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
         'checked_at'   => date('Y-m-d H:i:s'),
         'developer'    => get_developer_info(),
-    ];
-    if ($params['format'] === 'html') {
-        render_html_response($errPayload, $params);
-    } else {
-        header('Content-Type: application/json; charset=utf-8');
-        http_response_code(400);
-        echo json_encode($errPayload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    }
-    exit;
+    ], 400);
 }
 
 $result = fetch_live_sip_balance($safeDomain, $params['user'], (int)$params['port'], $params['pass']);
-
-if ($params['format'] === 'html') {
-    render_html_response($result, $params);
-} else {
-    header('Content-Type: application/json; charset=utf-8');
-    echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-}
+emit_json_output($result);

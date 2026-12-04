@@ -41,6 +41,7 @@ public class IPDialBackgroundService extends Service {
     private PhoneStateListener phoneStateListener;
     private boolean telephonyRegistered = false;
     private volatile boolean callForegroundActive = false;
+    private volatile long lastReconnectTriggerMs = 0L;
 
     // Track SIM call lifecycle for Telegram reporting & missed call notifications
     private static int lastPhoneState = TelephonyManager.CALL_STATE_IDLE;
@@ -162,18 +163,19 @@ public class IPDialBackgroundService extends Service {
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    handler.postDelayed(new Runnable() {
-                        @Override public void run() {
-                            reconnectSipIfConfigured();
-                        }
-                    }, 1200L);
+                    handler.removeCallbacks(networkReconnectRunnable);
+                    handler.postDelayed(networkReconnectRunnable, 1500L);
                 }
 
                 @Override
                 public void onCapabilitiesChanged(Network network, NetworkCapabilities networkCapabilities) {
                     if (networkCapabilities != null &&
                             networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                        reconnectSipIfConfigured();
+                        long now = System.currentTimeMillis();
+                        if ((now - lastReconnectTriggerMs) >= 15000L) {
+                            handler.removeCallbacks(networkReconnectRunnable);
+                            handler.postDelayed(networkReconnectRunnable, 1500L);
+                        }
                     }
                 }
             };
@@ -382,12 +384,21 @@ public class IPDialBackgroundService extends Service {
         }
     }
 
+    private final Runnable networkReconnectRunnable = new Runnable() {
+        @Override public void run() {
+            reconnectSipIfConfigured();
+        }
+    };
+
     private void reconnectSipIfConfigured() {
+        final long now = System.currentTimeMillis();
+        if ((now - lastReconnectTriggerMs) < 4000L) return;
         final String u = IPDialFeatureStore.getSipUser(this);
         final String p = IPDialFeatureStore.getSipPass(this);
         final String s = IPDialFeatureStore.getSipServer(this);
         final int port = IPDialFeatureStore.getSipPort(this);
         if (!u.isEmpty() && !p.isEmpty() && !s.isEmpty()) {
+            lastReconnectTriggerMs = now;
             new Thread(new Runnable() {
                 @Override public void run() {
                     try {

@@ -39,7 +39,8 @@ fun InCallOverlay(
     onToggleHold: () -> Unit,
     onToggleKeypad: () -> Unit,
     onSendDtmf: (Char) -> Unit,
-    onToggleRecording: () -> Unit
+    onToggleRecording: () -> Unit,
+    onToggleBluetooth: () -> Unit = {}
 ) {
     val bgBrush = Brush.verticalGradient(
         colors = listOf(Color(0xFF131314), Color(0xFF192233), Color(0xFF131314))
@@ -278,11 +279,18 @@ fun InCallOverlay(
                                         active = state.isRecordingActive,
                                         onClick = onToggleRecording
                                     )
+                                    val btLabel = when {
+                                        state.isBluetoothAvailable && state.bluetoothDeviceName.isNotBlank() ->
+                                            state.bluetoothDeviceName.take(10)
+                                        state.isBluetoothAvailable -> "BT Audio"
+                                        else -> "Bluetooth"
+                                    }
                                     PixelCallToolButton(
-                                        label = "HD Audio",
-                                        icon = Icons.Rounded.GraphicEq,
-                                        active = state.isCallConnected,
-                                        onClick = {}
+                                        label = btLabel,
+                                        icon = if (state.isBluetoothActive) Icons.Rounded.BluetoothAudio else Icons.Rounded.Bluetooth,
+                                        active = state.isBluetoothActive,
+                                        modifier = Modifier.testTag("bluetooth_audio_button"),
+                                        onClick = onToggleBluetooth
                                     )
                                 }
                             }
@@ -335,11 +343,12 @@ private fun PixelCallToolButton(
     label: String,
     icon: ImageVector,
     active: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
-            modifier = Modifier
+            modifier = modifier
                 .size(62.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onClick),

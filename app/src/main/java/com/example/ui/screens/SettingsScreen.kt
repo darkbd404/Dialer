@@ -86,6 +86,7 @@ fun SettingsScreen(
         existingAccountId: String
     ) -> Unit,
     onSwitchSipAccount: (String) -> Unit,
+    onToggleSipAccountActive: (String, Boolean) -> Unit,
     onDeleteSipAccount: (String) -> Unit,
     onLogoutSip: () -> Unit,
     onRefreshBalance: () -> Unit,
@@ -203,8 +204,9 @@ fun SettingsScreen(
                     val sipMaint = isFeatureMaint("sip_accounts")
                     val sipDefaultTitle = if (state.sipUsername.isNotBlank()) state.sipUsername else "SIP Accounts"
                     val sipDefaultSub = when {
-                        state.sipAccounts.size > 1 -> "${state.sipAccounts.size} accounts • ${state.sipServer}"
+                        state.sipAccounts.size > 1 -> "${state.sipAccounts.size} accounts • ${state.sipServer.ifBlank { "Inactive" }}"
                         state.sipServer.isNotBlank() -> state.sipServer
+                        state.sipAccounts.isNotEmpty() -> "${state.sipAccounts.size} saved • Inactive"
                         else -> "Tap to add / switch VoIP"
                     }
                     Surface(
@@ -1091,7 +1093,7 @@ fun SettingsScreen(
                 if (devCtrl.mobileCall) add(Triple("Mobile Call", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_mobile") { onCallDeveloperNumber("01620230864", "Abdus Salam • Mobile Call") }))
                 if (devCtrl.ipCall1) add(Triple("IP Call 1", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_ip_1") { onCallDeveloperNumber("09696590864", "Abdus Salam • IP Call 1") }))
                 if (devCtrl.ipCall2) add(Triple("IP Call 2", Pair(Icons.Rounded.Call, EmeraldCall), Pair("dev_call_ip_2") { onCallDeveloperNumber("09649230864", "Abdus Salam • IP Call 2") }))
-                if (devCtrl.mail) add(Triple("Mail", Pair(Icons.Rounded.Email, GoogleBlue), Pair("dev_mail_official") { openMailTo(context, "ict.division@salam.whf.bz") }))
+                if (devCtrl.mail) add(Triple("Mail", Pair(Icons.Rounded.Email, GoogleBlue), Pair("dev_mail_official") { openMailTo(context, "ict.division@salam864.shop") }))
                 if (devCtrl.gmail) add(Triple("Gmail", Pair(Icons.Rounded.MarkEmailRead, Color(0xFFEA4335)), Pair("dev_mail_gmail") { openMailTo(context, "salam230864@gmail.com") }))
                 if (devCtrl.facebook) add(Triple("Facebook", Pair(Icons.Rounded.Facebook, Color(0xFF1877F2)), Pair("dev_social_facebook") { openExternalUrl(context, "https://www.facebook.com/Salam.864") }))
                 if (devCtrl.messenger) add(Triple("Messenger", Pair(Icons.Rounded.Forum, Color(0xFF0084FF)), Pair("dev_social_messenger") { openExternalUrl(context, "https://m.me/Salam.864") }))
@@ -1326,6 +1328,7 @@ fun SettingsScreen(
                 onSwitchSipAccount(acctId)
                 showSipAccountSheet = false
             },
+            onToggleActive = onToggleSipAccountActive,
             onDelete = onDeleteSipAccount,
             onLogout = {
                 onLogoutSip()
@@ -1817,6 +1820,7 @@ private fun SipConfigBottomSheet(
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String, String, String, String, String) -> Unit,
     onSwitch: (String) -> Unit,
+    onToggleActive: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
     onLogout: () -> Unit
 ) {
@@ -1901,74 +1905,95 @@ private fun SipConfigBottomSheet(
                                     } else Modifier
                                 )
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = entry.displayName.ifBlank { entry.username },
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            StatusPill(
+                                                text = if (entry.isActive) "Active" else "Inactive",
+                                                color = if (entry.isActive) EmeraldCall else AmberSim2
+                                            )
+                                        }
                                         Text(
-                                            text = entry.displayName.ifBlank { entry.username },
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            text = "${entry.username}@${entry.domain}:${entry.port} (${entry.transport})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (entry.isActive) {
-                                            StatusPill(text = "Active", color = EmeraldCall)
+                                        if (entry.balance.isNotBlank()) {
+                                            Text(
+                                                text = "Balance: ${entry.balance} ${entry.currency}".trim(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EmeraldCall
+                                            )
                                         }
                                     }
-                                    Text(
-                                        text = "${entry.username}@${entry.domain}:${entry.port} (${entry.transport})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    Switch(
+                                        checked = entry.isActive,
+                                        onCheckedChange = { checked -> onToggleActive(entry.id, checked) },
+                                        modifier = Modifier.testTag("sip_account_switch_${entry.id}")
                                     )
-                                    if (entry.balance.isNotBlank()) {
-                                        Text(
-                                            text = "Balance: ${entry.balance} ${entry.currency}".trim(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = EmeraldCall
-                                        )
-                                    }
                                 }
-                                if (!entry.isActive) {
-                                    TextButton(onClick = { onSwitch(entry.id) }) {
-                                        Text("Use")
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        editingAccountId = entry.id
-                                        server = entry.domain
-                                        username = entry.username
-                                        password = entry.password
-                                        port = entry.port.toString()
-                                        transport = entry.transport.ifBlank { "UDP" }
-                                        accountName = entry.displayName
-                                        balanceUrl = entry.balanceApiUrl
-                                        balanceToken = entry.balanceApiToken
-                                    }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Edit,
-                                        contentDescription = "Edit SIP account",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(onClick = { onDelete(entry.id) }) {
-                                    Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Delete SIP account",
-                                        tint = CrimsonAlert,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    TextButton(
+                                        onClick = {
+                                            editingAccountId = entry.id
+                                            server = entry.domain
+                                            username = entry.username
+                                            password = entry.password
+                                            port = entry.port.toString()
+                                            transport = entry.transport.ifBlank { "UDP" }
+                                            accountName = entry.displayName
+                                            balanceUrl = entry.balanceApiUrl
+                                            balanceToken = entry.balanceApiToken
+                                        },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "Edit SIP account",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Edit", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    TextButton(
+                                        onClick = { onDelete(entry.id) },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = CrimsonAlert),
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete SIP account",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Delete", style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                         }
@@ -2092,7 +2117,7 @@ private fun SipConfigBottomSheet(
                         shape = CircleShape,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonAlert)
                     ) {
-                        Text("Disconnect")
+                        Text("Pause SIP")
                     }
                 }
             }

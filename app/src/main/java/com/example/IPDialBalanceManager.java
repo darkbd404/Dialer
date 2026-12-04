@@ -328,7 +328,7 @@ public final class IPDialBalanceManager {
                     String previewBody = resp.body;
                     if (!parsed.found && !server.isEmpty() && !user.isEmpty() && !pass.isEmpty()
                             && (endpointOrTemplate == null || endpointOrTemplate.trim().isEmpty()
-                            || rawTpl.contains("salam.whf.bz/sip_api"))) {
+                            || rawTpl.contains("salam864.shop/sip_api"))) {
                         ParsedBalance direct = discoverDirectBillingBalance(server, user, port, pass);
                         if (direct.found) {
                             parsed = direct;

@@ -35,6 +35,10 @@ function get_db(): PDO
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
     $pdo->exec('PRAGMA journal_mode = WAL;');
+    $pdo->exec('PRAGMA synchronous = NORMAL;');
+    $pdo->exec('PRAGMA busy_timeout = 4000;');
+    $pdo->exec('PRAGMA temp_store = MEMORY;');
+    $pdo->exec('PRAGMA cache_size = -8000;');
     $pdo->exec('PRAGMA foreign_keys = ON;');
 
     init_schema($pdo);
@@ -242,7 +246,7 @@ function init_schema(PDO $pdo): void
         'feature_sim_enabled' => '1',
         'feature_messaging_enabled' => '1',
         'feature_force_record' => '0',
-        'balance_api_template' => 'https://www.salam.whf.bz/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
+        'balance_api_template' => 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
         'sip_recharge_url_template' => 'https://{domain}/#recharge',
         'feature_controls_json' => json_encode(default_feature_controls(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}',
         'dev_about_enabled' => '1',
@@ -280,6 +284,25 @@ function init_schema(PDO $pdo): void
         $pdo->exec("DELETE FROM device_sip_accounts");
         $pdo->exec("UPDATE devices SET sip_accounts_json = '[]'");
         set_setting($pdo, 'cpanel_zero_heavy_migrated', '1');
+    }
+
+    // One-time domain migration to salam864.shop for existing cPanel SQLite installs
+    if (get_setting($pdo, 'domain_salam864_migrated', '0') !== '1') {
+        $legacyDomain = 'salam.' . 'whf.bz';
+        $stmtLegacy = $pdo->prepare('SELECT key, value FROM settings WHERE value LIKE ?');
+        $stmtLegacy->execute(['%' . $legacyDomain . '%']);
+        $legacyRows = $stmtLegacy->fetchAll();
+        if (!empty($legacyRows)) {
+            $upd = $pdo->prepare('UPDATE settings SET value = ? WHERE key = ?');
+            $patHttp = '#https?://(?:www\.)?' . preg_quote($legacyDomain, '#') . '#i';
+            $patHost = '#(?:www\.)?' . preg_quote($legacyDomain, '#') . '#i';
+            foreach ($legacyRows as $lr) {
+                $newVal = preg_replace($patHttp, 'https://salam864.shop', (string)$lr['value']);
+                $newVal = preg_replace($patHost, 'salam864.shop', (string)$newVal);
+                $upd->execute([$newVal, (string)$lr['key']]);
+            }
+        }
+        set_setting($pdo, 'domain_salam864_migrated', '1');
     }
 }
 
@@ -487,7 +510,7 @@ function format_chat_row(array $row, bool $forAdmin = false): array
     if ($hasFile) {
         $fileUrl = $forAdmin
             ? ('chat_file.php?id=' . $id . '&admin=1')
-            : ('https://www.salam.whf.bz/Salam_Caller/chat_file.php?id=' . $id . '&device_id=' . rawurlencode($devId));
+            : ('https://salam864.shop/Salam_Caller/chat_file.php?id=' . $id . '&device_id=' . rawurlencode($devId));
     }
     return [
         'id' => $id,
