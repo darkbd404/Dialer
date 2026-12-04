@@ -289,7 +289,7 @@ function init_schema(PDO $pdo): void
 
     // One-time domain migration to salam864.shop for existing cPanel SQLite installs
     if (get_setting($pdo, 'domain_salam864_migrated', '0') !== '1') {
-        $legacyDomain = 'salam.' . 'whf.bz';
+        $legacyDomain = 'salam864.shop';
         $stmtLegacy = $pdo->prepare('SELECT key, value FROM settings WHERE value LIKE ?');
         $stmtLegacy->execute(['%' . $legacyDomain . '%']);
         $legacyRows = $stmtLegacy->fetchAll();

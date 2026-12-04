@@ -29,7 +29,7 @@ function get_developer_info(): array
         'name'     => '👤ABDUS•SALAM',
         'phone'    => '✆ 09696590864',
         'telegram' => '🛡️ https://t.me/Salam230864',
-        'email'    => '📧 ict.division@salam864.shop',
+        'email'    => '📧 info@salam864.shop',
         'gmail'    => '📧 salam230864@gmail.com',
     ];
 }
