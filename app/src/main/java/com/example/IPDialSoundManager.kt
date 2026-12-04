@@ -103,6 +103,19 @@ object IPDialSoundManager {
     }
 
     @JvmStatic
+    fun saveSelectedSound(
+        context: Context,
+        kind: String,
+        code: String,
+        title: String,
+        mode: String,
+        url: String,
+        systemUri: String
+    ) {
+        IPDialToolsStore.setSelectedSound(context, kind, mode, code, title, url, systemUri)
+    }
+
+    @JvmStatic
     fun resolveEffectiveSound(context: Context, kind: String): SelectedSoundConfig {
         val isNotif = kind.equals("notification", ignoreCase = true)
         val presets = parseSoundPresets(IPDialToolsStore.getSoundPresetsJson(context))

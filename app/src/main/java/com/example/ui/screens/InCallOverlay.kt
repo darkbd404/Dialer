@@ -6,11 +6,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,7 +43,11 @@ fun InCallOverlay(
     onToggleKeypad: () -> Unit,
     onSendDtmf: (Char) -> Unit,
     onToggleRecording: () -> Unit,
-    onToggleBluetooth: () -> Unit = {}
+    onToggleBluetooth: () -> Unit = {},
+    onOpenAddParticipant: () -> Unit = {},
+    onDismissAddParticipant: () -> Unit = {},
+    onAddParticipant: (String) -> Unit = {},
+    onRemoveParticipant: (String) -> Unit = {}
 ) {
     val bgBrush = Brush.verticalGradient(
         colors = listOf(Color(0xFF131314), Color(0xFF192233), Color(0xFF131314))
@@ -164,6 +171,63 @@ fun InCallOverlay(
                         color = Color(0xFF9AA0A6)
                     )
                 }
+
+                if (state.isGroupCallActive) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF1E8E3E).copy(alpha = 0.25f),
+                        border = BorderStroke(1.dp, Color(0xFF1E8E3E).copy(alpha = 0.6f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = null,
+                                tint = EmeraldCallBright,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "3-Way Group Call (${state.groupCallParticipants.size + 1} parties)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = EmeraldCallBright
+                            )
+                        }
+                    }
+                    if (state.groupCallParticipants.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            state.groupCallParticipants.forEach { p ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.White.copy(alpha = 0.14f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(p, style = MaterialTheme.typography.bodySmall, color = Color.White)
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove participant",
+                                            tint = Color.White.copy(alpha = 0.8f),
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable { onRemoveParticipant(p) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Bottom Pixel Call Controls
@@ -279,10 +343,17 @@ fun InCallOverlay(
                                         active = state.isRecordingActive,
                                         onClick = onToggleRecording
                                     )
+                                    PixelCallToolButton(
+                                        label = if (state.isGroupCallActive) "Group (${state.groupCallParticipants.size + 1})" else "Group Call",
+                                        icon = Icons.Rounded.GroupAdd,
+                                        active = state.isGroupCallActive,
+                                        modifier = Modifier.testTag("group_call_button"),
+                                        onClick = onOpenAddParticipant
+                                    )
                                     val btLabel = when {
                                         state.isBluetoothAvailable && state.bluetoothDeviceName.isNotBlank() ->
-                                            state.bluetoothDeviceName.take(10)
-                                        state.isBluetoothAvailable -> "BT Audio"
+                                            state.bluetoothDeviceName.take(8)
+                                        state.isBluetoothAvailable -> "BT"
                                         else -> "Bluetooth"
                                     }
                                     PixelCallToolButton(
@@ -334,6 +405,14 @@ fun InCallOverlay(
                     Spacer(modifier = Modifier.height(10.dp))
                 }
             }
+        }
+
+        if (state.showAddParticipantDialog) {
+            AddParticipantToCallDialog(
+                contacts = state.contacts,
+                onDismiss = onDismissAddParticipant,
+                onAddParticipant = onAddParticipant
+            )
         }
     }
 }
@@ -410,4 +489,122 @@ private fun InCallDtmfGrid(onSendDtmf: (Char) -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun AddParticipantToCallDialog(
+    contacts: List<IPDialContactReader.ContactItem>,
+    onDismiss: () -> Unit,
+    onAddParticipant: (String) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var manualInput by remember { mutableStateOf("") }
+
+    val filteredContacts = remember(contacts, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) contacts.take(20)
+        else contacts.filter {
+            it.name.lowercase().contains(q) || it.number.contains(q)
+        }.take(20)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Add 3-Way Group Call Participant",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = manualInput,
+                    onValueChange = { manualInput = it },
+                    placeholder = { Text("Enter number or SIP ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        if (manualInput.isNotBlank()) {
+                            onAddParticipant(manualInput.trim())
+                            manualInput = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = CircleShape,
+                    enabled = manualInput.isNotBlank()
+                ) {
+                    Text("Call & Add to Conference")
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search phone contacts...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(filteredContacts, key = { it.number + "_" + it.contactId }) { contact ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onAddParticipant(contact.number) },
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = contact.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = contact.number,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.PersonAdd,
+                                    contentDescription = "Add",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }

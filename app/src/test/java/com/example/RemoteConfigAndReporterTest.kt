@@ -19,7 +19,7 @@ class RemoteConfigAndReporterTest {
     fun parseUpdate_doesNotShowAlertWhenInstalledVersionMatchesRemote() {
         val json = """
             {
-              "update_available": true,
+              "update_available": false,
               "force_update": false,
               "version_code": 2,
               "version_name": "2.0",

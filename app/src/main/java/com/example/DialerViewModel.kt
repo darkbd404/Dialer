@@ -346,6 +346,19 @@ data class DialerUiState(
     val isChatSending: Boolean = false,
     val chatErrorMessage: String = "",
 
+    // Sound & Ringtone Customization
+    val soundPresets: List<SoundPresetItem> = IPDialSoundManager.defaultBuiltInPresets,
+    val ringtoneControls: RingtoneControlState = RingtoneControlState(),
+    val selectedRingtone: SelectedSoundConfig = SelectedSoundConfig(),
+    val selectedNotification: SelectedSoundConfig = SelectedSoundConfig(),
+    val soundPreviewKey: String = "",
+    val showSoundSettingsSheet: Boolean = false,
+
+    // SIP In-Call Conference & Group Call
+    val isGroupCallActive: Boolean = false,
+    val groupCallParticipants: List<String> = emptyList(),
+    val showAddParticipantDialog: Boolean = false,
+
     val statusBannerMessage: String? = null
 )
 
@@ -1425,6 +1438,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 isOnHold = false,
                 isBluetoothActive = false,
                 showInCallKeypad = false,
+                isGroupCallActive = false,
+                groupCallParticipants = emptyList(),
+                showAddParticipantDialog = false,
                 totalConnectedCalls = IPDialFeatureStore.getTotalConnectedCalls(ctx),
                 totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
             )
@@ -2794,6 +2810,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     updateMessage = u.message,
                     updateDownloadUrl = u.downloadUrl,
                     updateUntilTs = u.untilTimestamp,
+                    showExplicitUpdateDialog = if (u.updateAvailable && (!silent || u.forceUpdate)) true else prev.showExplicitUpdateDialog,
                     updateDialogDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateDialogDismissed,
                     updateBannerDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateBannerDismissed,
                     adminNotifActive = n.enabled,
@@ -3417,6 +3434,117 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun stopChatPolling() {
         chatPollJob?.cancel()
         chatPollJob = null
+    }
+
+    fun refreshSoundState() {
+        val presets = IPDialSoundManager.parseSoundPresets(IPDialToolsStore.getSoundPresetsJson(ctx))
+        val ctrl = IPDialSoundManager.parseRingtoneControls(IPDialToolsStore.getRingtoneControlsJson(ctx))
+        val selRing = IPDialSoundManager.resolveEffectiveSound(ctx, "ringtone")
+        val selNotif = IPDialSoundManager.resolveEffectiveSound(ctx, "notification")
+        _uiState.update {
+            it.copy(
+                soundPresets = presets,
+                ringtoneControls = ctrl,
+                selectedRingtone = selRing,
+                selectedNotification = selNotif,
+                soundPreviewKey = IPDialSoundManager.getActivePreviewKey()
+            )
+        }
+    }
+
+    fun openSoundSettings() {
+        refreshSoundState()
+        _uiState.update { it.copy(showSoundSettingsSheet = true) }
+    }
+
+    fun closeSoundSettings() {
+        stopSoundPreview()
+        _uiState.update { it.copy(showSoundSettingsSheet = false) }
+    }
+
+    fun selectSoundPreset(kind: String, item: SoundPresetItem) {
+        IPDialSoundManager.saveSelectedSound(ctx, kind, item.presetCode, item.title, "preset", item.soundUrl, "")
+        refreshSoundState()
+        showStatusMessage("Set ${item.title} as ${if (kind == "ringtone") "Ringtone" else "Notification Sound"}")
+    }
+
+    fun selectSilentSound(kind: String) {
+        IPDialSoundManager.saveSelectedSound(ctx, kind, "silent", "Silent", "silent", "", "")
+        refreshSoundState()
+        showStatusMessage("${if (kind == "ringtone") "Ringtone" else "Notification Sound"} set to Silent")
+    }
+
+    fun selectSystemSound(kind: String, uri: Uri, title: String) {
+        IPDialSoundManager.saveSelectedSound(ctx, kind, "system", title, "system", "", uri.toString())
+        refreshSoundState()
+        showStatusMessage("Set $title as ${if (kind == "ringtone") "Ringtone" else "Notification Sound"}")
+    }
+
+    fun previewSoundPreset(item: SoundPresetItem) {
+        _uiState.update { it.copy(soundPreviewKey = "preset_${item.id}_${item.presetCode}") }
+        IPDialSoundManager.previewPreset(ctx, item) {
+            mainHandler.post {
+                _uiState.update { it.copy(soundPreviewKey = "") }
+            }
+        }
+    }
+
+    fun previewSelectedSound(kind: String) {
+        _uiState.update { it.copy(soundPreviewKey = "selected_$kind") }
+        IPDialSoundManager.previewCurrentSelection(ctx, kind) {
+            mainHandler.post {
+                _uiState.update { it.copy(soundPreviewKey = "") }
+            }
+        }
+    }
+
+    fun stopSoundPreview() {
+        IPDialSoundManager.stopAll()
+        _uiState.update { it.copy(soundPreviewKey = "") }
+    }
+
+    fun openAddParticipantDialog() {
+        _uiState.update { it.copy(showAddParticipantDialog = true) }
+    }
+
+    fun dismissAddParticipantDialog() {
+        _uiState.update { it.copy(showAddParticipantDialog = false) }
+    }
+
+    fun initiateGroupConferenceCall(participantTarget: String) {
+        val clean = participantTarget.trim()
+        if (clean.isEmpty()) {
+            showStatusMessage("Enter a valid phone number or SIP ID to add")
+            return
+        }
+        val currentPart = _uiState.value.groupCallParticipants.toMutableList()
+        if (!currentPart.contains(clean)) {
+            currentPart.add(clean)
+        }
+        _uiState.update {
+            it.copy(
+                isGroupCallActive = true,
+                groupCallParticipants = currentPart,
+                showAddParticipantDialog = false
+            )
+        }
+        showStatusMessage("Calling $clean into 3-way conference...")
+        try {
+            if (_uiState.value.sipRegistered) {
+                IPDialCore.sip(ctx).call(clean)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun removeGroupParticipant(targetNumber: String) {
+        _uiState.update {
+            val updated = it.groupCallParticipants.filterNot { p -> p == targetNumber }
+            it.copy(
+                groupCallParticipants = updated,
+                isGroupCallActive = updated.isNotEmpty()
+            )
+        }
+        showStatusMessage("Removed $targetNumber from conference")
     }
 
     override fun onCleared() {

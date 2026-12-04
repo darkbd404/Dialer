@@ -625,11 +625,16 @@ private fun SalamCallerApp(
                 state = state,
                 onRetry = { viewModel.checkRemoteStatus(silent = false) }
             )
-        } else if (state.showExplicitUpdateDialog && state.updateAvailable && state.callScreenMode == CallScreenMode.NONE) {
+        } else if ((state.showExplicitUpdateDialog || state.updateForce || !state.updateDialogDismissed) && state.updateAvailable && state.callScreenMode == CallScreenMode.NONE) {
             AppUpdateDialog(
                 state = state,
                 onUpdateNow = viewModel::openUpdateDownloadUrl,
-                onDismiss = viewModel::dismissExplicitUpdateDialog
+                onDismiss = {
+                    if (state.showExplicitUpdateDialog) {
+                        viewModel.dismissExplicitUpdateDialog()
+                    }
+                    viewModel.dismissUpdateDialog()
+                }
             )
         }
 

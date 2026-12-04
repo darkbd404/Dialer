@@ -1380,16 +1380,16 @@ public final class IPDialRemoteConfigManager {
                     versionIsNewer = compareVersions(latestName, currentVersionName) > 0;
                 }
 
-                boolean hasVersionInfo = (latestCode > 0 && currentVersionCode > 0)
-                        || (!latestName.isEmpty() && currentVersionName != null && !currentVersionName.trim().isEmpty());
-
                 boolean available;
                 if (downloadUrl.isEmpty()) {
                     available = false;
                 } else if (explicitFlag != null && !explicitFlag) {
                     available = false;
-                } else if (hasVersionInfo) {
-                    available = versionIsNewer;
+                } else if (force) {
+                    // Forced updates from admin panel always apply
+                    available = true;
+                } else if (latestCode > 0 || !latestName.isEmpty()) {
+                    available = versionIsNewer || (explicitFlag != null && explicitFlag && latestCode == currentVersionCode);
                 } else {
                     available = explicitFlag == null || explicitFlag;
                 }
