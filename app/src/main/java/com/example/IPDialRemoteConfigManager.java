@@ -1127,10 +1127,8 @@ public final class IPDialRemoteConfigManager {
                     available = false;
                 } else if (explicitFlag != null && !explicitFlag) {
                     available = false;
-                } else if (latestCode > 0 || !latestName.isEmpty()) {
-                    available = versionIsNewer;
                 } else {
-                    available = explicitFlag == null || explicitFlag;
+                    available = true;
                 }
 
                 return new UpdateConfig(available, force, latestCode, latestName, title, message, downloadUrl, untilTs);
