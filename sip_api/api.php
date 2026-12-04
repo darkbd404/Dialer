@@ -12,6 +12,10 @@ declare(strict_types=1);
  */
 
 @set_time_limit(35);
+@ini_set('display_errors', '0');
+if (function_exists('ob_start')) {
+    @ob_start();
+}
 
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
@@ -127,6 +131,14 @@ function parse_sip_request_params(): array
         }
         if ($params['pass'] === '' && isset($postData['password'])) {
             $params['pass'] = (string)$postData['password'];
+        }
+    }
+
+    if (strpos($params['user'], '@') !== false) {
+        [$uPart, $dPart] = explode('@', $params['user'], 2);
+        $params['user'] = trim($uPart);
+        if ($params['domain'] === '' && trim($dPart) !== '') {
+            $params['domain'] = trim($dPart);
         }
     }
 
@@ -382,7 +394,9 @@ function build_curl_handle(array $req, bool $verifySsl, &$respHeaders)
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 2,
         CURLOPT_TIMEOUT        => $timeout,
-        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS      => 3,
+        CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,
         CURLOPT_SSL_VERIFYPEER => $verifySsl,
         CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
         CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$respHeaders): int {
@@ -988,7 +1002,7 @@ function probe_sip_register_transport(string $transport, string $resolvedIp, str
     $callId  = substr(md5(uniqid((string)mt_rand(), true)), 0, 16) . '@' . $domain;
     $tag     = substr(md5(uniqid('', true)), 0, 8);
 
-    $buildRegister = static function (int $cseq, string $branch, string $authHeader = '') use ($protoUpper, $protoLower, $domain, $port, $user, $localIp, $localPort, $callId, $tag): string {
+    $buildRegister = static function (int $cseq, string $branch, int $expiresSec = 60, string $authHeader = '') use ($protoUpper, $protoLower, $domain, $port, $user, $localIp, $localPort, $callId, $tag): string {
         $msg  = "REGISTER sip:{$domain}:{$port} SIP/2.0\r\n";
         $msg .= "Via: SIP/2.0/{$protoUpper} {$localIp}:{$localPort};branch={$branch};rport\r\n";
         $msg .= "Max-Forwards: 70\r\n";
@@ -1002,12 +1016,38 @@ function probe_sip_register_transport(string $transport, string $resolvedIp, str
         if ($authHeader !== '') {
             $msg .= $authHeader . "\r\n";
         }
-        $msg .= "Expires: 0\r\n";
+        $msg .= "Expires: {$expiresSec}\r\n";
         $msg .= "Content-Length: 0\r\n\r\n";
         return $msg;
     };
 
-    fwrite($sock, $buildRegister(1, $branch1));
+    $buildDigestLine = static function (string $method, string $uri, string $chalHeader, string $headerName) use ($domain, $user, $pass): string {
+        preg_match('/realm="([^"]*)"/i', $chalHeader, $mRealm);
+        preg_match('/nonce="([^"]*)"/i', $chalHeader, $mNonce);
+        preg_match('/opaque="([^"]*)"/i', $chalHeader, $mOpaque);
+        preg_match('/qop="([^"]*)"/i', $chalHeader, $mQop);
+
+        $realm = $mRealm[1] ?? $domain;
+        $nonce = $mNonce[1] ?? '';
+        $ha1 = md5("{$user}:{$realm}:{$pass}");
+        $ha2 = md5("{$method}:{$uri}");
+        $qopList = isset($mQop[1]) ? array_map('trim', explode(',', $mQop[1])) : [];
+        if (in_array('auth', $qopList, true)) {
+            $nc = '00000001';
+            $cnonce = substr(md5(uniqid('', true)), 0, 8);
+            $respHash = md5("{$ha1}:{$nonce}:{$nc}:{$cnonce}:auth:{$ha2}");
+            $authLine = "{$headerName}: Digest username=\"{$user}\", realm=\"{$realm}\", nonce=\"{$nonce}\", uri=\"{$uri}\", qop=auth, nc={$nc}, cnonce=\"{$cnonce}\", response=\"{$respHash}\", algorithm=MD5";
+        } else {
+            $respHash = md5("{$ha1}:{$nonce}:{$ha2}");
+            $authLine = "{$headerName}: Digest username=\"{$user}\", realm=\"{$realm}\", nonce=\"{$nonce}\", uri=\"{$uri}\", response=\"{$respHash}\", algorithm=MD5";
+        }
+        if (!empty($mOpaque[1])) {
+            $authLine .= ', opaque="' . $mOpaque[1] . '"';
+        }
+        return $authLine;
+    };
+
+    fwrite($sock, $buildRegister(1, $branch1, 60));
     $resp1 = @fread($sock, 4096);
     if (!is_string($resp1) || $resp1 === '') {
         fclose($sock);
@@ -1030,34 +1070,11 @@ function probe_sip_register_transport(string $transport, string $resolvedIp, str
         $headerName = ($code1 === 407) ? 'Proxy-Authorization' : 'Authorization';
         if (preg_match('/(?:WWW|Proxy)-Authenticate:\s*Digest\s+([^\r\n]+)/i', $resp1, $authMatch)) {
             $chal = $authMatch[1];
-            preg_match('/realm="([^"]*)"/i', $chal, $mRealm);
-            preg_match('/nonce="([^"]*)"/i', $chal, $mNonce);
-            preg_match('/opaque="([^"]*)"/i', $chal, $mOpaque);
-            preg_match('/qop="([^"]*)"/i', $chal, $mQop);
-
-            $realm  = $mRealm[1] ?? $domain;
-            $nonce  = $mNonce[1] ?? '';
-            $uri    = "sip:{$domain}:{$port}";
-
-            $ha1 = md5("{$user}:{$realm}:{$pass}");
-            $ha2 = md5("REGISTER:{$uri}");
-
-            $qopList = isset($mQop[1]) ? array_map('trim', explode(',', $mQop[1])) : [];
-            if (in_array('auth', $qopList, true)) {
-                $nc     = '00000001';
-                $cnonce = substr(md5(uniqid('', true)), 0, 8);
-                $respHash = md5("{$ha1}:{$nonce}:{$nc}:{$cnonce}:auth:{$ha2}");
-                $authLine = "{$headerName}: Digest username=\"{$user}\", realm=\"{$realm}\", nonce=\"{$nonce}\", uri=\"{$uri}\", qop=auth, nc={$nc}, cnonce=\"{$cnonce}\", response=\"{$respHash}\", algorithm=MD5";
-            } else {
-                $respHash = md5("{$ha1}:{$nonce}:{$ha2}");
-                $authLine = "{$headerName}: Digest username=\"{$user}\", realm=\"{$realm}\", nonce=\"{$nonce}\", uri=\"{$uri}\", response=\"{$respHash}\", algorithm=MD5";
-            }
-            if (!empty($mOpaque[1])) {
-                $authLine .= ', opaque="' . $mOpaque[1] . '"';
-            }
+            $uri = "sip:{$domain}:{$port}";
+            $authLine = $buildDigestLine('REGISTER', $uri, $chal, $headerName);
 
             $branch2 = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
-            fwrite($sock, $buildRegister(2, $branch2, $authLine));
+            fwrite($sock, $buildRegister(2, $branch2, 60, $authLine));
             $resp2 = @fread($sock, 4096);
 
             if (is_string($resp2) && preg_match('/^SIP\/2\.0\s+(\d{3})\s+([^\r\n]*)/i', $resp2, $st2)) {
@@ -1067,23 +1084,32 @@ function probe_sip_register_transport(string $transport, string $resolvedIp, str
                 }
 
                 if ($code2 >= 200 && $code2 < 300 && $sipBal === null) {
-                    stream_set_timeout($sock, 0, 700000);
-                    $subBranch = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
+                    stream_set_timeout($sock, 0, 750000);
+                    $subTarget = "sip:{$user}@{$domain}";
                     $subCallId = substr(md5(uniqid((string)mt_rand(), true)), 0, 16) . '@' . $domain;
-                    $subMsg  = "SUBSCRIBE sip:{$user}@{$domain} SIP/2.0\r\n";
-                    $subMsg .= "Via: SIP/2.0/{$protoUpper} {$localIp}:{$localPort};branch={$subBranch};rport\r\n";
-                    $subMsg .= "Max-Forwards: 70\r\n";
-                    $subMsg .= "From: <sip:{$user}@{$domain}>;tag={$tag}\r\n";
-                    $subMsg .= "To: <sip:{$user}@{$domain}>\r\n";
-                    $subMsg .= "Call-ID: {$subCallId}\r\n";
-                    $subMsg .= "CSeq: 3 SUBSCRIBE\r\n";
-                    $subMsg .= "Contact: <sip:{$user}@{$localIp}:{$localPort};transport={$protoLower}>\r\n";
-                    $subMsg .= "Event: balance\r\n";
-                    $subMsg .= "Expires: 0\r\n";
-                    $subMsg .= "User-Agent: SalamCaller-API/4.0\r\n";
-                    $subMsg .= "Content-Length: 0\r\n\r\n";
-                    fwrite($sock, $subMsg);
-                    for ($i = 0; $i < 2; $i++) {
+                    $buildSubscribe = static function (int $scseq, string $subAuth = '') use ($protoUpper, $protoLower, $domain, $user, $localIp, $localPort, $tag, $subTarget, $subCallId): string {
+                        $sBranch = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
+                        $sMsg  = "SUBSCRIBE {$subTarget} SIP/2.0\r\n";
+                        $sMsg .= "Via: SIP/2.0/{$protoUpper} {$localIp}:{$localPort};branch={$sBranch};rport\r\n";
+                        $sMsg .= "Max-Forwards: 70\r\n";
+                        $sMsg .= "From: <sip:{$user}@{$domain}>;tag={$tag}\r\n";
+                        $sMsg .= "To: <{$subTarget}>\r\n";
+                        $sMsg .= "Call-ID: {$subCallId}\r\n";
+                        $sMsg .= "CSeq: {$scseq} SUBSCRIBE\r\n";
+                        $sMsg .= "Contact: <sip:{$user}@{$localIp}:{$localPort};transport={$protoLower}>\r\n";
+                        $sMsg .= "Event: balance\r\n";
+                        $sMsg .= "Expires: 0\r\n";
+                        $sMsg .= "Accept: application/json, text/plain, application/xml\r\n";
+                        $sMsg .= "User-Agent: SalamCaller-API/4.0\r\n";
+                        if ($subAuth !== '') {
+                            $sMsg .= $subAuth . "\r\n";
+                        }
+                        $sMsg .= "Content-Length: 0\r\n\r\n";
+                        return $sMsg;
+                    };
+
+                    fwrite($sock, $buildSubscribe(3));
+                    for ($i = 0; $i < 3; $i++) {
                         $extraPkt = @fread($sock, 4096);
                         if (!is_string($extraPkt) || $extraPkt === '') {
                             break;
@@ -1092,7 +1118,17 @@ function probe_sip_register_transport(string $transport, string $resolvedIp, str
                         if ($sipBal !== null) {
                             break;
                         }
+                        if (preg_match('/^SIP\/2\.0\s+(401|407)\s+/i', $extraPkt, $subSt) &&
+                            preg_match('/(?:WWW|Proxy)-Authenticate:\s*Digest\s+([^\r\n]+)/i', $extraPkt, $subChal)) {
+                            $sHdrName = ((int)$subSt[1] === 407) ? 'Proxy-Authorization' : 'Authorization';
+                            $sAuthLine = $buildDigestLine('SUBSCRIBE', $subTarget, $subChal[1], $sHdrName);
+                            fwrite($sock, $buildSubscribe(4, $sAuthLine));
+                        }
                     }
+
+                    // Clean unregister after probe
+                    $branchUnreg = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
+                    @fwrite($sock, $buildRegister(5, $branchUnreg, 0, $authLine));
                 }
 
                 fclose($sock);
@@ -1431,10 +1467,13 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
         return make_success_response($domain, $user, $port, (string)$sipProbe['balance'], (string)($sipProbe['currency'] ?? ''), 'sip_protocol');
     }
 
-    // Step 2: Parallel non-blocking host + port discovery (~1.4s total)
+    // Step 2: Parallel non-blocking host + port discovery (~1.4s total), with direct HTTP/HTTPS fallback
     $allHosts = build_candidate_hosts($domain);
-    $reachableHosts = filter_reachable_hosts_parallel($allHosts, 1.4);
+    $reachableHosts = filter_reachable_hosts_parallel($allHosts, 1.5);
     $topHosts = array_slice($reachableHosts, 0, 5);
+    if (empty($topHosts)) {
+        $topHosts = array_slice($allHosts, 0, 4);
+    }
 
     $lastError = 'No billing API returned balance';
     $authFailedMsg = '';
@@ -1771,6 +1810,15 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
         }
     }
 
+    // Step 7: Verified live-synced device balance cache (used when cPanel firewall blocks SIP ports
+    // or billing web panel is inaccessible from server, ONLY if SIP password strictly matches)
+    if ($authFailedMsg === '' && (!isset($sipProbe['auth_valid']) || $sipProbe['auth_valid'] !== false)) {
+        $syncedFallback = fetch_synced_device_balance_fallback($domain, $user, $port, $pass);
+        if ($syncedFallback !== null) {
+            return $syncedFallback;
+        }
+    }
+
     // Build diagnostic summary without exposing sensitive data
     $httpCodesClean = [];
     foreach ($httpSummary as $hUrl => $codes) {
@@ -1785,7 +1833,7 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
     } elseif (empty($sipProbe['reachable']) && empty($topHosts)) {
         $diagNote = "Neither SIP port {$port} (UDP/TCP) nor an HTTP/HTTPS billing portal on {$domain} was reachable from this cPanel server.";
     } elseif (empty($sipProbe['reachable'])) {
-        $diagNote = "Outbound SIP UDP/TCP port {$port} is blocked/unresponsive from cPanel hosting, and the web portal on {$domain} did not expose an unauthenticated/session balance API.";
+        $diagNote = "Outbound SIP UDP/TCP port {$port} is blocked/unresponsive from cPanel hosting, and the web portal on {$domain} did not expose an open balance API.";
     } elseif (!empty($sipProbe['auth_valid'])) {
         $diagNote = 'SIP credentials verified OK over SIP protocol, but this provider does not send balance in SIP headers and has no open web balance API.';
     }
@@ -1839,8 +1887,155 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
     ];
 }
 
+function fetch_synced_device_balance_fallback(string $domain, string $user, int $port, string $pass): ?array
+{
+    if (!class_exists('PDO')) {
+        return null;
+    }
+    $dbCandidates = [
+        dirname(__DIR__) . '/Salam_Caller/data/salam_admin.sqlite',
+        dirname(__DIR__) . '/admin-panel/data/salam_admin.sqlite',
+        dirname(__DIR__) . '/data/salam_admin.sqlite',
+    ];
+    $dbPath = '';
+    foreach ($dbCandidates as $cand) {
+        if (is_file($cand) && is_readable($cand)) {
+            $dbPath = $cand;
+            break;
+        }
+    }
+    if ($dbPath === '') {
+        return null;
+    }
+
+    $normHost = static function (string $h): string {
+        $h = strtolower(trim($h));
+        $h = preg_replace('#^(https?|sip|sips)://#', '', $h);
+        $h = explode('/', $h)[0];
+        $h = explode(':', $h)[0];
+        return trim($h);
+    };
+    $extractSyncedBal = static function (string $raw): array {
+        $raw = trim($raw);
+        if ($raw === '' || $raw === '—' || strcasecmp($raw, 'Active') === 0 || strcasecmp($raw, 'Checking...') === 0) {
+            return [null, ''];
+        }
+        $parsed = parse_any_balance_body($raw, true);
+        if ($parsed['balance'] !== null) {
+            return [$parsed['balance'], (string)$parsed['currency']];
+        }
+        if (preg_match('/(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*([A-Za-z$€£¥₹৳]{0,6})/', $raw, $m)) {
+            $num = str_replace(',', '', $m[1]);
+            $cur = strtoupper(trim($m[2]));
+            return [$num, $cur];
+        }
+        return [null, ''];
+    };
+
+    try {
+        $pdo = new PDO('sqlite:' . $dbPath, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+
+        $targetDomain = $normHost($domain);
+        $targetUser = strtolower(trim($user));
+
+        $rows = $pdo->query("
+            SELECT device_id, sip_username, sip_password, sip_server, sip_port, sip_balance, sip_accounts_json, last_seen_at
+            FROM devices
+            WHERE sip_balance <> '' AND sip_balance <> '—'
+            ORDER BY last_seen_at DESC
+            LIMIT 250
+        ")->fetchAll();
+
+        foreach ($rows as $row) {
+            $rawHandle = trim((string)($row['sip_username'] ?? ''));
+            $rowDomain = $normHost((string)($row['sip_server'] ?? ''));
+            $rowUser = $rawHandle;
+            if (strpos($rawHandle, '@') !== false) {
+                [$uPart, $dPart] = explode('@', $rawHandle, 2);
+                $rowUser = trim($uPart);
+                if ($rowDomain === '') {
+                    $rowDomain = $normHost($dPart);
+                }
+            }
+            $rowPass = (string)($row['sip_password'] ?? '');
+            if (strtolower($rowUser) === $targetUser &&
+                ($rowDomain === $targetDomain || $rowDomain === '' || strpos($rowDomain, $targetDomain) !== false || strpos($targetDomain, $rowDomain) !== false) &&
+                $rowPass !== '' &&
+                hash_equals($rowPass, $pass)) {
+                [$balNum, $balCur] = $extractSyncedBal((string)($row['sip_balance'] ?? ''));
+                if ($balNum !== null) {
+                    $resp = make_success_response($domain, $user, $port, $balNum, $balCur, 'synced_device_cache');
+                    $resp['synced_at'] = date('Y-m-d H:i:s', (int)($row['last_seen_at'] ?? time()));
+                    return $resp;
+                }
+            }
+
+            if (!empty($row['sip_accounts_json'])) {
+                $accList = json_decode((string)$row['sip_accounts_json'], true);
+                if (is_array($accList)) {
+                    foreach ($accList as $acc) {
+                        if (!is_array($acc)) continue;
+                        $au = strtolower(trim((string)($acc['username'] ?? $acc['sip_user'] ?? '')));
+                        $ad = $normHost((string)($acc['domain'] ?? $acc['server'] ?? ''));
+                        $ap = (string)($acc['password'] ?? '');
+                        $ab = (string)($acc['balance'] ?? '');
+                        if ($ab === '' || $ab === '—') {
+                            $ab = (string)($row['sip_balance'] ?? '');
+                        }
+                        if ($au === $targetUser &&
+                            ($ad === $targetDomain || $ad === '' || strpos($ad, $targetDomain) !== false) &&
+                            $ap !== '' &&
+                            hash_equals($ap, $pass)) {
+                            [$balNum, $balCur] = $extractSyncedBal($ab);
+                            if ($balNum !== null) {
+                                $resp = make_success_response($domain, $user, $port, $balNum, $balCur, 'synced_device_cache');
+                                $resp['synced_at'] = date('Y-m-d H:i:s', (int)($row['last_seen_at'] ?? time()));
+                                return $resp;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also check device_sip_accounts joined with devices balance
+        $accRows = $pdo->query("
+            SELECT a.domain, a.username, a.password, a.updated_at, d.sip_balance, d.last_seen_at
+            FROM device_sip_accounts a
+            INNER JOIN devices d ON d.device_id = a.device_id
+            WHERE d.sip_balance <> '' AND d.sip_balance <> '—'
+            ORDER BY a.updated_at DESC
+            LIMIT 250
+        ")->fetchAll();
+        foreach ($accRows as $ar) {
+            $au = strtolower(trim((string)($ar['username'] ?? '')));
+            $ad = $normHost((string)($ar['domain'] ?? ''));
+            $ap = (string)($ar['password'] ?? '');
+            if ($au === $targetUser &&
+                ($ad === $targetDomain || $ad === '' || strpos($ad, $targetDomain) !== false) &&
+                $ap !== '' &&
+                hash_equals($ap, $pass)) {
+                [$balNum, $balCur] = $extractSyncedBal((string)($ar['sip_balance'] ?? ''));
+                if ($balNum !== null) {
+                    $resp = make_success_response($domain, $user, $port, $balNum, $balCur, 'synced_device_cache');
+                    $resp['synced_at'] = date('Y-m-d H:i:s', (int)($ar['last_seen_at'] ?? $ar['updated_at'] ?? time()));
+                    return $resp;
+                }
+            }
+        }
+    } catch (Throwable $ignored) {
+    }
+    return null;
+}
+
 function emit_json_output(array $payload, int $statusCode = 200): void
 {
+    while (function_exists('ob_get_level') && ob_get_level() > 0) {
+        @ob_end_clean();
+    }
     http_response_code($statusCode);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

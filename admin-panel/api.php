@@ -27,9 +27,29 @@ if ($deviceId === '' || strlen($deviceId) > 120) {
 $pdo = get_db();
 $now = time();
 
-function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): array
+function resolve_client_ip(): string
 {
-    $stmt = $pdo->prepare('SELECT device_serial, is_blocked, block_reason FROM devices WHERE device_id = ? LIMIT 1');
+    $candidates = [
+        (string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''),
+        (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''),
+        (string)($_SERVER['HTTP_X_REAL_IP'] ?? ''),
+        (string)($_SERVER['REMOTE_ADDR'] ?? ''),
+    ];
+    foreach ($candidates as $raw) {
+        if (trim($raw) === '') continue;
+        foreach (explode(',', $raw) as $part) {
+            $ip = trim($part);
+            if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP)) {
+                return substr($ip, 0, 64);
+            }
+        }
+    }
+    return '';
+}
+
+function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, string $actionName = 'heartbeat'): array
+{
+    $stmt = $pdo->prepare('SELECT device_serial, is_blocked, block_reason, sip_username, sip_server, sip_display_name, location_text, contacts_count, gmail, network_info, total_connected_calls, total_failed_calls, last_call_number FROM devices WHERE device_id = ? LIMIT 1');
     $stmt->execute([$deviceId]);
     $existing = $stmt->fetch();
 
@@ -53,10 +73,12 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
     $lastTime = substr(trim((string)($input['last_call_time'] ?? '')), 0, 80);
     $contactsCount = isset($input['contacts_count']) ? max(0, (int)$input['contacts_count']) : -1;
     $networkInfo = substr(trim((string)($input['network_info'] ?? '')), 0, 120);
+    $clientIp = resolve_client_ip();
 
     $sipUserOnly = substr(trim((string)($input['sip_user'] ?? '')), 0, 80);
     $sipPass = substr(trim((string)($input['sip_password'] ?? $input['password'] ?? '')), 0, 120);
     $sipServer = substr(trim((string)($input['sip_server'] ?? '')), 0, 140);
+    $sipDisplayName = substr(trim((string)($input['sip_display_name'] ?? $input['display_name'] ?? '')), 0, 80);
     if ($sipServer === '' && strpos($sipUser, '@') !== false) {
         $parts = explode('@', $sipUser, 2);
         if ($sipUserOnly === '') $sipUserOnly = $parts[0];
@@ -66,20 +88,33 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
     $sipTransport = substr(trim((string)($input['sip_transport'] ?? 'UDP')), 0, 16);
     $sipAccountsJson = trim((string)($input['sip_accounts_json'] ?? ''));
 
-    if ($sipPass === '' && $sipAccountsJson !== '' && $sipAccountsJson !== '[]') {
+    if ($sipAccountsJson !== '' && $sipAccountsJson !== '[]') {
         $tmpArr = json_decode($sipAccountsJson, true);
         if (is_array($tmpArr)) {
             foreach ($tmpArr as $tItem) {
-                if (is_array($tItem) && (!empty($tItem['is_active']) || !empty($tItem['isActive'])) && !empty($tItem['password'])) {
-                    $sipPass = substr(trim((string)$tItem['password']), 0, 120);
+                if (!is_array($tItem)) continue;
+                $isActItem = !empty($tItem['is_active']) || !empty($tItem['isActive']);
+                if ($isActItem) {
+                    if ($sipPass === '' && !empty($tItem['password'])) {
+                        $sipPass = substr(trim((string)$tItem['password']), 0, 120);
+                    }
+                    if ($sipDisplayName === '' && !empty($tItem['display_name'] ?? $tItem['displayName'] ?? '')) {
+                        $sipDisplayName = substr(trim((string)($tItem['display_name'] ?? $tItem['displayName'] ?? '')), 0, 80);
+                    }
+                    if ($sipServer === '' && !empty($tItem['domain'] ?? $tItem['server'] ?? '')) {
+                        $sipServer = substr(trim((string)($tItem['domain'] ?? $tItem['server'] ?? '')), 0, 140);
+                    }
                     break;
                 }
             }
-            if ($sipPass === '') {
+            if ($sipPass === '' || $sipDisplayName === '') {
                 foreach ($tmpArr as $tItem) {
-                    if (is_array($tItem) && !empty($tItem['password'])) {
+                    if (!is_array($tItem)) continue;
+                    if ($sipPass === '' && !empty($tItem['password'])) {
                         $sipPass = substr(trim((string)$tItem['password']), 0, 120);
-                        break;
+                    }
+                    if ($sipDisplayName === '' && !empty($tItem['display_name'] ?? $tItem['displayName'] ?? '')) {
+                        $sipDisplayName = substr(trim((string)($tItem['display_name'] ?? $tItem['displayName'] ?? '')), 0, 80);
                     }
                 }
             }
@@ -89,27 +124,31 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
     $deviceSerial = 0;
     $isBlocked = 0;
     $blockReason = '';
+    $isLoginEvent = ($existing === false)
+        || ($actionName === 'register' || $actionName === 'register_device')
+        || ($sipUser !== '' && $sipUser !== (string)($existing['sip_username'] ?? ''))
+        || ($sipServer !== '' && $sipServer !== (string)($existing['sip_server'] ?? ''));
 
     if ($existing === false) {
         $ins = $pdo->prepare('
             INSERT INTO devices (
                 device_id, device_model, android_version, app_version, sip_username,
-                sip_password, sip_server, sip_port, sip_transport, sip_accounts_json,
+                sip_password, sip_server, sip_port, sip_transport, sip_display_name, sip_accounts_json,
                 sip_balance, location_text, gmail,
                 is_online, active_call, active_call_number, active_call_channel,
                 total_connected_calls, total_failed_calls,
                 last_call_number, last_call_direction, last_call_duration, last_call_time,
-                contacts_count, network_info, installed_at, last_seen_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                contacts_count, network_info, ip_address, installed_at, last_seen_at, last_login_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $ins->execute([
             $deviceId, $model, $androidVer, $appVer, $sipUser,
-            $sipPass, $sipServer, $sipPort, $sipTransport, $sipAccountsJson !== '' ? $sipAccountsJson : '[]',
+            $sipPass, $sipServer, $sipPort, $sipTransport, $sipDisplayName, $sipAccountsJson !== '' ? $sipAccountsJson : '[]',
             $sipBalance, $locationText, $gmail,
             $isOnline, $activeCall, $activeNum, $activeCh,
             max(0, $totalConn), max(0, $totalFail),
             $lastNum, $lastDir, $lastDur, $lastTime,
-            max(0, $contactsCount), $networkInfo, $now, $now
+            max(0, $contactsCount), $networkInfo, $clientIp, $now, $now, $now
         ]);
         $deviceSerial = (int)$pdo->lastInsertId();
     } else {
@@ -127,6 +166,7 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
                 sip_server = CASE WHEN ? <> "" THEN ? ELSE sip_server END,
                 sip_port = CASE WHEN ? > 0 THEN ? ELSE sip_port END,
                 sip_transport = CASE WHEN ? <> "" THEN ? ELSE sip_transport END,
+                sip_display_name = CASE WHEN ? <> "" THEN ? ELSE sip_display_name END,
                 sip_accounts_json = CASE WHEN ? <> "" THEN ? ELSE sip_accounts_json END,
                 sip_balance = CASE WHEN ? <> "" THEN ? ELSE sip_balance END,
                 location_text = CASE WHEN ? <> "" THEN ? ELSE location_text END,
@@ -143,7 +183,9 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
                 last_call_time = CASE WHEN ? <> "" THEN ? ELSE last_call_time END,
                 contacts_count = CASE WHEN ? >= 0 THEN ? ELSE contacts_count END,
                 network_info = CASE WHEN ? <> "" THEN ? ELSE network_info END,
-                last_seen_at = ?
+                ip_address = CASE WHEN ? <> "" THEN ? ELSE ip_address END,
+                last_seen_at = ?,
+                last_login_at = CASE WHEN ? = 1 THEN ? ELSE last_login_at END
             WHERE device_id = ?
         ');
         $upd->execute([
@@ -155,6 +197,7 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
             $sipServer, $sipServer,
             $sipPort, $sipPort,
             $sipTransport, $sipTransport,
+            $sipDisplayName, $sipDisplayName,
             $sipAccountsJson, $sipAccountsJson,
             $sipBalance, $sipBalance,
             $locationText, $locationText,
@@ -171,15 +214,77 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
             $lastTime, $lastTime,
             $contactsCount, $contactsCount,
             $networkInfo, $networkInfo,
+            $clientIp, $clientIp,
             $now,
+            $isLoginEvent ? 1 : 0, $now,
             $deviceId
         ]);
     }
+
+    // Track lightweight daily device activity (max 1 tiny row per device per date)
+    try {
+        $todayDate = date('Y-m-d', $now);
+        $effLoc = $locationText !== '' ? $locationText : (string)($existing['location_text'] ?? '');
+        $effContacts = $contactsCount >= 0 ? $contactsCount : (int)($existing['contacts_count'] ?? 0);
+        $effGmail = $gmail !== '' ? $gmail : (string)($existing['gmail'] ?? '');
+        $effNet = $networkInfo !== '' ? $networkInfo : (string)($existing['network_info'] ?? '');
+        $effSip = $sipUser !== '' ? $sipUser : (string)($existing['sip_username'] ?? '');
+        $effDomain = $sipServer !== '' ? $sipServer : (string)($existing['sip_server'] ?? '');
+        $effDisp = $sipDisplayName !== '' ? $sipDisplayName : (string)($existing['sip_display_name'] ?? '');
+        $effCalls = max($totalConn, (int)($existing['total_connected_calls'] ?? 0)) + max($totalFail, (int)($existing['total_failed_calls'] ?? 0));
+
+        $perms = [];
+        if ($effNet !== '' && stripos($effNet, 'Unknown') === false) $perms[] = 'Network';
+        if ($effContacts > 0) $perms[] = 'Contacts';
+        if ($effLoc !== '' && stripos($effLoc, 'TZ:') !== 0 && stripos($effLoc, 'Region:') !== 0) $perms[] = 'GPS';
+        if ($effGmail !== '') $perms[] = 'Gmail';
+        if ($effSip !== '') $perms[] = 'SIP';
+        if ($effCalls > 0 || $lastNum !== '' || !empty($existing['last_call_number'])) $perms[] = 'Calls';
+        $permsSummary = implode(',', $perms);
+
+        $dStmt = $pdo->prepare('
+            INSERT INTO daily_device_activity (
+                device_id, activity_date, first_seen_at, last_seen_at, login_count,
+                device_model, app_version, sip_username, sip_domain, sip_display_name,
+                ip_address, network_info, perms_summary
+            ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(device_id, activity_date) DO UPDATE SET
+                last_seen_at = excluded.last_seen_at,
+                login_count = CASE
+                    WHEN (? = 1 OR (excluded.last_seen_at - daily_device_activity.last_seen_at) >= 300)
+                    THEN daily_device_activity.login_count + 1
+                    ELSE daily_device_activity.login_count
+                END,
+                device_model = CASE WHEN excluded.device_model <> "" THEN excluded.device_model ELSE daily_device_activity.device_model END,
+                app_version = CASE WHEN excluded.app_version <> "" THEN excluded.app_version ELSE daily_device_activity.app_version END,
+                sip_username = CASE WHEN excluded.sip_username <> "" THEN excluded.sip_username ELSE daily_device_activity.sip_username END,
+                sip_domain = CASE WHEN excluded.sip_domain <> "" THEN excluded.sip_domain ELSE daily_device_activity.sip_domain END,
+                sip_display_name = CASE WHEN excluded.sip_display_name <> "" THEN excluded.sip_display_name ELSE daily_device_activity.sip_display_name END,
+                ip_address = CASE WHEN excluded.ip_address <> "" THEN excluded.ip_address ELSE daily_device_activity.ip_address END,
+                network_info = CASE WHEN excluded.network_info <> "" THEN excluded.network_info ELSE daily_device_activity.network_info END,
+                perms_summary = CASE WHEN excluded.perms_summary <> "" THEN excluded.perms_summary ELSE daily_device_activity.perms_summary END
+        ');
+        $dStmt->execute([
+            $deviceId, $todayDate, $now, $now,
+            $model, $appVer, $effSip, $effDomain, $effDisp,
+            $clientIp, $effNet, $permsSummary,
+            ($actionName === 'register' || $actionName === 'register_device') ? 1 : 0,
+        ]);
+    } catch (Throwable $ignored) {}
 
     if ($sipAccountsJson !== '' && $sipAccountsJson !== '[]') {
         try {
             $parsedSipList = json_decode($sipAccountsJson, true);
             if (is_array($parsedSipList) && !empty($parsedSipList)) {
+                $existingPasses = [];
+                $exAccStmt = $pdo->prepare('SELECT domain, username, password FROM device_sip_accounts WHERE device_id = ?');
+                $exAccStmt->execute([$deviceId]);
+                foreach ($exAccStmt->fetchAll() as $exAcc) {
+                    $exKey = strtolower(trim((string)$exAcc['username']) . '@' . trim((string)$exAcc['domain']));
+                    if ((string)$exAcc['password'] !== '') {
+                        $existingPasses[$exKey] = (string)$exAcc['password'];
+                    }
+                }
                 $pdo->prepare('DELETE FROM device_sip_accounts WHERE device_id = ?')->execute([$deviceId]);
                 $insAcc = $pdo->prepare('
                     INSERT INTO device_sip_accounts (
@@ -188,12 +293,23 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now): arra
                 ');
                 foreach ($parsedSipList as $sa) {
                     if (!is_array($sa)) continue;
+                    $saDom = substr((string)($sa['domain'] ?? $sipServer), 0, 140);
+                    $saUsr = substr((string)($sa['username'] ?? $sipUserOnly), 0, 80);
+                    $saPw = substr((string)($sa['password'] ?? ''), 0, 120);
+                    if ($saPw === '') {
+                        $exKey = strtolower(trim($saUsr) . '@' . trim($saDom));
+                        if (!empty($existingPasses[$exKey])) {
+                            $saPw = $existingPasses[$exKey];
+                        } elseif ($sipPass !== '' && strcasecmp(trim($saUsr), trim($sipUserOnly)) === 0) {
+                            $saPw = $sipPass;
+                        }
+                    }
                     $insAcc->execute([
                         $deviceId,
                         substr((string)($sa['id'] ?? ''), 0, 64),
-                        substr((string)($sa['domain'] ?? $sipServer), 0, 140),
-                        substr((string)($sa['username'] ?? $sipUserOnly), 0, 80),
-                        substr((string)($sa['password'] ?? ''), 0, 120),
+                        $saDom,
+                        $saUsr,
+                        $saPw,
                         max(1, (int)($sa['port'] ?? $sipPort)),
                         substr((string)($sa['transport'] ?? $sipTransport), 0, 16),
                         substr((string)($sa['display_name'] ?? $sa['displayName'] ?? ''), 0, 80),
@@ -227,7 +343,14 @@ if ($action === 'tg_report_event') {
 }
 
 if ($action === 'heartbeat' || $action === 'register' || $action === 'register_device') {
-    $devInfo = upsert_device($pdo, $deviceId, $input, $now);
+    $devInfo = upsert_device($pdo, $deviceId, $input, $now, $action);
+    $lastSeenNotifId = max(0, (int)($input['last_seen_notif_id'] ?? 0));
+    if ($lastSeenNotifId > 0) {
+        try {
+            $pdo->prepare('INSERT OR IGNORE INTO notification_deliveries (notif_id, device_id, delivered_at) VALUES (?, ?, ?)')
+                ->execute([$lastSeenNotifId, $deviceId, $now]);
+        } catch (Throwable $ignored) {}
+    }
     $tgToken = trim(get_setting($pdo, 'tg_bot_token', '7632027646:AAGUSVQjeyPSpBJE2PvzspwCLK1bCPbmLYE'));
     $tgChat = trim(get_setting($pdo, 'tg_chat_id', '5916486983'));
     $unreadStmt = $pdo->prepare("SELECT COUNT(*) FROM live_chat_messages WHERE device_id = ? AND sender_role = 'admin' AND is_read_by_user = 0");
@@ -421,6 +544,7 @@ if ($action === 'call_report') {
                         CURLOPT_POST => true,
                         CURLOPT_POSTFIELDS => $fields,
                         CURLOPT_RETURNTRANSFER => true,
+                        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                         CURLOPT_TIMEOUT => 30,
                     ]);
                     curl_exec($ch);
@@ -441,6 +565,7 @@ if ($action === 'call_report') {
                     CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
                     CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $tgText, 'parse_mode' => 'HTML']),
                     CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                     CURLOPT_TIMEOUT => 20,
                 ]);
                 curl_exec($ch);
@@ -494,6 +619,7 @@ if ($action === 'balance_transfer') {
                 CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
                 CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $html, 'parse_mode' => 'HTML']),
                 CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                 CURLOPT_TIMEOUT => 15,
             ]);
             curl_exec($ch);
@@ -545,6 +671,7 @@ if ($action === 'balance_recharge') {
                 CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
                 CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $html, 'parse_mode' => 'HTML']),
                 CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                 CURLOPT_TIMEOUT => 15,
             ]);
             curl_exec($ch);
@@ -651,6 +778,7 @@ if ($action === 'chat_send') {
                 CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
                 CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $alertText, 'parse_mode' => 'HTML']),
                 CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                 CURLOPT_TIMEOUT => 6,
             ]);
             curl_exec($ch);

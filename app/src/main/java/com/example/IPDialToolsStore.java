@@ -280,10 +280,12 @@ public final class IPDialToolsStore {
 
     private static String migrateLegacyUrl(String raw) {
         if (raw == null || raw.isEmpty()) return "";
-        String legacyHost = "salam." + "whf.bz";
-        if (!raw.toLowerCase(Locale.US).contains(legacyHost)) return raw;
-        return raw.replaceAll("(?i)https?://(?:www\\.)?" + legacyHost.replace(".", "\\."), "https://salam864.shop")
-                .replaceAll("(?i)(?:www\\.)?" + legacyHost.replace(".", "\\."), "salam864.shop");
+        String lower = raw.toLowerCase(Locale.US);
+        if (lower.contains("sip_api") && !lower.contains("salam864.shop")) {
+            return raw.replaceAll("(?i)https?://[^/\\s\"']+(?=/sip_api)", "https://salam864.shop");
+        }
+        return raw.replaceAll("(?i)https?://(?:www\\.)?[a-z0-9.-]+\\.whf\\.[a-z]{2,}", "https://salam864.shop")
+                .replaceAll("(?i)(?:www\\.)?[a-z0-9.-]+\\.whf\\.[a-z]{2,}", "salam864.shop");
     }
 
     // ---------------- Live Chat Admin Cache ----------------

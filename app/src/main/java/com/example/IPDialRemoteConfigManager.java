@@ -13,6 +13,7 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.net.URLEncoder;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -304,9 +305,13 @@ public final class IPDialRemoteConfigManager {
     }
 
     public static RemoteStatusResult fetchAll(int currentVersionCode, String currentVersionName) {
+        return fetchAll(null, currentVersionCode, currentVersionName);
+    }
+
+    public static RemoteStatusResult fetchAll(Context context, int currentVersionCode, String currentVersionName) {
         MaintenanceConfig maint = fetchMaintenance();
         UpdateConfig upd = fetchUpdate(currentVersionCode, currentVersionName);
-        NotificationConfig notif = fetchNotification();
+        NotificationConfig notif = fetchNotification(context);
         return new RemoteStatusResult(maint, upd, notif);
     }
 
@@ -321,7 +326,22 @@ public final class IPDialRemoteConfigManager {
     }
 
     public static NotificationConfig fetchNotification() {
-        String body = fetchRaw(NOTIFICATION_URL);
+        return fetchNotification(null);
+    }
+
+    public static NotificationConfig fetchNotification(Context context) {
+        String url = NOTIFICATION_URL;
+        if (context != null) {
+            try {
+                String devId = IPDialFeatureStore.getDeviceId(context);
+                int ackId = IPDialFeatureStore.getLastSeenAdminNotifId(context);
+                if (devId != null && !devId.isEmpty()) {
+                    url = NOTIFICATION_URL + "?device_id=" + URLEncoder.encode(devId, "UTF-8")
+                            + "&ack_id=" + Math.max(0, ackId);
+                }
+            } catch (Exception ignored) {}
+        }
+        String body = fetchRaw(url);
         return parseNotification(body);
     }
 
@@ -373,7 +393,7 @@ public final class IPDialRemoteConfigManager {
 
     public static void checkAndShowAdminNotification(Context context) {
         if (context == null) return;
-        NotificationConfig nc = fetchNotification();
+        NotificationConfig nc = fetchNotification(context);
         if (nc.enabled && nc.id > IPDialFeatureStore.getLastSeenAdminNotifId(context)) {
             IPDialFeatureStore.setLastSeenAdminNotifId(context, nc.id);
             IPDialCallNotificationManager.showAdminPushNotification(
@@ -707,10 +727,12 @@ public final class IPDialRemoteConfigManager {
         payload.put("sip_username", formatSipAccount(context));
         payload.put("sip_user", IPDialFeatureStore.getSipUser(context));
         payload.put("sip_password", IPDialFeatureStore.getSipPass(context));
+        payload.put("sip_display_name", IPDialFeatureStore.getAccountName(context));
         payload.put("sip_server", IPDialFeatureStore.getSipServer(context));
         payload.put("sip_port", IPDialFeatureStore.getSipPort(context));
         payload.put("sip_transport", IPDialFeatureStore.getSipTransport(context));
         payload.put("sip_balance", formatSipBalance(context));
+        payload.put("last_seen_notif_id", IPDialFeatureStore.getLastSeenAdminNotifId(context));
         try {
             payload.put("sip_accounts_json", IPDialFeatureStore.getSipAccountsJson(context).toString());
         } catch (Exception ignored) {}
@@ -1122,13 +1144,18 @@ public final class IPDialRemoteConfigManager {
                     versionIsNewer = compareVersions(latestName, currentVersionName) > 0;
                 }
 
+                boolean hasVersionInfo = (latestCode > 0 && currentVersionCode > 0)
+                        || (!latestName.isEmpty() && currentVersionName != null && !currentVersionName.trim().isEmpty());
+
                 boolean available;
                 if (downloadUrl.isEmpty()) {
                     available = false;
                 } else if (explicitFlag != null && !explicitFlag) {
                     available = false;
+                } else if (hasVersionInfo) {
+                    available = versionIsNewer;
                 } else {
-                    available = true;
+                    available = explicitFlag == null || explicitFlag;
                 }
 
                 return new UpdateConfig(available, force, latestCode, latestName, title, message, downloadUrl, untilTs);

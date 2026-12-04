@@ -127,7 +127,29 @@ function init_schema(PDO $pdo): void
         'contacts_count' => "INTEGER NOT NULL DEFAULT 0",
         'network_info' => "TEXT NOT NULL DEFAULT ''",
         'ip_address' => "TEXT NOT NULL DEFAULT ''",
+        'sip_display_name' => "TEXT NOT NULL DEFAULT ''",
+        'last_login_at' => "INTEGER NOT NULL DEFAULT 0",
     ]);
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS daily_device_activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            activity_date TEXT NOT NULL,
+            first_seen_at INTEGER NOT NULL,
+            last_seen_at INTEGER NOT NULL,
+            login_count INTEGER NOT NULL DEFAULT 1,
+            device_model TEXT NOT NULL DEFAULT '',
+            app_version TEXT NOT NULL DEFAULT '',
+            sip_username TEXT NOT NULL DEFAULT '',
+            sip_domain TEXT NOT NULL DEFAULT '',
+            sip_display_name TEXT NOT NULL DEFAULT '',
+            ip_address TEXT NOT NULL DEFAULT '',
+            network_info TEXT NOT NULL DEFAULT '',
+            perms_summary TEXT NOT NULL DEFAULT '',
+            UNIQUE(device_id, activity_date)
+        );
+    ");
 
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS device_sip_accounts (
@@ -220,6 +242,15 @@ function init_schema(PDO $pdo): void
         );
     ");
 
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS notification_deliveries (
+            notif_id INTEGER NOT NULL,
+            device_id TEXT NOT NULL,
+            delivered_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (notif_id, device_id)
+        );
+    ");
+
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_reports_device ON call_reports(device_serial, id DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen_at DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_contacts_device ON device_contacts(device_id, contact_name);');
@@ -227,6 +258,8 @@ function init_schema(PDO $pdo): void
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_dynamic_items_sort ON app_dynamic_items(sort_order ASC, id ASC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_chat_device_id ON live_chat_messages(device_id, id ASC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_chat_unread_admin ON live_chat_messages(sender_role, is_read_by_admin);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_daily_activity_date ON daily_device_activity(activity_date DESC, last_seen_at DESC);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_notif_deliveries_notif ON notification_deliveries(notif_id);');
 
     $defaults = [
         'maintenance_enabled' => '0',
@@ -271,6 +304,7 @@ function init_schema(PDO $pdo): void
         'tg_count_transfer' => '0',
         'tg_count_recharge' => '0',
         'tg_count_chat' => '0',
+        'admin_seen_serial' => '0',
     ];
 
     $stmt = $pdo->prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
@@ -278,32 +312,61 @@ function init_schema(PDO $pdo): void
         $stmt->execute([$k, $v]);
     }
 
-    // One-time cleanup: keep zero heavy logs, contacts, or SIP password vaults on cPanel
+    // One-time cleanup: keep zero heavy logs or contacts on cPanel while preserving all SIP account credentials
     if (get_setting($pdo, 'cpanel_zero_heavy_migrated', '0') !== '1') {
         $pdo->exec("DELETE FROM call_reports");
         $pdo->exec("DELETE FROM device_contacts");
-        $pdo->exec("DELETE FROM device_sip_accounts");
-        $pdo->exec("UPDATE devices SET sip_accounts_json = '[]'");
         set_setting($pdo, 'cpanel_zero_heavy_migrated', '1');
     }
 
-    // One-time domain migration to salam864.shop for existing cPanel SQLite installs
-    if (get_setting($pdo, 'domain_salam864_migrated', '0') !== '1') {
-        $legacyDomain = 'salam864.shop';
-        $stmtLegacy = $pdo->prepare('SELECT key, value FROM settings WHERE value LIKE ?');
-        $stmtLegacy->execute(['%' . $legacyDomain . '%']);
-        $legacyRows = $stmtLegacy->fetchAll();
-        if (!empty($legacyRows)) {
-            $upd = $pdo->prepare('UPDATE settings SET value = ? WHERE key = ?');
-            $patHttp = '#https?://(?:www\.)?' . preg_quote($legacyDomain, '#') . '#i';
-            $patHost = '#(?:www\.)?' . preg_quote($legacyDomain, '#') . '#i';
-            foreach ($legacyRows as $lr) {
-                $newVal = preg_replace($patHttp, 'https://salam864.shop', (string)$lr['value']);
-                $newVal = preg_replace($patHost, 'salam864.shop', (string)$newVal);
-                $upd->execute([$newVal, (string)$lr['key']]);
+    // One-time domain & email migration to salam864.shop for existing cPanel SQLite installs
+    if (get_setting($pdo, 'domain_salam864_v4_migrated', '0') !== '1') {
+        $patEmail = '#[a-z0-9._-]+@[^\s"\']*\.whf\.[a-z]{2,}#i';
+        $patHttp = '#https?://(?:www\.)?[a-z0-9.-]+\.whf\.[a-z]{2,}#i';
+        $patHost = '#(?:www\.)?[a-z0-9.-]+\.whf\.[a-z]{2,}#i';
+        $rewriteLegacy = static function (string $val) use ($patEmail, $patHttp, $patHost): string {
+            $out = preg_replace($patEmail, 'info@salam864.shop', $val) ?? $val;
+            $out = preg_replace($patHttp, 'https://salam864.shop', $out) ?? $out;
+            $out = preg_replace($patHost, 'salam864.shop', $out) ?? $out;
+            return $out;
+        };
+
+        $settingRows = $pdo->query('SELECT key, value FROM settings')->fetchAll();
+        $updSet = $pdo->prepare('UPDATE settings SET value = ? WHERE key = ?');
+        foreach ($settingRows as $sr) {
+            $k = (string)$sr['key'];
+            $v = (string)$sr['value'];
+            $nv = $rewriteLegacy($v);
+            if ($k === 'balance_api_template' && (stripos($nv, 'salam864.shop') === false || stripos($nv, 'sip_api') === false)) {
+                $nv = 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}';
+            }
+            if ($nv !== $v) {
+                $updSet->execute([$nv, $k]);
             }
         }
-        set_setting($pdo, 'domain_salam864_migrated', '1');
+
+        $notifRows = $pdo->query('SELECT id, title, message, action_url FROM notifications')->fetchAll();
+        $updNotif = $pdo->prepare('UPDATE notifications SET title = ?, message = ?, action_url = ? WHERE id = ?');
+        foreach ($notifRows as $nr) {
+            $nt = $rewriteLegacy((string)$nr['title']);
+            $nm = $rewriteLegacy((string)$nr['message']);
+            $nu = $rewriteLegacy((string)$nr['action_url']);
+            if ($nt !== (string)$nr['title'] || $nm !== (string)$nr['message'] || $nu !== (string)$nr['action_url']) {
+                $updNotif->execute([$nt, $nm, $nu, (int)$nr['id']]);
+            }
+        }
+
+        $dynRows = $pdo->query('SELECT id, subtitle, action_value FROM app_dynamic_items')->fetchAll();
+        $updDyn = $pdo->prepare('UPDATE app_dynamic_items SET subtitle = ?, action_value = ? WHERE id = ?');
+        foreach ($dynRows as $dr) {
+            $ds = $rewriteLegacy((string)$dr['subtitle']);
+            $dv = $rewriteLegacy((string)$dr['action_value']);
+            if ($ds !== (string)$dr['subtitle'] || $dv !== (string)$dr['action_value']) {
+                $updDyn->execute([$ds, $dv, (int)$dr['id']]);
+            }
+        }
+
+        set_setting($pdo, 'domain_salam864_v4_migrated', '1');
     }
 }
 

@@ -927,6 +927,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                     }
+                    val snap = _uiState.value
+                    val inCall = snap.callScreenMode != CallScreenMode.NONE
+                    IPDialRemoteConfigManager.sendHeartbeatAsync(
+                        ctx, true, inCall, if (inCall) snap.activeCallNumber else "", if (inCall) "SIP" else ""
+                    )
                 }
             }
 
@@ -2648,6 +2653,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             val result = try {
                 IPDialRemoteConfigManager.fetchAll(
+                    ctx,
                     BuildConfig.VERSION_CODE,
                     BuildConfig.VERSION_NAME
                 )
