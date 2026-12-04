@@ -1231,6 +1231,9 @@ public class SipEngine {
         }
 
         if (method.contains("SUBSCRIBE") || method.contains("OPTIONS")) {
+            if (code >= 200 && code < 300) {
+                extractAndEmitSipBalance(msg, true);
+            }
             return;
         }
 

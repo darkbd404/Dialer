@@ -229,7 +229,7 @@ public final class IPDialBalanceManager {
                     if (remoteTemplate != null && !remoteTemplate.trim().isEmpty()) {
                         try {
                             String apiUrl = expandTemplate(remoteTemplate.trim(), server, user, port, pass);
-                            HttpResp tplResp = requestHttp("GET", apiUrl, null, null, authHeaders(token), null);
+                            HttpResp tplResp = requestHttpWithTimeouts("GET", apiUrl, null, null, authHeaders(token), null, 4500, 15000);
                             ParsedBalance pb = parseBalanceResponse(tplResp.body);
                             if (pb.found && isSameActiveAccount(context, snapshotKey)) {
                                 IPDialFeatureStore.setBalance(context, pb.balance, pb.currency);
@@ -321,7 +321,7 @@ public final class IPDialBalanceManager {
                             ? IPDialToolsStore.getRemoteBalanceApiTemplate(context)
                             : endpointOrTemplate.trim();
                     String url = expandTemplate(rawTpl, server, user, port, pass);
-                    HttpResp resp = requestHttp("GET", url, null, null, authHeaders(token), null);
+                    HttpResp resp = requestHttpWithTimeouts("GET", url, null, null, authHeaders(token), null, 4500, 15000);
                     ParsedBalance parsed = parseBalanceResponse(resp.body);
 
                     // If default template returned no balance, run direct multi-protocol discovery as fallback test
@@ -402,154 +402,326 @@ public final class IPDialBalanceManager {
         return new ParsedBalance(false, "", "");
     }
 
-    private static ParsedBalance discoverDirectBillingBalance(String server, String user, int port, String pass) {
+    private static ParsedBalance discoverDirectBillingBalance(final String server, final String user, final int port, final String pass) {
         List<String> candidates = buildCandidateHosts(server);
         List<String> liveHosts = filterReachableHosts(candidates);
         if (liveHosts.isEmpty()) {
             return new ParsedBalance(false, "", "");
         }
 
-        String jsonCreds = buildJsonCredentials(user, pass, server, port);
-        String uEnc = urlEncodeRaw(user);
-        String pEnc = urlEncodeRaw(pass);
+        final long deadlineMs = System.currentTimeMillis() + 15000L;
+        final String jsonCreds = buildJsonCredentials(user, pass, server, port);
+        final String uEnc = urlEncodeRaw(user);
+        final String pEnc = urlEncodeRaw(pass);
+        final List<String> topHosts = liveHosts.size() > 4 ? liveHosts.subList(0, 4) : liveHosts;
 
-        String[] jsonPaths = new String[] {
-                "/api/mobile/login",
-                "/api/mobile/balance",
-                "/api/login",
-                "/api/auth/login",
-                "/api/v1/login",
-                "/api/v1/mobile/login",
-                "/api/v1/balance",
-                "/api/balance",
-                "/api/user/balance",
-                "/api/client/balance",
-                "/api/account/balance",
-                "/api/sip/balance",
-                "/mobile/login",
-                "/mobile/balance"
+        // Stage 1: Fetch portal HTML/login pages on top hosts in parallel -> auto-detect <form> + CSRF + API hints
+        List<String> discoveredApiHints = new ArrayList<>();
+        ExecutorService portalPool = Executors.newFixedThreadPool(6);
+        try {
+            List<Future<HttpResp>> portalFutures = new ArrayList<>();
+            String[] portalPaths = new String[] {"", "/login", "/user/login", "/auth/login"};
+            for (int h = 0; h < Math.min(topHosts.size(), 2); h++) {
+                final String bUrl = topHosts.get(h);
+                for (final String pp : portalPaths) {
+                    portalFutures.add(portalPool.submit(new Callable<HttpResp>() {
+                        @Override public HttpResp call() {
+                            return requestHttpWithTimeouts("GET", bUrl + pp, null, null, null, null, 2500, 3500);
+                        }
+                    }));
+                }
+            }
+            Set<String> triedFormUrls = new LinkedHashSet<>();
+            for (Future<HttpResp> pf : portalFutures) {
+                if (System.currentTimeMillis() > deadlineMs - 4000L) break;
+                try {
+                    HttpResp page = pf.get();
+                    if (page.code >= 200 && page.code < 300 && !page.body.trim().isEmpty()) {
+                        ParsedBalance directJson = parseBalanceResponse(page.body);
+                        if (directJson.found) return directJson;
+                        if (page.body.toLowerCase(Locale.US).contains("<form")) {
+                            String finalBase = page.finalUrl != null ? page.finalUrl.split("\\?", 2)[0] : "";
+                            if (finalBase.isEmpty() || triedFormUrls.add(finalBase)) {
+                                ParsedBalance formRes = tryHtmlFormPortalLogin(
+                                        page.finalUrl != null ? page.finalUrl : "",
+                                        page.body, page.cookies, user, pass, server, discoveredApiHints
+                                );
+                                if (formRes.found) return formRes;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        } finally {
+            portalPool.shutdownNow();
+        }
+
+        Set<String> jsonSet = new LinkedHashSet<>(discoveredApiHints);
+        String[] defaultJsonPaths = new String[] {
+                "/api/mobile/login", "/api/mobile/balance", "/api/login", "/api/auth/login",
+                "/api/v1/login", "/api/v1/mobile/login", "/api/v1/balance", "/api/balance",
+                "/api/user/balance", "/api/client/balance", "/api/account/balance",
+                "/api/sip/balance", "/mobile/login", "/mobile/balance"
         };
+        for (String jp : defaultJsonPaths) jsonSet.add(jp);
 
         String[] queryPaths = new String[] {
-                "/getbalance.php",
-                "/balance.php",
-                "/get_balance.php",
-                "/checkbalance.php",
-                "/check_balance.php",
-                "/api/getbalance.php",
-                "/api/balance.php",
-                "/api/get_balance.php",
-                "/api/balance",
-                "/api/getbalance",
-                "/getbalance",
-                "/balance",
-                "/mobile/getbalance",
-                "/mobile/balance",
-                "/itelbilling/getbalance.php",
-                "/billing/getbalance.php",
-                "/billing/balance.php",
-                "/vsservices/rest/balance",
-                "/vsservices/getbalance",
-                "/sip/balance",
-                "/user/balance"
+                "/getbalance.php", "/balance.php", "/get_balance.php", "/checkbalance.php",
+                "/check_balance.php", "/api/getbalance.php", "/api/balance.php", "/api/get_balance.php",
+                "/api/balance", "/api/getbalance", "/getbalance", "/balance",
+                "/mobile/getbalance", "/mobile/balance", "/itelbilling/getbalance.php",
+                "/billing/getbalance.php", "/billing/balance.php", "/vsservices/rest/balance",
+                "/vsservices/getbalance", "/sip/balance", "/user/balance"
         };
 
         String[] formPaths = new String[] {
-                "/getbalance.php",
-                "/balance.php",
-                "/api/balance.php",
-                "/api/getbalance.php",
-                "/index.php/authentication/login",
-                "/mbilling/index.php/authentication/login",
-                "/user/login"
+                "/getbalance.php", "/balance.php", "/api/balance.php", "/api/getbalance.php",
+                "/index.php/authentication/login", "/mbilling/index.php/authentication/login",
+                "/customer/userinfo.php", "/user/login"
         };
 
-        for (String baseUrl : liveHosts) {
-            // 1. JSON POST endpoints + Bearer token follow-up
-            for (String path : jsonPaths) {
-                HttpResp res = requestHttp("POST", baseUrl + path, jsonCreds, "application/json", null, null);
-                if (res.code >= 200 && res.code < 300 && !res.body.trim().isEmpty()) {
-                    ParsedBalance pb = parseBalanceResponse(res.body);
-                    if (pb.found) return pb;
-
-                    String tok = extractTokenFromJson(res.body);
-                    if (tok != null && !tok.isEmpty()) {
-                        Map<String, String> bearerHdr = authHeaders(tok);
-                        String[] followPaths = new String[] {
-                                "/api/mobile/balance", "/api/mobile/profile", "/api/balance",
-                                "/api/user/balance", "/api/user", "/api/v1/balance", "/api/v1/profile"
-                        };
-                        for (String fp : followPaths) {
-                            HttpResp fRes = requestHttp("GET", baseUrl + fp, null, null, bearerHdr, res.cookies);
-                            if (fRes.code >= 200 && fRes.code < 300) {
-                                ParsedBalance fpb = parseBalanceResponse(fRes.body);
-                                if (fpb.found) return fpb;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. BD iTelSwitch / VoipSwitch / PHP GET Query APIs
-            for (String qPath : queryPaths) {
-                String[] queries = new String[] {
-                        "?user=" + uEnc + "&pass=" + pEnc,
-                        "?username=" + uEnc + "&password=" + pEnc
-                };
-                for (String qs : queries) {
-                    HttpResp res = requestHttp("GET", baseUrl + qPath + qs, null, null, null, null);
-                    if (res.code == 404 || res.code == 405 || res.code == 0) {
-                        break;
-                    }
-                    if (res.code >= 200 && res.code < 300 && !res.body.trim().isEmpty()) {
-                        ParsedBalance pb = parseBalanceResponse(res.body);
-                        if (pb.found) return pb;
-                    }
-                }
-            }
-
-            // 3. Form POST + Cookie Session (MagnusBilling / ASTPP / PHP portals)
-            String formBody = "user=" + uEnc + "&username=" + uEnc + "&pass=" + pEnc + "&password=" + pEnc;
-            for (String fPath : formPaths) {
-                HttpResp res = requestHttp("POST", baseUrl + fPath, formBody, "application/x-www-form-urlencoded", null, null);
-                if (res.code == 404 || res.code == 405 || res.code == 0) {
-                    continue;
-                }
-                if (res.code >= 200 && res.code < 300 && !res.body.trim().isEmpty()) {
-                    ParsedBalance pb = parseBalanceResponse(res.body);
-                    if (pb.found) return pb;
-
-                    if (res.cookies != null && !res.cookies.isEmpty()) {
-                        String[] followPaths = new String[] {
-                                "/index.php/user/read", "/mbilling/index.php/user/read",
-                                "/user/getBalance", "/user/balance", "/api/balance"
-                        };
-                        for (String fp : followPaths) {
-                            HttpResp fRes = requestHttp("GET", baseUrl + fp, null, null, null, res.cookies);
-                            if (fRes.code >= 200 && fRes.code < 300) {
-                                ParsedBalance fpb = parseBalanceResponse(fRes.body);
-                                if (fpb.found) return fpb;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. HTTP Basic Auth GET
+        // Stage 2: Parallel endpoint probes across top hosts under strict time budget
+        ExecutorService apiPool = Executors.newFixedThreadPool(8);
+        try {
+            final String formBody = "user=" + uEnc + "&username=" + uEnc + "&pr_login=" + uEnc
+                    + "&pass=" + pEnc + "&password=" + pEnc + "&pr_password=" + pEnc;
+            String basicAuth = null;
             try {
-                String basic = "Basic " + Base64.encodeToString((user + ":" + pass).getBytes("UTF-8"), Base64.NO_WRAP);
-                Map<String, String> basicHdr = new LinkedHashMap<>();
-                basicHdr.put("Authorization", basic);
-                for (String bPath : new String[] {"/api/balance", "/api/v1/balance", "/user/balance"}) {
-                    HttpResp res = requestHttp("GET", baseUrl + bPath, null, null, basicHdr, null);
-                    if (res.code >= 200 && res.code < 300) {
-                        ParsedBalance pb = parseBalanceResponse(res.body);
-                        if (pb.found) return pb;
+                basicAuth = "Basic " + Base64.encodeToString((user + ":" + pass).getBytes("UTF-8"), Base64.NO_WRAP);
+            } catch (Exception ignored) {}
+            final String basicHdrVal = basicAuth;
+
+            List<Callable<ParsedBalance>> tasks = new ArrayList<>();
+            for (int h = 0; h < Math.min(topHosts.size(), 2); h++) {
+                final String baseUrl = topHosts.get(h);
+                for (final String jp : jsonSet) {
+                    tasks.add(new Callable<ParsedBalance>() {
+                        @Override public ParsedBalance call() {
+                            if (System.currentTimeMillis() > deadlineMs) return null;
+                            HttpResp res = requestHttpWithTimeouts("POST", baseUrl + jp, jsonCreds, "application/json", null, null, 2500, 3500);
+                            if (res.code >= 200 && res.code < 300 && !res.body.trim().isEmpty()) {
+                                ParsedBalance pb = parseBalanceResponse(res.body);
+                                if (pb.found) return pb;
+                                String tok = extractTokenFromJson(res.body);
+                                if (tok != null && !tok.isEmpty()) {
+                                    Map<String, String> bearerHdr = authHeaders(tok);
+                                    bearerHdr.put("access_token", tok);
+                                    for (String fp : new String[] {"/api/mobile/balance", "/api/mobile/profile", "/api/balance", "/api/user/balance", "/api/user", "/api/v1/balance", "/api/v1/profile"}) {
+                                        HttpResp fRes = requestHttpWithTimeouts("GET", baseUrl + fp, null, null, bearerHdr, res.cookies, 2500, 3500);
+                                        if (fRes.code >= 200 && fRes.code < 300) {
+                                            ParsedBalance fpb = parseBalanceResponse(fRes.body, true);
+                                            if (fpb.found) return fpb;
+                                        }
+                                    }
+                                }
+                            }
+                            return null;
+                        }
+                    });
+                }
+                for (final String qp : queryPaths) {
+                    tasks.add(new Callable<ParsedBalance>() {
+                        @Override public ParsedBalance call() {
+                            if (System.currentTimeMillis() > deadlineMs) return null;
+                            HttpResp res = requestHttpWithTimeouts("GET", baseUrl + qp + "?user=" + uEnc + "&pass=" + pEnc, null, null, null, null, 2500, 3500);
+                            if (res.code == 404 || res.code == 405 || res.code == 0) return null;
+                            if (res.code >= 200 && res.code < 300 && !res.body.trim().isEmpty()) {
+                                ParsedBalance pb = parseBalanceResponse(res.body);
+                                if (pb.found) return pb;
+                                HttpResp res2 = requestHttpWithTimeouts("GET", baseUrl + qp + "?username=" + uEnc + "&password=" + pEnc, null, null, null, null, 2500, 3500);
+                                if (res2.code >= 200 && res2.code < 300) {
+                                    ParsedBalance pb2 = parseBalanceResponse(res2.body);
+                                    if (pb2.found) return pb2;
+                                }
+                            }
+                            return null;
+                        }
+                    });
+                }
+                for (final String fp : formPaths) {
+                    tasks.add(new Callable<ParsedBalance>() {
+                        @Override public ParsedBalance call() {
+                            if (System.currentTimeMillis() > deadlineMs) return null;
+                            HttpResp res = requestHttpWithTimeouts("POST", baseUrl + fp, formBody, "application/x-www-form-urlencoded", null, null, 2500, 3500);
+                            if (res.code == 404 || res.code == 405 || res.code == 0) return null;
+                            if (res.code >= 200 && res.code < 300 && !res.body.trim().isEmpty()) {
+                                ParsedBalance pb = parseBalanceResponse(res.body, true);
+                                if (pb.found) return pb;
+                                if (res.cookies != null && !res.cookies.isEmpty()) {
+                                    for (String followPath : new String[] {"/index.php/user/read", "/mbilling/index.php/user/read", "/user/getBalance", "/user/balance", "/api/balance"}) {
+                                        HttpResp fRes = requestHttpWithTimeouts("GET", baseUrl + followPath, null, null, null, res.cookies, 2500, 3500);
+                                        if (fRes.code >= 200 && fRes.code < 300) {
+                                            ParsedBalance fpb = parseBalanceResponse(fRes.body, true);
+                                            if (fpb.found) return fpb;
+                                        }
+                                    }
+                                }
+                            }
+                            return null;
+                        }
+                    });
+                }
+                if (basicHdrVal != null) {
+                    for (final String bp : new String[] {"/api/account/balance?account_id=" + uEnc, "/api/balance", "/api/v1/balance", "/user/balance"}) {
+                        tasks.add(new Callable<ParsedBalance>() {
+                            @Override public ParsedBalance call() {
+                                if (System.currentTimeMillis() > deadlineMs) return null;
+                                Map<String, String> hdr = new LinkedHashMap<>();
+                                hdr.put("Authorization", basicHdrVal);
+                                HttpResp res = requestHttpWithTimeouts("GET", baseUrl + bp, null, null, hdr, null, 2500, 3500);
+                                if (res.code >= 200 && res.code < 300) {
+                                    ParsedBalance pb = parseBalanceResponse(res.body);
+                                    if (pb.found) return pb;
+                                }
+                                return null;
+                            }
+                        });
                     }
                 }
-            } catch (Exception ignored) {}
+            }
+
+            List<Future<ParsedBalance>> futures = new ArrayList<>();
+            for (Callable<ParsedBalance> t : tasks) {
+                futures.add(apiPool.submit(t));
+            }
+            for (Future<ParsedBalance> f : futures) {
+                try {
+                    long rem = deadlineMs - System.currentTimeMillis();
+                    if (rem <= 0) break;
+                    ParsedBalance found = f.get(rem, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if (found != null && found.found) return found;
+                } catch (Exception ignored) {}
+            }
+        } finally {
+            apiPool.shutdownNow();
         }
 
+        return new ParsedBalance(false, "", "");
+    }
+
+    private static ParsedBalance tryHtmlFormPortalLogin(
+            String pageUrl,
+            String html,
+            String cookies,
+            String user,
+            String pass,
+            String domain,
+            List<String> apiHintsOut
+    ) {
+        if (html == null || html.isEmpty() || pageUrl == null || pageUrl.isEmpty()) {
+            return new ParsedBalance(false, "", "");
+        }
+        try {
+            if (apiHintsOut != null) {
+                Matcher hm = Pattern.compile("[\"'](/[a-zA-Z0-9_/-]*(?:api|mobile|user|auth|client|balance|account)[a-zA-Z0-9_/-]{1,60})[\"']").matcher(html);
+                while (hm.find() && apiHintsOut.size() < 6) {
+                    String hint = hm.group(1);
+                    String lh = hint.toLowerCase(Locale.US);
+                    if (lh.contains("login") || lh.contains("balance") || lh.contains("profile")) {
+                        if (!apiHintsOut.contains(hint)) apiHintsOut.add(hint);
+                    }
+                }
+            }
+
+            String metaCsrf = "";
+            Matcher mm = Pattern.compile("(?is)<meta\\b[^>]*name\\s*=\\s*[\"']csrf-token[\"'][^>]*content\\s*=\\s*[\"']([^\"']+)[\"']").matcher(html);
+            if (mm.find()) metaCsrf = mm.group(1);
+
+            Matcher fm = Pattern.compile("(?is)<form\\b([^>]*)>(.*?)</form>").matcher(html);
+            String formAttrs = null;
+            String formBody = null;
+            while (fm.find()) {
+                if (Pattern.compile("(?i)type\\s*=\\s*[\"']?password[\"']?").matcher(fm.group(2)).find()) {
+                    formAttrs = fm.group(1);
+                    formBody = fm.group(2);
+                    break;
+                }
+            }
+            if (formBody == null) return new ParsedBalance(false, "", "");
+
+            String action = "";
+            Matcher am = Pattern.compile("(?i)action\\s*=\\s*[\"']([^\"']*)[\"']").matcher(formAttrs);
+            if (am.find()) action = am.group(1).trim();
+            URL baseU = new URL(pageUrl);
+            String targetUrl = (action.isEmpty() || "#".equals(action)) ? pageUrl : new URL(baseU, action).toString();
+            String method = "POST";
+            Matcher mtm = Pattern.compile("(?i)method\\s*=\\s*[\"']([^\"']*)[\"']").matcher(formAttrs);
+            if (mtm.find() && "GET".equalsIgnoreCase(mtm.group(1).trim())) method = "GET";
+
+            Map<String, String> fields = new LinkedHashMap<>();
+            String userField = "";
+            String passField = "";
+            String domainField = "";
+
+            Matcher im = Pattern.compile("(?is)<input\\b([^>]+)>").matcher(formBody);
+            while (im.find()) {
+                String attrs = im.group(1);
+                Matcher nm = Pattern.compile("(?i)\\bname\\s*=\\s*[\"']([^\"']+)[\"']").matcher(attrs);
+                if (!nm.find()) continue;
+                String name = nm.group(1);
+                String type = "text";
+                Matcher tm = Pattern.compile("(?i)\\btype\\s*=\\s*[\"']?([a-zA-Z0-9_-]+)[\"']?").matcher(attrs);
+                if (tm.find()) type = tm.group(1).toLowerCase(Locale.US);
+                String val = "";
+                Matcher vm = Pattern.compile("(?i)\\bvalue\\s*=\\s*[\"']([^\"']*)[\"']").matcher(attrs);
+                if (vm.find()) val = vm.group(1);
+
+                if ("hidden".equals(type)) {
+                    fields.put(name, val);
+                } else if ("password".equals(type) && passField.isEmpty()) {
+                    passField = name;
+                } else if ("submit".equals(type) || "button".equals(type)) {
+                    fields.put(name, val.isEmpty() ? "Login" : val);
+                } else if ("text".equals(type) || "email".equals(type) || "tel".equals(type) || "number".equals(type)) {
+                    String ln = name.toLowerCase(Locale.US);
+                    if (ln.contains("domain") || ln.contains("server") || ln.contains("host")) {
+                        domainField = name;
+                    } else if (ln.contains("pass") || ln.contains("pwd")) {
+                        if (passField.isEmpty()) passField = name;
+                    } else if (userField.isEmpty()) {
+                        userField = name;
+                    }
+                }
+            }
+            if (userField.isEmpty()) userField = "username";
+            if (passField.isEmpty()) passField = "password";
+            fields.put(userField, user);
+            fields.put(passField, pass);
+            if (!domainField.isEmpty()) fields.put(domainField, domain);
+            if (!metaCsrf.isEmpty() && !fields.containsKey("_token") && !fields.containsKey("csrf_token")) {
+                fields.put("_token", metaCsrf);
+            }
+
+            StringBuilder payload = new StringBuilder();
+            for (Map.Entry<String, String> e : fields.entrySet()) {
+                if (payload.length() > 0) payload.append('&');
+                payload.append(urlEncodeRaw(e.getKey())).append('=').append(urlEncodeRaw(e.getValue()));
+            }
+            String origin = baseU.getProtocol() + "://" + baseU.getHost() + (baseU.getPort() > 0 ? ":" + baseU.getPort() : "");
+            Map<String, String> hdrs = new LinkedHashMap<>();
+            hdrs.put("Origin", origin);
+            hdrs.put("Referer", pageUrl);
+            if (!metaCsrf.isEmpty()) hdrs.put("X-CSRF-TOKEN", metaCsrf);
+
+            HttpResp resp = "GET".equals(method)
+                    ? requestHttpWithTimeouts("GET", targetUrl + (targetUrl.contains("?") ? "&" : "?") + payload, null, null, hdrs, cookies, 3000, 4000)
+                    : requestHttpWithTimeouts("POST", targetUrl, payload.toString(), "application/x-www-form-urlencoded", hdrs, cookies, 3000, 4000);
+
+            if (resp.code >= 200 && resp.code < 300 && !resp.body.trim().isEmpty()) {
+                ParsedBalance pb = parseBalanceResponse(resp.body, true);
+                if (pb.found) return pb;
+                if (resp.cookies != null && !resp.cookies.isEmpty()
+                        && !Pattern.compile("(?i)<input\\b[^>]*type\\s*=\\s*[\"']?password[\"']?").matcher(resp.body).find()) {
+                    for (String dp : new String[] {"/dashboard", "/home", "/user/dashboard", "/profile", "/account", "/balance"}) {
+                        HttpResp dr = requestHttpWithTimeouts("GET", origin + dp, null, null, null, resp.cookies, 2500, 3500);
+                        if (dr.code >= 200 && dr.code < 300) {
+                            ParsedBalance dpb = parseBalanceResponse(dr.body, true);
+                            if (dpb.found) return dpb;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
         return new ParsedBalance(false, "", "");
     }
 
@@ -564,9 +736,9 @@ public final class IPDialBalanceManager {
         hosts.add("http://" + domain);
 
         boolean isIp = domain.matches("^\\d{1,3}(?:\\.\\d{1,3}){3}$");
+        String root = null;
         if (!isIp) {
             String[] parts = domain.split("\\.");
-            String root = null;
             if (parts.length >= 3) {
                 String p0 = parts[0].toLowerCase(Locale.US);
                 if (p0.equals("sip") || p0.equals("voip") || p0.equals("pbx") || p0.equals("voice")
@@ -582,24 +754,29 @@ public final class IPDialBalanceManager {
                 }
             }
             if (root != null) {
-                for (String sub : new String[] {"billing", "portal", "my", "user", "client", "app", "panel", "voip", "account", "cp", "reseller"}) {
+                hosts.add("https://" + root);
+                hosts.add("http://" + root);
+                for (String sub : new String[] {"billing", "portal", "my", "panel", "user", "client", "app", "voip", "account", "cp", "reseller"}) {
                     hosts.add("https://" + sub + "." + root);
                     hosts.add("http://" + sub + "." + root);
                 }
-                hosts.add("https://" + root);
-                hosts.add("http://" + root);
             } else {
-                for (String sub : new String[] {"billing", "portal", "my", "panel", "user"}) {
+                for (String sub : new String[] {"billing", "portal", "my", "panel", "user", "client"}) {
                     hosts.add("https://" + sub + "." + domain);
                     hosts.add("http://" + sub + "." + domain);
                 }
             }
         }
 
-        hosts.add("http://" + domain + ":8080");
         hosts.add("https://" + domain + ":8443");
+        hosts.add("http://" + domain + ":8080");
+        hosts.add("https://" + domain + ":8887");
         hosts.add("http://" + domain + ":8000");
         hosts.add("http://" + domain + ":8888");
+        if (root != null) {
+            hosts.add("http://" + root + ":8080");
+            hosts.add("https://" + root + ":8443");
+        }
         return new ArrayList<>(hosts);
     }
 
@@ -711,10 +888,12 @@ public final class IPDialBalanceManager {
         final int code;
         final String body;
         final String cookies;
-        HttpResp(int code, String body, String cookies) {
+        final String finalUrl;
+        HttpResp(int code, String body, String cookies, String finalUrl) {
             this.code = code;
             this.body = body == null ? "" : body;
             this.cookies = cookies == null ? "" : cookies;
+            this.finalUrl = finalUrl == null ? "" : finalUrl;
         }
     }
 
@@ -726,7 +905,20 @@ public final class IPDialBalanceManager {
             Map<String, String> extraHeaders,
             String cookies
     ) {
-        return requestHttpInternal(method, urlStr, bodyPayload, contentType, extraHeaders, cookies, 0);
+        return requestHttpInternal(method, urlStr, bodyPayload, contentType, extraHeaders, cookies, 0, 4500, 6500);
+    }
+
+    private static HttpResp requestHttpWithTimeouts(
+            String method,
+            String urlStr,
+            String bodyPayload,
+            String contentType,
+            Map<String, String> extraHeaders,
+            String cookies,
+            int connectMs,
+            int readMs
+    ) {
+        return requestHttpInternal(method, urlStr, bodyPayload, contentType, extraHeaders, cookies, 0, connectMs, readMs);
     }
 
     private static HttpResp requestHttpInternal(
@@ -736,18 +928,20 @@ public final class IPDialBalanceManager {
             String contentType,
             Map<String, String> extraHeaders,
             String cookies,
-            int depth
+            int depth,
+            int connectMs,
+            int readMs
     ) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(4500);
-            conn.setReadTimeout(6500);
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
             conn.setRequestMethod(method);
             conn.setRequestProperty("Accept", "application/json, text/plain, application/xml, text/html, */*");
-            conn.setRequestProperty("User-Agent", "SalamCaller-Balance/3.0");
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) SalamCaller-Balance/4.0");
             if (cookies != null && !cookies.isEmpty()) {
                 conn.setRequestProperty("Cookie", cookies);
             }
@@ -768,21 +962,21 @@ public final class IPDialBalanceManager {
 
             int code = conn.getResponseCode();
             String mergedCookies = mergeCookies(cookies, conn.getHeaderFields().get("Set-Cookie"));
-            if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && depth < 2) {
+            if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && depth < 3) {
                 String loc = conn.getHeaderField("Location");
                 if (loc != null && !loc.trim().isEmpty()) {
                     URL nextUrl = new URL(url, loc.trim());
                     String nextMethod = (code == 301 || code == 302 || code == 303) ? "GET" : method;
                     String nextBody = "GET".equals(nextMethod) ? null : bodyPayload;
-                    return requestHttpInternal(nextMethod, nextUrl.toString(), nextBody, contentType, extraHeaders, mergedCookies, depth + 1);
+                    return requestHttpInternal(nextMethod, nextUrl.toString(), nextBody, contentType, extraHeaders, mergedCookies, depth + 1, connectMs, readMs);
                 }
             }
 
             InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
             String body = read(in);
-            return new HttpResp(code, body, mergedCookies);
+            return new HttpResp(code, body, mergedCookies, urlStr);
         } catch (Exception e) {
-            return new HttpResp(0, "", cookies == null ? "" : cookies);
+            return new HttpResp(0, "", cookies == null ? "" : cookies, urlStr);
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -901,6 +1095,10 @@ public final class IPDialBalanceManager {
     }
 
     private static ParsedBalance parseBalanceResponse(String responseBody) {
+        return parseBalanceResponse(responseBody, false);
+    }
+
+    private static ParsedBalance parseBalanceResponse(String responseBody, boolean allowHtmlDashboard) {
         if (responseBody == null) return new ParsedBalance(false, "", "");
         String trimmed = responseBody.trim();
         if (trimmed.isEmpty()) return new ParsedBalance(false, "", "");
@@ -925,8 +1123,14 @@ public final class IPDialBalanceManager {
         }
 
         String lower = trimmed.toLowerCase(Locale.US);
-        if ((lower.contains("<html") || lower.contains("<!doctype")) && trimmed.length() > 600) {
-            return new ParsedBalance(false, "", "");
+        boolean isHtml = lower.contains("<html") || lower.contains("<!doctype");
+        if (isHtml) {
+            if (!allowHtmlDashboard && trimmed.length() > 600) {
+                return new ParsedBalance(false, "", "");
+            }
+            if (allowHtmlDashboard) {
+                return extractAuthenticatedHtmlBalance(trimmed);
+            }
         }
         if (Pattern.compile("(?i)\\b(invalid\\s+(?:user|username|password|login|pin|credentials)|wrong\\s+password|unauthorized|authentication\\s+failed|access\\s+denied)\\b").matcher(trimmed).find()) {
             return new ParsedBalance(false, "", "");
@@ -966,6 +1170,32 @@ public final class IPDialBalanceManager {
             if (pb.found) return pb;
         }
 
+        return new ParsedBalance(false, "", "");
+    }
+
+    private static ParsedBalance extractAuthenticatedHtmlBalance(String html) {
+        if (html == null || html.trim().isEmpty()) return new ParsedBalance(false, "", "");
+        if (Pattern.compile("(?i)<input\\b[^>]*type\\s*=\\s*[\"']?password[\"']?").matcher(html).find()) {
+            return new ParsedBalance(false, "", "");
+        }
+        Matcher dm = Pattern.compile("(?i)data-(?:balance|credit)\\s*=\\s*[\"']([^\"']{1,40})[\"']").matcher(html);
+        if (dm.find()) {
+            ParsedBalance pb = splitAmountAndCurrency(dm.group(1), "");
+            if (pb.found) return pb;
+        }
+        Matcher jm = Pattern.compile("(?i)[\"']?(?:current_balance|account_balance|available_balance|user_balance|remaining_credit|balance|credit|wallet)[\"']?\\s*[:=]\\s*[\"']?(-?\\d+(?:\\.\\d{1,4})?)[\"']?(?:\\s*,\\s*[\"']?currency[\"']?\\s*[:=]\\s*[\"']([A-Za-z$৳€£₹]{1,6})[\"'])?").matcher(html);
+        if (jm.find()) {
+            String cur = jm.group(2) != null ? jm.group(2).trim().toUpperCase(Locale.US) : "";
+            return new ParsedBalance(true, jm.group(1), cur);
+        }
+        String noScripts = html.replaceAll("(?is)<(script|style|noscript)\\b[^>]*>.*?</\\1>", " ");
+        String spaced = noScripts.replaceAll("(?i)</(?:td|th|div|span|p|li|dd|dt|h[1-6]|label|strong|b|tr)>", "\n");
+        String plain = spaced.replaceAll("<[^>]+>", " ").replaceAll("[ \\t]+", " ");
+        Matcher pm = Pattern.compile("(?i)(?:current\\s+balance|available\\s+balance|account\\s+balance|remaining\\s+balance|main\\s+balance|wallet\\s+balance|your\\s+balance(?:\\s+is)?|remaining\\s+credit|sip\\s+balance|user\\s+balance|talktime|balance|credit|wallet|bal)\\s*[:=\\-|\\s\\n]{1,6}([$৳€£₹]?\\s*-?\\d+(?:,\\d{3})*(?:\\.\\d{1,4})?\\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\\$|৳|€|£|₹)?)").matcher(plain);
+        if (pm.find()) {
+            ParsedBalance pb = splitAmountAndCurrency(pm.group(1), "");
+            if (pb.found) return pb;
+        }
         return new ParsedBalance(false, "", "");
     }
 

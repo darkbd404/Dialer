@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 /**
- * Salam Caller • Universal Live SIP Account Balance API
+ * Salam Caller • Universal Live SIP Account Balance JSON API
  *
  * Supported Browser / App JSON API URL formats:
  *   1) Colon format:
@@ -134,6 +134,49 @@ function parse_sip_request_params(): array
 }
 
 /**
+ * Resolves and caches a public IPv4 address for SSRF validation and fast socket reuse.
+ */
+function resolve_public_ip(string $host): string
+{
+    static $ipCache = [];
+    $h = strtolower(trim($host));
+    if ($h === '') {
+        return '';
+    }
+    if (isset($ipCache[$h])) {
+        return $ipCache[$h];
+    }
+
+    if (filter_var($h, FILTER_VALIDATE_IP) !== false) {
+        $ok = filter_var($h, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        $ipCache[$h] = $ok ? $h : '';
+        return $ipCache[$h];
+    }
+
+    $resolved = '';
+    if (function_exists('dns_get_record')) {
+        $recs = @dns_get_record($h, DNS_A);
+        if (is_array($recs) && !empty($recs[0]['ip'])) {
+            $resolved = (string)$recs[0]['ip'];
+        }
+    }
+    if ($resolved === '') {
+        $gh = @gethostbyname($h);
+        if (is_string($gh) && $gh !== $h && filter_var($gh, FILTER_VALIDATE_IP) !== false) {
+            $resolved = $gh;
+        }
+    }
+
+    if ($resolved === '' || filter_var($resolved, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+        $ipCache[$h] = '';
+        return '';
+    }
+
+    $ipCache[$h] = $resolved;
+    return $resolved;
+}
+
+/**
  * Validates domain/IP and blocks private/loopback targets (SSRF guard).
  */
 function sanitize_public_host(string $raw): string
@@ -154,8 +197,7 @@ function sanitize_public_host(string $raw): string
         return '';
     }
 
-    $resolvedIp = $isIp ? $host : gethostbyname($host);
-    if (filter_var($resolvedIp, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+    if (resolve_public_ip($host) === '') {
         return '';
     }
 
@@ -163,46 +205,218 @@ function sanitize_public_host(string $raw): string
 }
 
 /**
- * Fast cached TCP reachability check so dead candidate hosts/ports skip instantly.
+ * Resolves a relative href/action URL against a base URL safely.
  */
-function is_host_port_reachable(string $baseUrl): bool
+function resolve_url(string $baseUrl, string $rel): string
 {
-    static $cache = [];
-    static $dnsCache = [];
+    $rel = trim(html_entity_decode($rel, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+    if ($rel === '' || $rel === '#') {
+        return $baseUrl;
+    }
+    if (stripos($rel, 'http://') === 0 || stripos($rel, 'https://') === 0) {
+        return $rel;
+    }
     $parts = @parse_url($baseUrl);
     if (!is_array($parts) || empty($parts['host'])) {
-        return false;
+        return $baseUrl;
     }
-    $host = strtolower((string)$parts['host']);
-    if (!isset($dnsCache[$host])) {
-        $isIp = filter_var($host, FILTER_VALIDATE_IP) !== false;
-        if (!$isIp && function_exists('checkdnsrr') && !@checkdnsrr($host, 'A')) {
-            $dnsCache[$host] = false;
-        } else {
-            $dnsCache[$host] = (sanitize_public_host($host) !== '');
-        }
+    $scheme = (string)($parts['scheme'] ?? 'https');
+    $host   = (string)$parts['host'];
+    $port   = isset($parts['port']) ? ':' . $parts['port'] : '';
+    $origin = "{$scheme}://{$host}{$port}";
+
+    if (strpos($rel, '//') === 0) {
+        return $scheme . ':' . $rel;
     }
-    if (!$dnsCache[$host]) {
-        return false;
+    if (strpos($rel, '/') === 0) {
+        return $origin . $rel;
     }
-    $scheme = strtolower((string)($parts['scheme'] ?? 'https'));
-    $port = (int)($parts['port'] ?? ($scheme === 'http' ? 80 : 443));
-    $key = "{$host}:{$port}";
-    if (array_key_exists($key, $cache)) {
-        return $cache[$key];
+    $basePath = (string)($parts['path'] ?? '/');
+    $dir = preg_replace('#/[^/]*$#', '/', $basePath);
+    if ($dir === '') {
+        $dir = '/';
     }
-    $sock = @fsockopen($host, $port, $errno, $errstr, 0.9);
-    if ($sock) {
-        fclose($sock);
-        $cache[$key] = true;
-    } else {
-        $cache[$key] = false;
-    }
-    return $cache[$key];
+    return $origin . $dir . $rel;
 }
 
 /**
- * HTTP request helper using cURL with SSL fallback, safe redirect handling, and cookie capture.
+ * Concurrently tests TCP reachability for all candidate base URLs using non-blocking sockets (~1.5s total).
+ */
+function filter_reachable_hosts_parallel(array $candidates, float $timeoutSec = 1.4): array
+{
+    $entries = [];
+    $sockets = [];
+
+    foreach ($candidates as $idx => $baseUrl) {
+        $parts = @parse_url($baseUrl);
+        if (!is_array($parts) || empty($parts['host'])) {
+            continue;
+        }
+        $host = strtolower((string)$parts['host']);
+        $ip = resolve_public_ip($host);
+        if ($ip === '') {
+            continue;
+        }
+        $scheme = strtolower((string)($parts['scheme'] ?? 'https'));
+        $port = (int)($parts['port'] ?? ($scheme === 'http' ? 80 : 443));
+
+        $sock = @stream_socket_client(
+            "tcp://{$ip}:{$port}",
+            $errno,
+            $errstr,
+            $timeoutSec,
+            STREAM_CLIENT_ASYNC_CONNECT | STREAM_CLIENT_CONNECT
+        );
+        if ($sock) {
+            stream_set_blocking($sock, false);
+            $key = (int)$sock;
+            $sockets[$key] = $sock;
+            $entries[$key] = [
+                'idx' => $idx,
+                'url' => $baseUrl,
+            ];
+        }
+    }
+
+    if (empty($sockets)) {
+        return [];
+    }
+
+    $liveByIdx = [];
+    $end = microtime(true) + $timeoutSec;
+
+    while (!empty($sockets) && microtime(true) < $end) {
+        $remaining = max(0.05, $end - microtime(true));
+        $sec = (int)floor($remaining);
+        $usec = (int)(($remaining - $sec) * 1000000);
+
+        $read = null;
+        $write = array_values($sockets);
+        $except = array_values($sockets);
+
+        $changed = @stream_select($read, $write, $except, $sec, $usec);
+        if ($changed === false) {
+            break;
+        }
+        if ($changed === 0) {
+            continue;
+        }
+
+        if (is_array($write)) {
+            foreach ($write as $wSock) {
+                $k = (int)$wSock;
+                // Check if TCP handshake actually succeeded using getpeername
+                $peer = @stream_socket_get_name($wSock, true);
+                if (is_string($peer) && $peer !== '' && isset($entries[$k])) {
+                    $liveByIdx[$entries[$k]['idx']] = $entries[$k]['url'];
+                }
+                @fclose($wSock);
+                unset($sockets[$k]);
+            }
+        }
+        if (is_array($except)) {
+            foreach ($except as $eSock) {
+                $k = (int)$eSock;
+                @fclose($eSock);
+                unset($sockets[$k]);
+            }
+        }
+    }
+
+    foreach ($sockets as $leftSock) {
+        @fclose($leftSock);
+    }
+
+    ksort($liveByIdx);
+    return array_values($liveByIdx);
+}
+
+function merge_cookie_string(string $existing, array $respHeaders): array
+{
+    $cookieMap = [];
+    if ($existing !== '') {
+        foreach (explode(';', $existing) as $pair) {
+            $kv = explode('=', trim($pair), 2);
+            if (count($kv) === 2 && $kv[0] !== '') {
+                $cookieMap[$kv[0]] = $kv[1];
+            }
+        }
+    }
+    $location = '';
+    foreach ($respHeaders as $hl) {
+        if (stripos($hl, 'Set-Cookie:') === 0) {
+            $cVal = trim(substr($hl, 11));
+            $firstPart = explode(';', $cVal, 2)[0];
+            $kv = explode('=', trim($firstPart), 2);
+            if (count($kv) === 2 && $kv[0] !== '') {
+                $cookieMap[$kv[0]] = $kv[1];
+            }
+        } elseif (stripos($hl, 'Location:') === 0) {
+            $location = trim(substr($hl, 9));
+        }
+    }
+    $pairs = [];
+    foreach ($cookieMap as $ck => $cv) {
+        $pairs[] = "{$ck}={$cv}";
+    }
+    return [implode('; ', $pairs), $location];
+}
+
+function build_curl_handle(array $req, bool $verifySsl, &$respHeaders)
+{
+    $url = (string)($req['url'] ?? '');
+    $method = strtoupper((string)($req['method'] ?? 'GET'));
+    $bodyData = $req['body'] ?? null;
+    $bodyType = (string)($req['body_type'] ?? 'json');
+    $extraHeaders = is_array($req['headers'] ?? null) ? $req['headers'] : [];
+    $cookies = (string)($req['cookies'] ?? '');
+    $timeout = (int)($req['timeout'] ?? 3);
+
+    $headers = array_merge([
+        'Accept: application/json, text/plain, application/xml, text/html, */*',
+        'User-Agent: Mozilla/5.0 (Linux; Android 13) SalamCaller-BalanceAPI/4.0',
+    ], $extraHeaders);
+
+    $ch = curl_init($url);
+    $opts = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 2,
+        CURLOPT_TIMEOUT        => $timeout,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_SSL_VERIFYPEER => $verifySsl,
+        CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
+        CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$respHeaders): int {
+            $respHeaders[] = $headerLine;
+            return strlen($headerLine);
+        },
+    ];
+
+    if ($cookies !== '') {
+        $opts[CURLOPT_COOKIE] = $cookies;
+    }
+
+    if ($method === 'POST') {
+        $opts[CURLOPT_POST] = true;
+        if ($bodyType === 'form') {
+            $payload = is_array($bodyData) ? http_build_query($bodyData) : (string)($bodyData ?? '');
+            $opts[CURLOPT_POSTFIELDS] = $payload;
+            $headers[] = 'Content-Type: application/x-www-form-urlencoded';
+        } else {
+            $payload = is_array($bodyData)
+                ? (json_encode($bodyData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}')
+                : (string)($bodyData ?? '{}');
+            $opts[CURLOPT_POSTFIELDS] = $payload;
+            $headers[] = 'Content-Type: application/json';
+        }
+    }
+
+    $opts[CURLOPT_HTTPHEADER] = $headers;
+    curl_setopt_array($ch, $opts);
+    return $ch;
+}
+
+/**
+ * Single HTTP request using cURL with SSL fallback, safe redirect handling, and cookie capture.
  */
 function http_request(
     string $method,
@@ -211,61 +425,30 @@ function http_request(
     string $bodyType = 'json',
     array $extraHeaders = [],
     string $cookies = '',
-    int $redirDepth = 0
+    int $redirDepth = 0,
+    int $timeout = 4
 ): array {
     if (!function_exists('curl_init')) {
-        return ['ok' => false, 'code' => 0, 'body' => '', 'cookies' => $cookies, 'error' => 'cURL extension missing on server'];
+        return ['ok' => false, 'code' => 0, 'url' => $url, 'body' => '', 'cookies' => $cookies, 'error' => 'cURL extension missing'];
     }
 
     $urlParts = @parse_url($url);
     $urlHost = (string)($urlParts['host'] ?? '');
     if ($urlHost === '' || sanitize_public_host($urlHost) === '') {
-        return ['ok' => false, 'code' => 0, 'body' => '', 'cookies' => $cookies, 'error' => 'Blocked non-public target host'];
+        return ['ok' => false, 'code' => 0, 'url' => $url, 'body' => '', 'cookies' => $cookies, 'error' => 'Blocked non-public target host'];
     }
 
-    $execCurl = static function (bool $verifySsl) use ($method, $url, $bodyData, $bodyType, $extraHeaders, $cookies): array {
-        $headers = array_merge([
-            'Accept: application/json, text/plain, application/xml, text/html, */*',
-            'User-Agent: SalamCaller-BalanceAPI/3.0',
-        ], $extraHeaders);
-
+    $execOne = static function (bool $verifySsl) use ($method, $url, $bodyData, $bodyType, $extraHeaders, $cookies, $timeout): array {
         $respHeaders = [];
-        $ch = curl_init($url);
-        $opts = [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 2,
-            CURLOPT_TIMEOUT        => 4,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_SSL_VERIFYPEER => $verifySsl,
-            CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
-            CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$respHeaders): int {
-                $respHeaders[] = $headerLine;
-                return strlen($headerLine);
-            },
-        ];
-
-        if ($cookies !== '') {
-            $opts[CURLOPT_COOKIE] = $cookies;
-        }
-
-        $upper = strtoupper($method);
-        if ($upper === 'POST') {
-            $opts[CURLOPT_POST] = true;
-            if ($bodyType === 'form') {
-                $payload = is_array($bodyData) ? http_build_query($bodyData) : (string)$bodyData;
-                $opts[CURLOPT_POSTFIELDS] = $payload;
-                $headers[] = 'Content-Type: application/x-www-form-urlencoded';
-            } else {
-                $payload = is_array($bodyData)
-                    ? (json_encode($bodyData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}')
-                    : (string)($bodyData ?? '{}');
-                $opts[CURLOPT_POSTFIELDS] = $payload;
-                $headers[] = 'Content-Type: application/json';
-            }
-        }
-
-        $opts[CURLOPT_HTTPHEADER] = $headers;
-        curl_setopt_array($ch, $opts);
+        $ch = build_curl_handle([
+            'url'       => $url,
+            'method'    => $method,
+            'body'      => $bodyData,
+            'body_type' => $bodyType,
+            'headers'   => $extraHeaders,
+            'cookies'   => $cookies,
+            'timeout'   => $timeout,
+        ], $verifySsl, $respHeaders);
 
         $body = curl_exec($ch);
         $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -283,61 +466,165 @@ function http_request(
         ];
     };
 
-    $res = $execCurl(true);
-    // Fallback without strict peer check for raw-IP HTTPS or self-signed VoIP portals
-    if ($res['code'] === 0 && in_array($res['errno'], [35, 51, 60, 77], true)) {
-        $res = $execCurl(false);
+    $res = $execOne(true);
+    if ($res['code'] === 0 && in_array($res['errno'], [35, 51, 60, 77, 83], true)) {
+        $res = $execOne(false);
     }
 
-    $cookieMap = [];
-    if ($cookies !== '') {
-        foreach (explode(';', $cookies) as $pair) {
-            $kv = explode('=', trim($pair), 2);
-            if (count($kv) === 2 && $kv[0] !== '') {
-                $cookieMap[$kv[0]] = $kv[1];
-            }
-        }
-    }
-    $location = '';
-    foreach ($res['respHeaders'] as $hl) {
-        if (stripos($hl, 'Set-Cookie:') === 0) {
-            $cVal = trim(substr($hl, 11));
-            $firstPart = explode(';', $cVal, 2)[0];
-            $kv = explode('=', trim($firstPart), 2);
-            if (count($kv) === 2 && $kv[0] !== '') {
-                $cookieMap[$kv[0]] = $kv[1];
-            }
-        } elseif (stripos($hl, 'Location:') === 0) {
-            $location = trim(substr($hl, 9));
-        }
-    }
-    $mergedCookies = '';
-    if (!empty($cookieMap)) {
-        $pairs = [];
-        foreach ($cookieMap as $ck => $cv) {
-            $pairs[] = "{$ck}={$cv}";
-        }
-        $mergedCookies = implode('; ', $pairs);
-    }
+    list($mergedCookies, $location) = merge_cookie_string($cookies, $res['respHeaders']);
 
-    if (in_array($res['code'], [301, 302, 303, 307, 308], true) && $location !== '' && $redirDepth < 2) {
-        if (strpos($location, '/') === 0) {
-            $scheme = (string)($urlParts['scheme'] ?? 'https');
-            $portStr = isset($urlParts['port']) ? ':' . $urlParts['port'] : '';
-            $location = "{$scheme}://{$urlHost}{$portStr}{$location}";
+    if (in_array($res['code'], [301, 302, 303, 307, 308], true) && $location !== '' && $redirDepth < 4) {
+        $nextUrl = resolve_url($url, $location);
+        $nextParts = @parse_url($nextUrl);
+        $nextHost = (string)($nextParts['host'] ?? '');
+        if ($nextHost !== '' && sanitize_public_host($nextHost) !== '') {
+            $nextMethod = in_array($res['code'], [301, 302, 303], true) ? 'GET' : $method;
+            $nextBody = $nextMethod === 'GET' ? null : $bodyData;
+            return http_request($nextMethod, $nextUrl, $nextBody, $bodyType, $extraHeaders, $mergedCookies, $redirDepth + 1, $timeout);
         }
-        $nextMethod = in_array($res['code'], [301, 302, 303], true) ? 'GET' : $method;
-        $nextBody = $nextMethod === 'GET' ? null : $bodyData;
-        return http_request($nextMethod, $location, $nextBody, $bodyType, $extraHeaders, $mergedCookies, $redirDepth + 1);
     }
 
     return [
         'ok'      => $res['ok'],
         'code'    => $res['code'],
+        'url'     => $url,
         'body'    => $res['body'],
         'cookies' => $mergedCookies,
         'error'   => $res['error'],
     ];
+}
+
+/**
+ * Executes a batch of HTTP requests concurrently using curl_multi (~2-3s per batch).
+ */
+function http_multi_batch(array $requests, int $maxConcurrency = 12, bool $followRedirect = true): array
+{
+    if (empty($requests)) {
+        return [];
+    }
+    if (!function_exists('curl_multi_init')) {
+        $out = [];
+        foreach ($requests as $key => $req) {
+            $out[$key] = http_request(
+                (string)($req['method'] ?? 'GET'),
+                (string)$req['url'],
+                $req['body'] ?? null,
+                (string)($req['body_type'] ?? 'json'),
+                is_array($req['headers'] ?? null) ? $req['headers'] : [],
+                (string)($req['cookies'] ?? ''),
+                0,
+                (int)($req['timeout'] ?? 3)
+            );
+        }
+        return $out;
+    }
+
+    $results = [];
+    $sslRetry = [];
+    $chunks = array_chunk($requests, $maxConcurrency, true);
+
+    foreach ($chunks as $chunk) {
+        $mh = curl_multi_init();
+        $handles = [];
+        $headersMap = [];
+
+        foreach ($chunk as $key => $req) {
+            $urlParts = @parse_url((string)($req['url'] ?? ''));
+            $urlHost = (string)($urlParts['host'] ?? '');
+            if ($urlHost === '' || sanitize_public_host($urlHost) === '') {
+                $results[$key] = [
+                    'ok' => false, 'code' => 0, 'url' => (string)($req['url'] ?? ''),
+                    'body' => '', 'cookies' => (string)($req['cookies'] ?? ''), 'error' => 'Blocked host',
+                ];
+                continue;
+            }
+            $headersMap[$key] = [];
+            $verifySsl = !isset($req['verify_ssl']) || (bool)$req['verify_ssl'];
+            $ch = build_curl_handle($req, $verifySsl, $headersMap[$key]);
+            $handles[$key] = $ch;
+            curl_multi_add_handle($mh, $ch);
+        }
+
+        if (!empty($handles)) {
+            $running = null;
+            do {
+                $status = curl_multi_exec($mh, $running);
+                if ($running) {
+                    curl_multi_select($mh, 0.2);
+                }
+            } while ($running > 0 && $status === CURLM_OK);
+
+            foreach ($handles as $key => $ch) {
+                $req = $chunk[$key];
+                $body = curl_multi_getcontent($ch);
+                $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $errno = curl_errno($ch);
+                $err = curl_error($ch);
+
+                curl_multi_remove_handle($mh, $ch);
+                curl_close($ch);
+
+                if ($code === 0 && in_array($errno, [35, 51, 60, 77, 83], true) && !isset($req['verify_ssl'])) {
+                    $req['verify_ssl'] = false;
+                    $sslRetry[$key] = $req;
+                    continue;
+                }
+
+                list($mergedCookies, $location) = merge_cookie_string((string)($req['cookies'] ?? ''), $headersMap[$key]);
+                $results[$key] = [
+                    'ok'       => is_string($body) && $code >= 200 && $code < 300,
+                    'code'     => $code,
+                    'url'      => (string)$req['url'],
+                    'body'     => is_string($body) ? $body : '',
+                    'cookies'  => $mergedCookies,
+                    'location' => $location,
+                    'error'    => $err,
+                ];
+            }
+        }
+        curl_multi_close($mh);
+    }
+
+    // Retry only SSL-failed handles with verify_ssl = false
+    if (!empty($sslRetry)) {
+        $retryRes = http_multi_batch($sslRetry, $maxConcurrency, $followRedirect);
+        foreach ($retryRes as $k => $v) {
+            $results[$k] = $v;
+        }
+    }
+
+    // Follow 1-hop redirects if requested (keeps GET redirects fast)
+    if ($followRedirect) {
+        $redirBatch = [];
+        foreach ($results as $key => $res) {
+            if (in_array($res['code'], [301, 302, 303, 307, 308], true) && !empty($res['location'])) {
+                $origReq = $requests[$key] ?? [];
+                $depth = (int)($origReq['redir_depth'] ?? 0);
+                if ($depth < 2) {
+                    $nextUrl = resolve_url($res['url'], (string)$res['location']);
+                    $nextMethod = in_array($res['code'], [301, 302, 303], true) ? 'GET' : (string)($origReq['method'] ?? 'GET');
+                    $redirBatch[$key] = [
+                        'url'         => $nextUrl,
+                        'method'      => $nextMethod,
+                        'body'        => $nextMethod === 'GET' ? null : ($origReq['body'] ?? null),
+                        'body_type'   => $origReq['body_type'] ?? 'json',
+                        'headers'     => $origReq['headers'] ?? [],
+                        'cookies'     => $res['cookies'],
+                        'timeout'     => $origReq['timeout'] ?? 3,
+                        'redir_depth' => $depth + 1,
+                    ];
+                }
+            }
+        }
+        if (!empty($redirBatch)) {
+            $followed = http_multi_batch($redirBatch, $maxConcurrency, true);
+            foreach ($followed as $k => $v) {
+                $results[$k] = $v;
+            }
+        }
+    }
+
+    return $results;
 }
 
 function split_amount_currency(string $raw, string $fallbackCurrency = ''): ?array
@@ -369,7 +656,6 @@ function extract_balance_info($node, int $depth = 0): array
         return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null];
     }
 
-    // Handle indexed arrays like [{"credit":"10.50"}]
     if (!empty($node) && array_keys($node) === range(0, count($node) - 1)) {
         foreach ($node as $item) {
             if (is_array($item)) {
@@ -386,9 +672,10 @@ function extract_balance_info($node, int $depth = 0): array
         'balance_text', 'balance', 'credit', 'remaining_credit', 'user_balance',
         'account_balance', 'available_balance', 'current_balance', 'call_balance',
         'user_credit', 'bal', 'remain', 'talktime', 'amount', 'points', 'money', 'wallet', 'cash',
+        'creditlimit', 'main_balance',
     ];
     $currencyKeys = ['currency', 'currency_code', 'unit', 'symbol'];
-    $tokenKeys    = ['token', 'access_token', 'jwt', 'auth_token'];
+    $tokenKeys    = ['token', 'access_token', 'jwt', 'auth_token', 'session_id'];
     $messageKeys  = ['message', 'error', 'msg', 'detail'];
 
     $balance  = null;
@@ -434,7 +721,7 @@ function extract_balance_info($node, int $depth = 0): array
     }
 
     if ($balance === null || $currency === '' || $token === null) {
-        foreach (['data', 'client', 'user', 'account', 'wallet', 'result', 'info', 'rows', 'record', 'response'] as $subKey) {
+        foreach (['data', 'client', 'user', 'account', 'wallet', 'result', 'info', 'rows', 'record', 'response', 'customer'] as $subKey) {
             if (!empty($node[$subKey]) && is_array($node[$subKey])) {
                 $sub = extract_balance_info($node[$subKey], $depth + 1);
                 if ($balance === null && $sub['balance'] !== null) {
@@ -461,17 +748,84 @@ function extract_balance_info($node, int $depth = 0): array
     ];
 }
 
+function detect_auth_failure_text(string $text): ?string
+{
+    if (preg_match('/\b(invalid\s+(?:user|username|password|login|pin|credentials|sip)|wrong\s+(?:password|username|pin)|incorrect\s+(?:password|username|credentials)|unauthorized|authentication\s+failed|login\s+failed|access\s+denied)\b/i', $text, $m)) {
+        return trim($m[0]);
+    }
+    return null;
+}
+
 /**
- * Parses JSON, XML, key=value, or plain-text BD VoIP balance responses safely.
+ * Extracts balance safely from an authenticated VoIP web portal HTML page (never from unauthenticated login forms).
  */
-function parse_any_balance_body(string $body): array
+function extract_authenticated_html_balance(string $html): array
+{
+    $trimmed = trim($html);
+    if ($trimmed === '') {
+        return ['balance' => null, 'currency' => '', 'auth_failed' => false, 'message' => null];
+    }
+
+    $authFail = detect_auth_failure_text(strip_tags($trimmed));
+    // If the page still shows a login password input, it is NOT an authenticated dashboard
+    if (preg_match('/<input\b[^>]*type\s*=\s*["\']?password["\']?/i', $trimmed)) {
+        return [
+            'balance'     => null,
+            'currency'    => '',
+            'auth_failed' => $authFail !== null,
+            'message'     => $authFail,
+        ];
+    }
+
+    // 1) Check inline JSON / JS props / data-balance attributes
+    if (preg_match('/data-(?:balance|credit)\s*=\s*["\']([^"\']{1,40})["\']/i', $trimmed, $dm)) {
+        $split = split_amount_currency($dm[1]);
+        if ($split !== null) {
+            return ['balance' => $split['balance'], 'currency' => $split['currency'], 'auth_failed' => false, 'message' => null];
+        }
+    }
+    if (preg_match('/["\']?(?:current_balance|account_balance|available_balance|user_balance|remaining_credit|balance|credit|wallet)["\']?\s*[:=]\s*["\']?(-?\d+(?:\.\d{1,4})?)["\']?(?:\s*,\s*["\']?currency["\']?\s*[:=]\s*["\']([A-Za-z$৳€£₹]{1,6})["\'])?/i', $trimmed, $jm)) {
+        return [
+            'balance'     => $jm[1],
+            'currency'    => isset($jm[2]) ? strtoupper(trim($jm[2])) : '',
+            'auth_failed' => false,
+            'message'     => null,
+        ];
+    }
+
+    // 2) Convert HTML block/cell boundaries to spaces/newlines so tables like <td>Balance</td><td>120.50 BDT</td> match cleanly
+    $noScripts = preg_replace('/<(script|style|noscript)\b[^>]*>.*?<\/\1>/is', ' ', $trimmed);
+    $spaced = preg_replace('/<\/(?:td|th|div|span|p|li|dd|dt|h[1-6]|label|strong|b|tr)>/i', "\n", (string)$noScripts);
+    $plain = html_entity_decode(strip_tags((string)$spaced), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $plain = preg_replace('/[ \t]+/', ' ', $plain);
+    $plain = preg_replace('/\R+/', "\n", (string)$plain);
+
+    $patterns = [
+        '/(?:current\s+balance|available\s+balance|account\s+balance|remaining\s+balance|main\s+balance|wallet\s+balance|your\s+balance(?:\s+is)?|remaining\s+credit|sip\s+balance|user\s+balance|talktime)\s*[:=\-\|\s\n]{1,6}([$৳€£₹]?\s*-?\d+(?:,\d{3})*(?:\.\d{1,4})?\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳|€|£|₹)?)/i',
+        '/(?:^|\n)\s*(?:balance|credit|wallet|bal)\s*[:=\-\|\s\n]{1,4}([$৳€£₹]?\s*-?\d+(?:,\d{3})*(?:\.\d{1,4})?\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳|€|£|₹)?)/im',
+    ];
+    foreach ($patterns as $pat) {
+        if (preg_match($pat, (string)$plain, $pm)) {
+            $split = split_amount_currency($pm[1]);
+            if ($split !== null) {
+                return ['balance' => $split['balance'], 'currency' => $split['currency'], 'auth_failed' => false, 'message' => null];
+            }
+        }
+    }
+
+    return ['balance' => null, 'currency' => '', 'auth_failed' => $authFail !== null, 'message' => $authFail];
+}
+
+/**
+ * Parses JSON, XML, key=value, authenticated HTML, or plain-text BD VoIP balance responses.
+ */
+function parse_any_balance_body(string $body, bool $allowHtmlDashboard = false): array
 {
     $trimmed = trim($body);
     if ($trimmed === '') {
         return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null, 'auth_failed' => false];
     }
 
-    // 1) JSON (object or array)
     $firstChar = $trimmed[0];
     if ($firstChar === '{' || $firstChar === '[') {
         $json = json_decode($trimmed, true);
@@ -487,17 +841,29 @@ function parse_any_balance_body(string $body): array
         }
     }
 
-    // Reject full HTML web pages (unless tiny billing snippet with explicit balance label)
     $lower = strtolower($trimmed);
-    if ((strpos($lower, '<html') !== false || strpos($lower, '<!doctype') !== false) && strlen($trimmed) > 600) {
-        return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null, 'auth_failed' => false];
+    $isHtmlDoc = (strpos($lower, '<html') !== false || strpos($lower, '<!doctype') !== false);
+    if ($isHtmlDoc) {
+        if (!$allowHtmlDashboard && strlen($trimmed) > 600) {
+            return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null, 'auth_failed' => false];
+        }
+        if ($allowHtmlDashboard) {
+            $htmlRes = extract_authenticated_html_balance($trimmed);
+            return [
+                'balance'     => $htmlRes['balance'],
+                'currency'    => $htmlRes['currency'],
+                'token'       => null,
+                'message'     => $htmlRes['message'],
+                'auth_failed' => $htmlRes['auth_failed'],
+            ];
+        }
     }
 
-    if (preg_match('/\b(invalid\s+(?:user|username|password|login|pin|credentials)|wrong\s+password|unauthorized|authentication\s+failed|access\s+denied)\b/i', $trimmed)) {
-        return ['balance' => null, 'currency' => '', 'token' => null, 'message' => substr($trimmed, 0, 140), 'auth_failed' => true];
+    if (detect_auth_failure_text($trimmed) !== null) {
+        return ['balance' => null, 'currency' => '', 'token' => null, 'message' => substr(strip_tags($trimmed), 0, 140), 'auth_failed' => true];
     }
 
-    // 2) XML response (<balance>125.50</balance>, <Credit>10.00</Credit>, <currency>BDT</currency>)
+    // 2) XML
     $xmlCur = '';
     if (preg_match('/<(?:currency|unit|currency_code)[^>]*>\s*([^<]{1,16})\s*<\//is', $trimmed, $cm)) {
         $xmlCur = trim($cm[1]);
@@ -509,7 +875,7 @@ function parse_any_balance_body(string $body): array
         }
     }
 
-    // 3) Key=Value query/INI response (balance=125.50&currency=BDT or bal=45.0)
+    // 3) Key=Value
     $kvCur = '';
     if (preg_match('/(?:^|[&\r\n\s])(?:currency|unit)\s*=\s*([A-Za-z$৳€£₹]{1,8})/i', $trimmed, $kcm)) {
         $kvCur = trim($kcm[1]);
@@ -521,7 +887,7 @@ function parse_any_balance_body(string $body): array
         }
     }
 
-    // 4) Plain text labeled balance ("Balance: 125.50 BDT", "Credit: $10.00", "Your balance is 45.20 Tk")
+    // 4) Plain text labeled balance
     $plain = trim(strip_tags($trimmed));
     if (preg_match('/(?:current\s+balance|account\s+balance|your\s+balance(?:\s+is)?|remaining\s+balance|available\s+balance|balance|credit|talktime|bal)\s*(?:is|[:=\-])\s*([$৳€£₹]?\s*-?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳)?)/i', $plain, $pm)) {
         $split = split_amount_currency($pm[1]);
@@ -530,7 +896,7 @@ function parse_any_balance_body(string $body): array
         }
     }
 
-    // 5) Pure scalar response returned by simple PHP getbalance.php scripts (e.g. "125.50" or "125.50 BDT" or "$12.50")
+    // 5) Pure scalar response ("125.50" / "125.50 BDT")
     if (strlen($plain) <= 32 && preg_match('/^[$৳€£₹]?\s*-?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳)?$/i', $plain)) {
         $split = split_amount_currency($plain);
         if ($split !== null) {
@@ -566,7 +932,7 @@ function extract_sip_packet_balance(string $packet): ?array
     if ($bodyPos !== false) {
         $body = trim(substr($packet, $bodyPos + 4));
         if ($body !== '') {
-            $parsed = parse_any_balance_body($body);
+            $parsed = parse_any_balance_body($body, false);
             if ($parsed['balance'] !== null) {
                 return [
                     'balance'  => $parsed['balance'],
@@ -579,31 +945,60 @@ function extract_sip_packet_balance(string $packet): ?array
 }
 
 /**
- * RFC 3261 SIP REGISTER Digest probe (Expires: 0) that also extracts in-protocol SIP balance
- * from 200 OK headers or immediate NOTIFY / MESSAGE / SUBSCRIBE responses.
+ * RFC 3261 SIP REGISTER Digest probe over UDP with TCP fallback, real bound local IP/port,
+ * proper Contact header, and immediate SUBSCRIBE (Event: balance).
  */
-function probe_sip_register(string $domain, int $port, string $user, string $pass): array
+function probe_sip_register_transport(string $transport, string $resolvedIp, string $domain, int $port, string $user, string $pass): array
 {
-    $sock = @stream_socket_client("udp://{$domain}:{$port}", $errno, $errstr, 3);
-    if (!$sock) {
-        return ['reachable' => false, 'status_code' => 0, 'balance' => null, 'currency' => '', 'message' => "UDP {$domain}:{$port} unreachable ({$errstr})"];
-    }
-    stream_set_timeout($sock, 2);
+    $protoLower = strtolower($transport) === 'tcp' ? 'tcp' : 'udp';
+    $protoUpper = strtoupper($protoLower);
 
+    $sock = @stream_socket_client("{$protoLower}://{$resolvedIp}:{$port}", $errno, $errstr, 1.5);
+    if (!$sock) {
+        return [
+            'reachable'   => false,
+            'status_code' => 0,
+            'auth_valid'  => null,
+            'balance'     => null,
+            'currency'    => '',
+            'message'     => "SIP {$protoUpper} unreachable ({$errstr})",
+        ];
+    }
+
+    stream_set_timeout($sock, 1, 500000);
+
+    $localAddr = @stream_socket_get_name($sock, false);
     $localIp = '127.0.0.1';
+    $localPort = 5060;
+    if (is_string($localAddr) && strpos($localAddr, ':') !== false) {
+        $lastColon = strrpos($localAddr, ':');
+        if ($lastColon !== false) {
+            $candIp = trim(substr($localAddr, 0, $lastColon), '[]');
+            $candPort = (int)substr($localAddr, $lastColon + 1);
+            if ($candIp !== '' && $candIp !== '0.0.0.0') {
+                $localIp = $candIp;
+            }
+            if ($candPort > 0) {
+                $localPort = $candPort;
+            }
+        }
+    }
+
     $branch1 = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
     $callId  = substr(md5(uniqid((string)mt_rand(), true)), 0, 16) . '@' . $domain;
     $tag     = substr(md5(uniqid('', true)), 0, 8);
 
-    $buildRegister = static function (int $cseq, string $branch, string $authHeader = '') use ($domain, $port, $user, $localIp, $callId, $tag): string {
+    $buildRegister = static function (int $cseq, string $branch, string $authHeader = '') use ($protoUpper, $protoLower, $domain, $port, $user, $localIp, $localPort, $callId, $tag): string {
         $msg  = "REGISTER sip:{$domain}:{$port} SIP/2.0\r\n";
-        $msg .= "Via: SIP/2.0/UDP {$localIp}:5060;branch={$branch};rport\r\n";
+        $msg .= "Via: SIP/2.0/{$protoUpper} {$localIp}:{$localPort};branch={$branch};rport\r\n";
         $msg .= "Max-Forwards: 70\r\n";
         $msg .= "From: <sip:{$user}@{$domain}>;tag={$tag}\r\n";
         $msg .= "To: <sip:{$user}@{$domain}>\r\n";
         $msg .= "Call-ID: {$callId}\r\n";
         $msg .= "CSeq: {$cseq} REGISTER\r\n";
-        $msg .= "User-Agent: SalamCaller-API/3.0\r\n";
+        $msg .= "Contact: <sip:{$user}@{$localIp}:{$localPort};transport={$protoLower}>\r\n";
+        $msg .= "Allow: INVITE, ACK, CANCEL, OPTIONS, BYE, REGISTER, SUBSCRIBE, NOTIFY\r\n";
+        $msg .= "User-Agent: SalamCaller-API/4.0\r\n";
         if ($authHeader !== '') {
             $msg .= $authHeader . "\r\n";
         }
@@ -613,10 +1008,17 @@ function probe_sip_register(string $domain, int $port, string $user, string $pas
     };
 
     fwrite($sock, $buildRegister(1, $branch1));
-    $resp1 = fread($sock, 4096);
+    $resp1 = @fread($sock, 4096);
     if (!is_string($resp1) || $resp1 === '') {
         fclose($sock);
-        return ['reachable' => false, 'status_code' => 0, 'balance' => null, 'currency' => '', 'message' => 'No SIP UDP response'];
+        return [
+            'reachable'   => false,
+            'status_code' => 0,
+            'auth_valid'  => null,
+            'balance'     => null,
+            'currency'    => '',
+            'message'     => "No SIP {$protoUpper} response",
+        ];
     }
 
     $sipBal = extract_sip_packet_balance($resp1);
@@ -656,7 +1058,7 @@ function probe_sip_register(string $domain, int $port, string $user, string $pas
 
             $branch2 = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
             fwrite($sock, $buildRegister(2, $branch2, $authLine));
-            $resp2 = fread($sock, 4096);
+            $resp2 = @fread($sock, 4096);
 
             if (is_string($resp2) && preg_match('/^SIP\/2\.0\s+(\d{3})\s+([^\r\n]*)/i', $resp2, $st2)) {
                 $code2 = (int)$st2[1];
@@ -664,21 +1066,21 @@ function probe_sip_register(string $domain, int $port, string $user, string $pas
                     $sipBal = extract_sip_packet_balance($resp2);
                 }
 
-                // If authenticated OK and no header balance yet, send brief SUBSCRIBE (Event: balance)
                 if ($code2 >= 200 && $code2 < 300 && $sipBal === null) {
                     stream_set_timeout($sock, 0, 700000);
                     $subBranch = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
                     $subCallId = substr(md5(uniqid((string)mt_rand(), true)), 0, 16) . '@' . $domain;
                     $subMsg  = "SUBSCRIBE sip:{$user}@{$domain} SIP/2.0\r\n";
-                    $subMsg .= "Via: SIP/2.0/UDP {$localIp}:5060;branch={$subBranch};rport\r\n";
+                    $subMsg .= "Via: SIP/2.0/{$protoUpper} {$localIp}:{$localPort};branch={$subBranch};rport\r\n";
                     $subMsg .= "Max-Forwards: 70\r\n";
                     $subMsg .= "From: <sip:{$user}@{$domain}>;tag={$tag}\r\n";
                     $subMsg .= "To: <sip:{$user}@{$domain}>\r\n";
                     $subMsg .= "Call-ID: {$subCallId}\r\n";
                     $subMsg .= "CSeq: 3 SUBSCRIBE\r\n";
+                    $subMsg .= "Contact: <sip:{$user}@{$localIp}:{$localPort};transport={$protoLower}>\r\n";
                     $subMsg .= "Event: balance\r\n";
                     $subMsg .= "Expires: 0\r\n";
-                    $subMsg .= "User-Agent: SalamCaller-API/3.0\r\n";
+                    $subMsg .= "User-Agent: SalamCaller-API/4.0\r\n";
                     $subMsg .= "Content-Length: 0\r\n\r\n";
                     fwrite($sock, $subMsg);
                     for ($i = 0; $i < 2; $i++) {
@@ -700,7 +1102,7 @@ function probe_sip_register(string $domain, int $port, string $user, string $pas
                     'auth_valid'  => ($code2 >= 200 && $code2 < 300),
                     'balance'     => $sipBal['balance'] ?? null,
                     'currency'    => $sipBal['currency'] ?? '',
-                    'message'     => "SIP {$code2} " . trim($st2[2]),
+                    'message'     => "SIP {$protoUpper} {$code2} " . trim($st2[2]),
                 ];
             }
         }
@@ -713,8 +1115,41 @@ function probe_sip_register(string $domain, int $port, string $user, string $pas
         'auth_valid'  => ($code1 >= 200 && $code1 < 300),
         'balance'     => $sipBal['balance'] ?? null,
         'currency'    => $sipBal['currency'] ?? '',
-        'message'     => isset($statusMatch[0]) ? trim($statusMatch[0]) : 'Unknown SIP response',
+        'message'     => isset($statusMatch[0]) ? "SIP {$protoUpper}: " . trim($statusMatch[0]) : "Unknown SIP {$protoUpper} response",
     ];
+}
+
+function probe_sip_register(string $domain, int $port, string $user, string $pass): array
+{
+    $resolvedIp = resolve_public_ip($domain);
+    if ($resolvedIp === '') {
+        return [
+            'reachable'   => false,
+            'status_code' => 0,
+            'auth_valid'  => null,
+            'balance'     => null,
+            'currency'    => '',
+            'message'     => "DNS failed for {$domain}",
+            'udp_detail'  => 'DNS resolution failed',
+            'tcp_detail'  => 'Skipped',
+        ];
+    }
+
+    $udp = probe_sip_register_transport('udp', $resolvedIp, $domain, $port, $user, $pass);
+    if ($udp['reachable']) {
+        $udp['udp_detail'] = $udp['message'];
+        $udp['tcp_detail'] = 'Not needed';
+        return $udp;
+    }
+
+    $tcp = probe_sip_register_transport('tcp', $resolvedIp, $domain, $port, $user, $pass);
+    $tcp['udp_detail'] = $udp['message'];
+    $tcp['tcp_detail'] = $tcp['message'];
+
+    if (!$tcp['reachable']) {
+        $tcp['message'] = "No SIP UDP/TCP response on {$domain}:{$port} (cPanel hosting firewall likely blocks outbound port {$port})";
+    }
+    return $tcp;
 }
 
 function build_candidate_hosts(string $domain): array
@@ -729,30 +1164,39 @@ function build_candidate_hosts(string $domain): array
     $hosts[] = 'http://' . $domain;
 
     $isIp = filter_var($domain, FILTER_VALIDATE_IP) !== false;
+    $root = '';
     if (!$isIp) {
         $parts = explode('.', $domain);
         $prefixes = ['sip', 'voip', 'pbx', 'voice', 'sbc', 'switch', 'proxy', 'server', 'sip1', 'sip2', 'gw', 'dialer', 's1', 's2'];
         if (count($parts) >= 3 && in_array($parts[0], $prefixes, true)) {
             $root = implode('.', array_slice($parts, 1));
-            foreach (['billing', 'portal', 'my', 'user', 'client', 'app', 'panel', 'voip', 'account', 'cp', 'reseller'] as $sub) {
+            // Check root domain right away (e.g. sip.amarip.net -> amarip.net)
+            $hosts[] = "https://{$root}";
+            $hosts[] = "http://{$root}";
+            foreach (['billing', 'portal', 'my', 'panel', 'user', 'client', 'app', 'voip', 'account', 'cp', 'reseller'] as $sub) {
                 $hosts[] = "https://{$sub}.{$root}";
                 $hosts[] = "http://{$sub}.{$root}";
             }
-            $hosts[] = "https://{$root}";
-            $hosts[] = "http://{$root}";
         } else {
-            foreach (['billing', 'portal', 'my', 'panel', 'user'] as $sub) {
+            foreach (['billing', 'portal', 'my', 'panel', 'user', 'client'] as $sub) {
                 $hosts[] = "https://{$sub}.{$domain}";
                 $hosts[] = "http://{$sub}.{$domain}";
             }
         }
     }
 
-    // Fallback alternate billing ports on main host
-    $hosts[] = 'http://' . $domain . ':8080';
+    // Alternate VoIP billing/portal ports (Semux, VOS3000, Web panels)
     $hosts[] = 'https://' . $domain . ':8443';
+    $hosts[] = 'http://' . $domain . ':8080';
+    $hosts[] = 'https://' . $domain . ':8887';
+    $hosts[] = 'http://' . $domain . ':8887';
     $hosts[] = 'http://' . $domain . ':8000';
     $hosts[] = 'http://' . $domain . ':8888';
+    $hosts[] = 'https://' . $domain . ':6454';
+    if ($root !== '') {
+        $hosts[] = 'http://' . $root . ':8080';
+        $hosts[] = 'https://' . $root . ':8443';
+    }
 
     return array_values(array_unique($hosts));
 }
@@ -778,40 +1222,387 @@ function make_success_response(string $domain, string $user, int $port, string $
     ];
 }
 
-function fetch_live_sip_balance(string $domain, string $user, int $port, string $pass): array
+/**
+ * Parses an HTML page's <form> containing a password field, submits credentials with CSRF + cookies,
+ * and checks both the POST result and dashboard links for account balance.
+ */
+function attempt_portal_form_login(string $pageUrl, string $html, string $cookies, string $user, string $pass, string $domain): array
 {
-    $deadline = microtime(true) + 17.0;
-    $allHosts = build_candidate_hosts($domain);
-    $reachableHosts = [];
-    foreach ($allHosts as $candidate) {
-        if (microtime(true) > ($deadline - 8.0) || count($reachableHosts) >= 6) {
+    $out = ['found' => false, 'balance' => null, 'currency' => '', 'auth_failed' => false, 'message' => null, 'api_hints' => [], 'protection' => ''];
+
+    // Detect Cloudflare / Bot protection / Captcha
+    $lowerHtml = strtolower($html);
+    if (strpos($lowerHtml, 'cf-browser-verification') !== false || strpos($lowerHtml, 'just a moment') !== false || strpos($lowerHtml, 'cf_chl_') !== false) {
+        $out['protection'] = 'Cloudflare anti-bot challenge detected on portal';
+    } elseif (strpos($lowerHtml, 'g-recaptcha') !== false || strpos($lowerHtml, 'h-captcha') !== false || strpos($lowerHtml, 'turnstile') !== false) {
+        $out['protection'] = 'CAPTCHA required by web portal login';
+    }
+
+    // Discover API path hints embedded in page HTML/scripts
+    if (preg_match_all('/["\'](\/[a-zA-Z0-9_\/-]*(?:api|mobile|user|auth|client|balance|account)[a-zA-Z0-9_\/-]{1,60})["\']/', $html, $hm)) {
+        foreach ($hm[1] as $hint) {
+            if (stripos($hint, 'login') !== false || stripos($hint, 'balance') !== false || stripos($hint, 'profile') !== false) {
+                $out['api_hints'][] = $hint;
+            }
+        }
+        $out['api_hints'] = array_values(array_unique(array_slice($out['api_hints'], 0, 6)));
+    }
+
+    // Extract <meta name="csrf-token" content="...">
+    $metaCsrf = '';
+    if (preg_match('/<meta\b[^>]*name\s*=\s*["\']csrf-token["\'][^>]*content\s*=\s*["\']([^"\']+)["\']/i', $html, $mm) ||
+        preg_match('/<meta\b[^>]*content\s*=\s*["\']([^"\']+)["\'][^>]*name\s*=\s*["\']csrf-token["\']/i', $html, $mm)) {
+        $metaCsrf = html_entity_decode($mm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+
+    // Locate login <form> containing a password input
+    if (!preg_match_all('/<form\b([^>]*)>(.*?)<\/form>/is', $html, $forms, PREG_SET_ORDER)) {
+        return $out;
+    }
+
+    $targetFormAttrs = '';
+    $targetFormBody = '';
+    foreach ($forms as $f) {
+        if (preg_match('/type\s*=\s*["\']?password["\']?/i', $f[2])) {
+            $targetFormAttrs = $f[1];
+            $targetFormBody = $f[2];
             break;
         }
-        if (is_host_port_reachable($candidate)) {
-            $reachableHosts[] = $candidate;
+    }
+    if ($targetFormBody === '') {
+        return $out;
+    }
+
+    $action = '';
+    if (preg_match('/action\s*=\s*["\']([^"\']*)["\']/i', $targetFormAttrs, $am)) {
+        $action = $am[1];
+    }
+    $formUrl = resolve_url($pageUrl, $action);
+
+    $method = 'POST';
+    if (preg_match('/method\s*=\s*["\']([^"\']*)["\']/i', $targetFormAttrs, $mtm)) {
+        if (strtoupper(trim($mtm[1])) === 'GET') {
+            $method = 'GET';
         }
     }
 
+    $fields = [];
+    $userField = '';
+    $passField = '';
+    $domainField = '';
+
+    if (preg_match_all('/<input\b([^>]+)>/is', $targetFormBody, $inputs)) {
+        foreach ($inputs[1] as $inAttrs) {
+            if (!preg_match('/\bname\s*=\s*["\']([^"\']+)["\']/i', $inAttrs, $nm)) {
+                continue;
+            }
+            $name = html_entity_decode($nm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $type = 'text';
+            if (preg_match('/\btype\s*=\s*["\']?([a-zA-Z0-9_-]+)["\']?/i', $inAttrs, $tm)) {
+                $type = strtolower($tm[1]);
+            }
+            $val = '';
+            if (preg_match('/\bvalue\s*=\s*["\']([^"\']*)["\']/i', $inAttrs, $vm)) {
+                $val = html_entity_decode($vm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            }
+
+            if ($type === 'hidden') {
+                $fields[$name] = $val;
+            } elseif ($type === 'password' && $passField === '') {
+                $passField = $name;
+            } elseif ($type === 'submit' || $type === 'button') {
+                $fields[$name] = $val !== '' ? $val : 'Login';
+            } elseif (in_array($type, ['text', 'email', 'tel', 'number'], true)) {
+                $lName = strtolower($name);
+                if (strpos($lName, 'domain') !== false || strpos($lName, 'server') !== false || strpos($lName, 'host') !== false) {
+                    $domainField = $name;
+                } elseif (strpos($lName, 'pass') !== false || strpos($lName, 'pwd') !== false) {
+                    if ($passField === '') {
+                        $passField = $name;
+                    }
+                } elseif ($userField === '') {
+                    $userField = $name;
+                }
+            }
+        }
+    }
+
+    if ($userField === '') {
+        $userField = 'username';
+    }
+    if ($passField === '') {
+        $passField = 'password';
+    }
+    $fields[$userField] = $user;
+    $fields[$passField] = $pass;
+    if ($domainField !== '') {
+        $fields[$domainField] = $domain;
+    }
+    if ($metaCsrf !== '' && !isset($fields['_token']) && !isset($fields['csrf_token'])) {
+        $fields['_token'] = $metaCsrf;
+    }
+
+    $parts = @parse_url($pageUrl);
+    $origin = (isset($parts['scheme'], $parts['host']))
+        ? $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')
+        : '';
+
+    $extraHeaders = [];
+    if ($origin !== '') {
+        $extraHeaders[] = 'Origin: ' . $origin;
+        $extraHeaders[] = 'Referer: ' . $pageUrl;
+    }
+    if ($metaCsrf !== '') {
+        $extraHeaders[] = 'X-CSRF-TOKEN: ' . $metaCsrf;
+    }
+
+    $submitUrl = $formUrl;
+    if ($method === 'GET') {
+        $sep = strpos($submitUrl, '?') === false ? '?' : '&';
+        $resp = http_request('GET', $submitUrl . $sep . http_build_query($fields), null, 'form', $extraHeaders, $cookies, 0, 4);
+    } else {
+        $resp = http_request('POST', $submitUrl, $fields, 'form', $extraHeaders, $cookies, 0, 4);
+    }
+
+    if ($resp['ok'] && trim($resp['body']) !== '') {
+        $parsed = parse_any_balance_body($resp['body'], true);
+        if ($parsed['balance'] !== null) {
+            $out['found'] = true;
+            $out['balance'] = $parsed['balance'];
+            $out['currency'] = $parsed['currency'];
+            return $out;
+        }
+        if ($parsed['auth_failed']) {
+            $out['auth_failed'] = true;
+            $out['message'] = $parsed['message'] ?: 'Portal rejected SIP credentials';
+            return $out;
+        }
+
+        // If cookies changed (authenticated session) and login password input is gone, check dashboard links!
+        if ($resp['cookies'] !== '' && $origin !== '' &&
+            !preg_match('/<input\b[^>]*type\s*=\s*["\']?password["\']?/i', $resp['body'])) {
+            $dashUrls = [];
+            if (preg_match_all('/<a\b[^>]*href\s*=\s*["\']([^"\']+)["\']/i', $resp['body'], $links)) {
+                foreach ($links[1] as $href) {
+                    if (preg_match('/(dashboard|balance|account|profile|home|wallet|sip|credit)/i', $href)) {
+                        $dashUrls[] = resolve_url($resp['url'], $href);
+                    }
+                }
+            }
+            foreach (['/dashboard', '/home', '/user/dashboard', '/user/profile', '/profile', '/account', '/balance'] as $dp) {
+                $dashUrls[] = $origin . $dp;
+            }
+            $dashUrls = array_values(array_unique(array_slice($dashUrls, 0, 5)));
+            $dashBatch = [];
+            foreach ($dashUrls as $i => $du) {
+                $dashBatch["d_{$i}"] = [
+                    'url'     => $du,
+                    'method'  => 'GET',
+                    'cookies' => $resp['cookies'],
+                    'timeout' => 3,
+                ];
+            }
+            $dashResults = http_multi_batch($dashBatch, 5, true);
+            foreach ($dashResults as $dr) {
+                if ($dr['ok'] && trim($dr['body']) !== '') {
+                    $dp = parse_any_balance_body($dr['body'], true);
+                    if ($dp['balance'] !== null) {
+                        $out['found'] = true;
+                        $out['balance'] = $dp['balance'];
+                        $out['currency'] = $dp['currency'];
+                        return $out;
+                    }
+                }
+            }
+        }
+    }
+
+    return $out;
+}
+
+function fetch_live_sip_balance(string $domain, string $user, int $port, string $pass): array
+{
+    $startTime = microtime(true);
+    $deadline = $startTime + 20.0;
+
+    // Step 1: Fast RFC 3261 SIP probe (UDP + TCP fallback) so we know live SIP reachability immediately
+    $sipProbe = probe_sip_register($domain, $port, $user, $pass);
+    if ($sipProbe['balance'] !== null) {
+        return make_success_response($domain, $user, $port, (string)$sipProbe['balance'], (string)($sipProbe['currency'] ?? ''), 'sip_protocol');
+    }
+
+    // Step 2: Parallel non-blocking host + port discovery (~1.4s total)
+    $allHosts = build_candidate_hosts($domain);
+    $reachableHosts = filter_reachable_hosts_parallel($allHosts, 1.4);
+    $topHosts = array_slice($reachableHosts, 0, 5);
+
     $lastError = 'No billing API returned balance';
     $authFailedMsg = '';
+    $portalProtection = '';
+    $httpSummary = [];
+    $discoveredApiHints = [];
 
-    $jsonEndpoints = [
-        '/api/mobile/login',
-        '/api/mobile/balance',
-        '/api/login',
-        '/api/auth/login',
-        '/api/v1/login',
-        '/api/v1/mobile/login',
-        '/api/v1/balance',
-        '/api/balance',
-        '/api/user/balance',
-        '/api/client/balance',
-        '/api/account/balance',
-        '/api/sip/balance',
-        '/mobile/login',
-        '/mobile/balance',
+    // Step 3: Fetch login/home pages on top web hosts in parallel -> smart HTML form login + API hint extraction
+    if (!empty($topHosts) && microtime(true) < ($deadline - 4.0)) {
+        $portalReqs = [];
+        foreach (array_slice($topHosts, 0, 3) as $hIdx => $baseUrl) {
+            foreach (['', '/login', '/user/login', '/auth/login', '/portal'] as $pIdx => $pPath) {
+                $portalReqs["p_{$hIdx}_{$pIdx}"] = [
+                    'url'     => $baseUrl . $pPath,
+                    'method'  => 'GET',
+                    'timeout' => 3,
+                ];
+            }
+        }
+        $portalPages = http_multi_batch($portalReqs, 12, true);
+        $triedFormTargets = [];
+
+        foreach ($portalPages as $k => $page) {
+            if ($page['code'] > 0) {
+                $parts = @parse_url($page['url']);
+                $hostLabel = ($parts['scheme'] ?? 'http') . '://' . ($parts['host'] ?? '') . (isset($parts['port']) ? ':' . $parts['port'] : '');
+                $httpSummary[$hostLabel][] = $page['code'];
+            }
+            if ($page['ok'] && trim($page['body']) !== '') {
+                $directJson = parse_any_balance_body($page['body'], false);
+                if ($directJson['balance'] !== null) {
+                    return make_success_response($domain, $user, $port, $directJson['balance'], $directJson['currency'], 'http_portal');
+                }
+                if (stripos($page['body'], '<form') !== false) {
+                    // Deduplicate by final URL + form presence
+                    $urlKey = explode('?', $page['url'], 2)[0];
+                    if (isset($triedFormTargets[$urlKey])) {
+                        continue;
+                    }
+                    $triedFormTargets[$urlKey] = true;
+
+                    $formRes = attempt_portal_form_login($page['url'], $page['body'], $page['cookies'], $user, $pass, $domain);
+                    if (!empty($formRes['api_hints'])) {
+                        $discoveredApiHints = array_merge($discoveredApiHints, $formRes['api_hints']);
+                    }
+                    if (!empty($formRes['protection']) && $portalProtection === '') {
+                        $portalProtection = $formRes['protection'];
+                    }
+                    if ($formRes['found']) {
+                        return make_success_response($domain, $user, $port, (string)$formRes['balance'], (string)$formRes['currency'], 'portal_form');
+                    }
+                    if ($formRes['auth_failed'] && !empty($formRes['message'])) {
+                        $authFailedMsg = $formRes['message'];
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 4: Parallel JSON POST API probing via curl_multi across top hosts
+    $jsonEndpoints = array_values(array_unique(array_merge(
+        $discoveredApiHints,
+        [
+            '/api/mobile/login',
+            '/api/mobile/balance',
+            '/api/login',
+            '/api/auth/login',
+            '/api/v1/login',
+            '/api/v1/mobile/login',
+            '/api/v1/balance',
+            '/api/balance',
+            '/api/user/balance',
+            '/api/client/balance',
+            '/api/account/balance',
+            '/api/sip/balance',
+            '/mobile/login',
+            '/mobile/balance',
+        ]
+    )));
+
+    $credJsonPayload = [
+        'username'     => $user,
+        'user'         => $user,
+        'login'        => $user,
+        'sip_username' => $user,
+        'password'     => $pass,
+        'pass'         => $pass,
+        'domain'       => $domain,
+        'port'         => $port,
     ];
 
+    if (!empty($topHosts) && microtime(true) < ($deadline - 3.0)) {
+        $jsonBatch = [];
+        $baseByKey = [];
+        foreach (array_slice($topHosts, 0, 3) as $hIdx => $baseUrl) {
+            foreach ($jsonEndpoints as $eIdx => $ep) {
+                $key = "j_{$hIdx}_{$eIdx}";
+                $baseByKey[$key] = $baseUrl;
+                $jsonBatch[$key] = [
+                    'url'       => $baseUrl . $ep,
+                    'method'    => 'POST',
+                    'body'      => $credJsonPayload,
+                    'body_type' => 'json',
+                    'timeout'   => 3,
+                ];
+            }
+        }
+
+        $jsonResults = http_multi_batch($jsonBatch, 14, true);
+        $followTokenBatches = [];
+
+        foreach ($jsonResults as $key => $res) {
+            if ($res['code'] > 0) {
+                $httpSummary[$baseByKey[$key]][] = $res['code'];
+            }
+            if ($res['code'] === 401 || $res['code'] === 403) {
+                $p = parse_any_balance_body($res['body'], false);
+                if ($p['message']) {
+                    $authFailedMsg = $p['message'];
+                }
+                continue;
+            }
+            if (!$res['ok'] || trim($res['body']) === '') {
+                if ($res['error'] !== '' && $lastError === 'No billing API returned balance') {
+                    $lastError = $res['error'];
+                }
+                continue;
+            }
+
+            $parsed = parse_any_balance_body($res['body'], false);
+            if ($parsed['auth_failed']) {
+                $authFailedMsg = $parsed['message'] ?: ($authFailedMsg !== '' ? $authFailedMsg : 'Login rejected by SIP server');
+                continue;
+            }
+            if ($parsed['balance'] !== null) {
+                return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_json');
+            }
+            if ($parsed['token'] !== null) {
+                $bUrl = $baseByKey[$key];
+                foreach (['/api/mobile/balance', '/api/mobile/profile', '/api/mobile/user', '/api/balance', '/api/user/balance', '/api/user', '/api/profile', '/api/v1/balance', '/api/v1/profile'] as $fp) {
+                    $followTokenBatches[] = [
+                        'url'     => $bUrl . $fp,
+                        'method'  => 'GET',
+                        'headers' => [
+                            'Authorization: Bearer ' . $parsed['token'],
+                            'access_token: ' . $parsed['token'],
+                        ],
+                        'cookies' => $res['cookies'],
+                        'timeout' => 3,
+                    ];
+                }
+            }
+        }
+
+        if (!empty($followTokenBatches) && microtime(true) < $deadline) {
+            $followRes = http_multi_batch($followTokenBatches, 10, true);
+            foreach ($followRes as $fr) {
+                if ($fr['ok'] && trim($fr['body']) !== '') {
+                    $fpParsed = parse_any_balance_body($fr['body'], true);
+                    if ($fpParsed['balance'] !== null) {
+                        return make_success_response($domain, $user, $port, $fpParsed['balance'], $fpParsed['currency'], 'http_bearer');
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 5: Parallel GET Query APIs (iTelSwitch, VoipSwitch, A2Billing, BD PHP Billing Scripts)
     $queryPaths = [
         '/getbalance.php',
         '/balance.php',
@@ -836,159 +1627,178 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
         '/user/balance',
     ];
 
-    $formEndpoints = [
-        '/getbalance.php',
-        '/balance.php',
-        '/api/balance.php',
-        '/api/getbalance.php',
-        '/api/mobile/login',
-        '/api/login',
-        '/index.php/authentication/login',
-        '/mbilling/index.php/authentication/login',
-        '/user/login',
-    ];
-
     $uEnc = rawurlencode($user);
     $pEnc = rawurlencode($pass);
 
-    foreach ($reachableHosts as $baseUrl) {
-        if (microtime(true) > $deadline) {
-            break;
-        }
-        // 1) JSON POST APIs (AmarIP, Webvoice, Laravel/Node dialers)
-        foreach ($jsonEndpoints as $path) {
-            if (microtime(true) > $deadline) {
-                break;
-            }
-            $res = http_request('POST', $baseUrl . $path, [
-                'username' => $user,
-                'user'     => $user,
-                'password' => $pass,
-                'pass'     => $pass,
-                'domain'   => $domain,
-                'port'     => $port,
-            ], 'json');
-
-            if ($res['code'] === 401 || $res['code'] === 403) {
-                $p = parse_any_balance_body($res['body']);
-                $authFailedMsg = $p['message'] ?: 'Invalid SIP username or password';
-                continue;
-            }
-            if (!$res['ok'] || trim($res['body']) === '') {
-                if ($res['error'] !== '') {
-                    $lastError = $res['error'];
-                } elseif ($res['code'] > 0) {
-                    $lastError = "HTTP {$res['code']} from SIP server";
-                }
-                continue;
-            }
-
-            $parsed = parse_any_balance_body($res['body']);
-            if ($parsed['auth_failed']) {
-                $authFailedMsg = $parsed['message'] ?: 'Login rejected by SIP server';
-                continue;
-            }
-
-            if ($parsed['balance'] === null && $parsed['token'] !== null) {
-                foreach (['/api/mobile/balance', '/api/mobile/profile', '/api/balance', '/api/user/balance', '/api/user', '/api/v1/balance', '/api/v1/profile'] as $followPath) {
-                    $follow = http_request('GET', $baseUrl . $followPath, null, 'json', [
-                        'Authorization: Bearer ' . $parsed['token'],
-                    ], $res['cookies']);
-                    if ($follow['ok']) {
-                        $fParsed = parse_any_balance_body($follow['body']);
-                        if ($fParsed['balance'] !== null) {
-                            $parsed['balance'] = $fParsed['balance'];
-                            if ($fParsed['currency'] !== '') {
-                                $parsed['currency'] = $fParsed['currency'];
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if ($parsed['balance'] !== null) {
-                return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_json');
+    if (!empty($topHosts) && microtime(true) < ($deadline - 2.0)) {
+        $qBatch = [];
+        foreach (array_slice($topHosts, 0, 3) as $hIdx => $baseUrl) {
+            foreach ($queryPaths as $qIdx => $qPath) {
+                $qBatch["qu_{$hIdx}_{$qIdx}"] = [
+                    'url'     => $baseUrl . $qPath . "?user={$uEnc}&pass={$pEnc}",
+                    'method'  => 'GET',
+                    'timeout' => 3,
+                ];
             }
         }
+        $qResults = http_multi_batch($qBatch, 14, true);
+        $altQueryBatch = [];
 
-        // 2) GET Query APIs (iTelSwitch, VoipSwitch, BD PHP Billing Scripts)
-        foreach ($queryPaths as $qPath) {
-            if (microtime(true) > $deadline) {
-                break;
-            }
-            foreach (["?user={$uEnc}&pass={$pEnc}", "?username={$uEnc}&password={$pEnc}"] as $qs) {
-                $res = http_request('GET', $baseUrl . $qPath . $qs, null, 'json');
-                if ($res['code'] === 404 || $res['code'] === 405 || $res['code'] === 0) {
-                    break; // path doesn't exist on this host, skip alt query style
-                }
-                if ($res['ok'] && trim($res['body']) !== '') {
-                    $parsed = parse_any_balance_body($res['body']);
-                    if ($parsed['auth_failed']) {
-                        $authFailedMsg = $parsed['message'] ?: $authFailedMsg;
-                    } elseif ($parsed['balance'] !== null) {
-                        return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_get');
-                    }
-                }
-            }
-        }
-
-        // 3) Form POST + Cookie Session APIs (MagnusBilling, ASTPP, PHP portals)
-        foreach ($formEndpoints as $fPath) {
-            if (microtime(true) > $deadline) {
-                break;
-            }
-            $res = http_request('POST', $baseUrl . $fPath, [
-                'user'     => $user,
-                'username' => $user,
-                'pass'     => $pass,
-                'password' => $pass,
-            ], 'form');
-            if ($res['code'] === 404 || $res['code'] === 405 || $res['code'] === 0) {
-                continue;
-            }
+        foreach ($qResults as $key => $res) {
             if ($res['ok'] && trim($res['body']) !== '') {
-                $parsed = parse_any_balance_body($res['body']);
-                if ($parsed['balance'] !== null) {
-                    return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_form');
-                }
-                // Follow session cookies (e.g., MagnusBilling returns {"success":true} + PHPSESSID)
-                if ($res['cookies'] !== '') {
-                    $followPaths = ['/index.php/user/read', '/mbilling/index.php/user/read', '/user/getBalance', '/user/balance', '/api/balance'];
-                    foreach ($followPaths as $fp) {
-                        $fRes = http_request('GET', $baseUrl . $fp, null, 'json', [], $res['cookies']);
-                        if ($fRes['ok']) {
-                            $fParsed = parse_any_balance_body($fRes['body']);
-                            if ($fParsed['balance'] !== null) {
-                                return make_success_response($domain, $user, $port, $fParsed['balance'], $fParsed['currency'], 'http_session');
-                            }
-                        }
+                $parsed = parse_any_balance_body($res['body'], false);
+                if ($parsed['auth_failed']) {
+                    $authFailedMsg = $parsed['message'] ?: $authFailedMsg;
+                } elseif ($parsed['balance'] !== null) {
+                    return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_get');
+                } elseif ($res['code'] >= 200 && $res['code'] < 300) {
+                    // Path exists, try alt ?username=&password= / ?pin=&pass=
+                    if (preg_match('/^qu_(\d+)_(\d+)$/', $key, $km)) {
+                        $baseUrl = $topHosts[(int)$km[1]];
+                        $qPath = $queryPaths[(int)$km[2]];
+                        $altQueryBatch[] = [
+                            'url'     => $baseUrl . $qPath . "?username={$uEnc}&password={$pEnc}",
+                            'method'  => 'GET',
+                            'timeout' => 3,
+                        ];
+                        $altQueryBatch[] = [
+                            'url'     => $baseUrl . $qPath . "?pin={$uEnc}&pass={$pEnc}",
+                            'method'  => 'GET',
+                            'timeout' => 3,
+                        ];
                     }
                 }
             }
         }
 
-        // 4) HTTP Basic Auth GET
+        if (!empty($altQueryBatch) && microtime(true) < $deadline) {
+            $altRes = http_multi_batch($altQueryBatch, 12, true);
+            foreach ($altRes as $ar) {
+                if ($ar['ok'] && trim($ar['body']) !== '') {
+                    $parsed = parse_any_balance_body($ar['body'], false);
+                    if ($parsed['balance'] !== null) {
+                        return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_get_alt');
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 6: Form POST APIs (MagnusBilling, ASTPP, A2Billing) + HTTP Basic Auth (VOS3000) in parallel
+    if (!empty($topHosts) && microtime(true) < $deadline) {
+        $formAndBasicBatch = [];
+        $formBaseMap = [];
+
+        $formEndpoints = [
+            '/getbalance.php',
+            '/balance.php',
+            '/api/balance.php',
+            '/api/getbalance.php',
+            '/index.php/authentication/login',
+            '/mbilling/index.php/authentication/login',
+            '/customer/userinfo.php',
+            '/user/login',
+        ];
         $basicHeader = 'Authorization: Basic ' . base64_encode($user . ':' . $pass);
-        foreach (['/api/balance', '/api/v1/balance', '/user/balance'] as $bPath) {
-            if (microtime(true) > $deadline) {
-                break;
+
+        foreach (array_slice($topHosts, 0, 3) as $hIdx => $baseUrl) {
+            foreach ($formEndpoints as $fIdx => $fPath) {
+                $k = "fb_{$hIdx}_{$fIdx}";
+                $formBaseMap[$k] = $baseUrl;
+                $formAndBasicBatch[$k] = [
+                    'url'       => $baseUrl . $fPath,
+                    'method'    => 'POST',
+                    'body'      => [
+                        'user'        => $user,
+                        'username'    => $user,
+                        'pr_login'    => $user,
+                        'pass'        => $pass,
+                        'password'    => $pass,
+                        'pr_password' => $pass,
+                    ],
+                    'body_type' => 'form',
+                    'timeout'   => 3,
+                ];
             }
-            $res = http_request('GET', $baseUrl . $bPath, null, 'json', [$basicHeader]);
+            foreach (['/api/account/balance?account_id=' . $uEnc, '/api/balance', '/api/v1/balance', '/user/balance'] as $bIdx => $bPath) {
+                $k = "ba_{$hIdx}_{$bIdx}";
+                $formBaseMap[$k] = $baseUrl;
+                $formAndBasicBatch[$k] = [
+                    'url'     => $baseUrl . $bPath,
+                    'method'  => 'GET',
+                    'headers' => [$basicHeader],
+                    'timeout' => 3,
+                ];
+            }
+        }
+
+        $fbResults = http_multi_batch($formAndBasicBatch, 14, true);
+        $sessionFollowBatch = [];
+
+        foreach ($fbResults as $k => $res) {
             if ($res['ok'] && trim($res['body']) !== '') {
-                $parsed = parse_any_balance_body($res['body']);
+                $parsed = parse_any_balance_body($res['body'], true);
+                if ($parsed['auth_failed'] && !empty($parsed['message'])) {
+                    $authFailedMsg = $parsed['message'];
+                }
                 if ($parsed['balance'] !== null) {
-                    return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_basic');
+                    return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], strpos($k, 'ba_') === 0 ? 'http_basic' : 'http_form');
+                }
+                if ($res['cookies'] !== '' && strpos($k, 'fb_') === 0) {
+                    $bUrl = $formBaseMap[$k];
+                    foreach (['/index.php/user/read', '/mbilling/index.php/user/read', '/user/getBalance', '/user/balance', '/api/balance'] as $fp) {
+                        $sessionFollowBatch[] = [
+                            'url'     => $bUrl . $fp,
+                            'method'  => 'GET',
+                            'cookies' => $res['cookies'],
+                            'timeout' => 3,
+                        ];
+                    }
+                }
+            }
+        }
+
+        if (!empty($sessionFollowBatch) && microtime(true) < $deadline) {
+            $sfRes = http_multi_batch($sessionFollowBatch, 10, true);
+            foreach ($sfRes as $sr) {
+                if ($sr['ok'] && trim($sr['body']) !== '') {
+                    $parsed = parse_any_balance_body($sr['body'], true);
+                    if ($parsed['balance'] !== null) {
+                        return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_session');
+                    }
                 }
             }
         }
     }
 
-    // 5) Fallback: Direct RFC 3261 SIP REGISTER + SUBSCRIBE balance extraction
-    $sipProbe = probe_sip_register($domain, $port, $user, $pass);
-    if ($sipProbe['balance'] !== null) {
-        return make_success_response($domain, $user, $port, (string)$sipProbe['balance'], (string)($sipProbe['currency'] ?? ''), 'sip_protocol');
+    // Build diagnostic summary without exposing sensitive data
+    $httpCodesClean = [];
+    foreach ($httpSummary as $hUrl => $codes) {
+        $httpCodesClean[$hUrl] = array_values(array_unique($codes));
     }
+
+    $diagNote = '';
+    if (empty($sipProbe['reachable']) && $portalProtection !== '') {
+        $diagNote = $portalProtection . '; outbound SIP port ' . $port . ' is also unreachable from this hosting server.';
+    } elseif ($portalProtection !== '') {
+        $diagNote = $portalProtection;
+    } elseif (empty($sipProbe['reachable']) && empty($topHosts)) {
+        $diagNote = "Neither SIP port {$port} (UDP/TCP) nor an HTTP/HTTPS billing portal on {$domain} was reachable from this cPanel server.";
+    } elseif (empty($sipProbe['reachable'])) {
+        $diagNote = "Outbound SIP UDP/TCP port {$port} is blocked/unresponsive from cPanel hosting, and the web portal on {$domain} did not expose an unauthenticated/session balance API.";
+    } elseif (!empty($sipProbe['auth_valid'])) {
+        $diagNote = 'SIP credentials verified OK over SIP protocol, but this provider does not send balance in SIP headers and has no open web balance API.';
+    }
+
+    $diagnostics = [
+        'elapsed_sec'          => round(microtime(true) - $startTime, 2),
+        'sip_udp'              => $sipProbe['udp_detail'] ?? $sipProbe['message'],
+        'sip_tcp'              => $sipProbe['tcp_detail'] ?? '',
+        'reachable_http_hosts' => $topHosts,
+        'http_status_codes'    => $httpCodesClean,
+        'portal_protection'    => $portalProtection !== '' ? $portalProtection : null,
+        'note'                 => $diagNote,
+    ];
 
     if ($authFailedMsg !== '' && empty($sipProbe['auth_valid'])) {
         return [
@@ -1004,6 +1814,7 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
             'sip_auth_valid' => $sipProbe['auth_valid'] ?? null,
             'sip_status'     => $sipProbe['message'],
             'error'          => $authFailedMsg,
+            'diagnostics'    => $diagnostics,
             'checked_at'     => date('Y-m-d H:i:s'),
             'developer'      => get_developer_info(),
         ];
@@ -1021,7 +1832,8 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
         'sip_reachable'  => $sipProbe['reachable'],
         'sip_auth_valid' => $sipProbe['auth_valid'] ?? null,
         'sip_status'     => $sipProbe['message'],
-        'error'          => $lastError,
+        'error'          => $diagNote !== '' ? $diagNote : $lastError,
+        'diagnostics'    => $diagnostics,
         'checked_at'     => date('Y-m-d H:i:s'),
         'developer'      => get_developer_info(),
     ];
