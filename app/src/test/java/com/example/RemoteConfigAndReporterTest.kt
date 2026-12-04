@@ -126,6 +126,29 @@ class RemoteConfigAndReporterTest {
     }
 
     @Test
+    fun parseMaintenance_extractsLiveSipApiStatusAndKey() {
+        val json = """
+            {
+              "maintenance": false,
+              "sip_api_enabled": false,
+              "sip_api_app_key": "sc_live_key_99",
+              "balance_api_template": "https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}:key:sc_live_key_99"
+            }
+        """.trimIndent()
+
+        val maint = IPDialRemoteConfigManager.parseMaintenance(json)
+        assertFalse(maint.sipApiEnabled)
+        assertEquals("sc_live_key_99", maint.sipApiAppKey)
+        assertTrue(maint.balanceApiTemplate.contains("sc_live_key_99"))
+
+        val appended = IPDialBalanceManager.applyConfiguredApiKeyIfNeeded(
+            "https://salam864.shop/sip_api/api.php?domain:sip.example.com:user:1001:port:5060:pass:secret",
+            "sc_live_key_99"
+        )
+        assertTrue(appended.endsWith(":key:sc_live_key_99"))
+    }
+
+    @Test
     fun telegramReporter_escapeHtmlAndLocalSerialIncrementCleanly() {
         assertEquals("A &amp; B &lt;tag&gt;", IPDialTelegramReporter.escapeHtml("A & B <tag>"))
 

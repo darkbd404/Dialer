@@ -278,6 +278,24 @@ public final class IPDialToolsStore {
         return migrated;
     }
 
+    public static void setRemoteSipApiEnabled(Context c, boolean enabled) {
+        if (c == null) return;
+        p(c).edit().putBoolean("remote_sip_api_enabled", enabled).apply();
+    }
+
+    public static boolean isRemoteSipApiEnabled(Context c) {
+        return c == null || p(c).getBoolean("remote_sip_api_enabled", true);
+    }
+
+    public static void setRemoteSipApiAppKey(Context c, String apiKey) {
+        if (c == null) return;
+        p(c).edit().putString("remote_sip_api_app_key", apiKey == null ? "" : apiKey.trim()).apply();
+    }
+
+    public static String getRemoteSipApiAppKey(Context c) {
+        return c == null ? "" : p(c).getString("remote_sip_api_app_key", "").trim();
+    }
+
     private static String migrateLegacyUrl(String raw) {
         if (raw == null || raw.isEmpty()) return "";
         String lower = raw.toLowerCase(Locale.US);
@@ -379,6 +397,99 @@ public final class IPDialToolsStore {
 
     public static String getAcknowledgedUpdateTag(Context c) {
         return c == null ? "" : p(c).getString("acknowledged_update_tag", "");
+    }
+
+    // ---------------- Notification & Ringtone Sound Controls & User Preferences ----------------
+
+    public static void setSoundPresetsJson(Context c, String jsonStr) {
+        if (c == null) return;
+        String safe = (jsonStr != null && jsonStr.trim().startsWith("[")) ? jsonStr.trim() : "[]";
+        p(c).edit().putString("remote_sound_presets", safe).apply();
+    }
+
+    public static JSONArray getSoundPresetsJson(Context c) {
+        if (c == null) return new JSONArray();
+        try {
+            String raw = p(c).getString("remote_sound_presets", "[]");
+            return raw.trim().startsWith("[") ? new JSONArray(raw) : new JSONArray();
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static void setRingtoneControlsJson(Context c, String jsonStr) {
+        if (c == null) return;
+        String safe = (jsonStr != null && jsonStr.trim().startsWith("{")) ? jsonStr.trim() : "{}";
+        p(c).edit().putString("remote_ringtone_controls", safe).apply();
+    }
+
+    public static JSONObject getRingtoneControlsJson(Context c) {
+        if (c == null) return new JSONObject();
+        try {
+            String raw = p(c).getString("remote_ringtone_controls", "{}");
+            return raw.trim().startsWith("{") ? new JSONObject(raw) : new JSONObject();
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    public static void setSelectedSound(
+            Context c,
+            String kind,
+            String mode,
+            String code,
+            String title,
+            String url,
+            String systemUri
+    ) {
+        if (c == null) return;
+        String key = "notification".equalsIgnoreCase(kind) ? "user_selected_notif_sound" : "user_selected_ringtone";
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("mode", mode == null ? "preset" : mode.trim());
+            obj.put("code", code == null ? "" : code.trim());
+            obj.put("title", title == null ? "" : title.trim());
+            obj.put("url", url == null ? "" : url.trim());
+            obj.put("system_uri", systemUri == null ? "" : systemUri.trim());
+            p(c).edit().putString(key, obj.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static JSONObject getSelectedSoundJson(Context c, String kind) {
+        if (c == null) return new JSONObject();
+        String key = "notification".equalsIgnoreCase(kind) ? "user_selected_notif_sound" : "user_selected_ringtone";
+        try {
+            String raw = p(c).getString(key, "{}");
+            return raw.trim().startsWith("{") ? new JSONObject(raw) : new JSONObject();
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    // ---------------- P2P SIP Message Deduplication ----------------
+
+    public static synchronized boolean markSipP2pSeenIfNew(Context c, String msgKey) {
+        if (c == null || msgKey == null || msgKey.trim().isEmpty()) return false;
+        String cleanKey = msgKey.trim();
+        try {
+            String raw = p(c).getString("seen_sip_p2p_ids", "[]");
+            JSONArray old = raw.trim().startsWith("[") ? new JSONArray(raw) : new JSONArray();
+            for (int i = 0; i < old.length(); i++) {
+                if (cleanKey.equals(old.optString(i, ""))) {
+                    return false;
+                }
+            }
+            JSONArray out = new JSONArray();
+            out.put(cleanKey);
+            for (int i = 0; i < old.length() && out.length() < 300; i++) {
+                String k = old.optString(i, "");
+                if (!k.isEmpty()) out.put(k);
+            }
+            p(c).edit().putString("seen_sip_p2p_ids", out.toString()).apply();
+            return true;
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     private IPDialToolsStore() {}

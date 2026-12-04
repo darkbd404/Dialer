@@ -28,6 +28,7 @@ public class IPDialBackgroundService extends Service {
     public static final String ACTION_STOP = "com.example.BG_STOP";
     public static final String ACTION_CALL_ACTIVE = "com.example.BG_CALL_ACTIVE";
     public static final String ACTION_CALL_ENDED = "com.example.BG_CALL_ENDED";
+    public static final String ACTION_REFRESH_STATUS = "com.example.BG_REFRESH_STATUS";
     private static final String CHANNEL = "sip_background";
     private static final int NOTIFICATION_ID = 4101;
     private Handler handler;
@@ -107,6 +108,9 @@ public class IPDialBackgroundService extends Service {
         }
 
         tryStartForeground(callForegroundActive);
+        if (ACTION_REFRESH_STATUS.equals(action)) {
+            return START_STICKY;
+        }
         if (!telephonyRegistered) {
             registerTelephonyMonitor();
         }
@@ -121,8 +125,7 @@ public class IPDialBackgroundService extends Service {
     }
 
     private void tryStartForeground(boolean includeMic) {
-        String label = includeMic ? "Call active • Audio kept alive" : "SIP VoIP Service is active";
-        Notification n = notification(label);
+        Notification n = buildCurrentNotification(this);
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 int type = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
@@ -163,12 +166,31 @@ public class IPDialBackgroundService extends Service {
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            refreshStatusNotification(IPDialBackgroundService.this);
+                        }
+                    });
                     handler.removeCallbacks(networkReconnectRunnable);
                     handler.postDelayed(networkReconnectRunnable, 1500L);
                 }
 
                 @Override
+                public void onLost(Network network) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            refreshStatusNotification(IPDialBackgroundService.this);
+                        }
+                    });
+                }
+
+                @Override
                 public void onCapabilitiesChanged(Network network, NetworkCapabilities networkCapabilities) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            refreshStatusNotification(IPDialBackgroundService.this);
+                        }
+                    });
                     if (networkCapabilities != null &&
                             networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                         long now = System.currentTimeMillis();
@@ -424,11 +446,13 @@ public class IPDialBackgroundService extends Service {
                 }
                 final boolean simBusy = lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK
                         || lastPhoneState == TelephonyManager.CALL_STATE_RINGING;
+                final boolean netOnline = IPDialRemoteConfigManager.hasInternetConnectivity(IPDialBackgroundService.this);
+                refreshStatusNotification(IPDialBackgroundService.this);
                 new Thread(new Runnable() {
                     @Override public void run() {
                         IPDialRemoteConfigManager.sendHeartbeat(
                                 IPDialBackgroundService.this,
-                                true,
+                                netOnline,
                                 simBusy,
                                 simBusy ? pendingSimNumber : "",
                                 simBusy ? pendingSimChannel : ""
@@ -442,39 +466,82 @@ public class IPDialBackgroundService extends Service {
         handler.post(balanceTask);
     }
 
-    private Notification notification(String text) {
-        Intent open = new Intent(this, MainActivity.class);
+    public static String formatServiceNotificationTitle(int versionCode) {
+        return "Salam Caller (" + versionCode + ")";
+    }
+
+    public static String formatServiceNotificationText(String displayName, String username, boolean isOnline) {
+        String d = displayName == null ? "" : displayName.trim();
+        String u = username == null ? "" : username.trim();
+        String status = isOnline ? "(🟢 Online)" : "(🔴 Offline)";
+        if (!d.isEmpty() && !u.isEmpty()) {
+            if (d.equalsIgnoreCase(u)) {
+                return u + " " + status;
+            }
+            return d + " • " + u + " " + status;
+        } else if (!u.isEmpty()) {
+            return u + " " + status;
+        } else if (!d.isEmpty()) {
+            return d + " " + status;
+        } else {
+            return "No SIP Account " + status;
+        }
+    }
+
+    public static void refreshStatusNotification(Context c) {
+        if (c == null) return;
+        try {
+            if (!IPDialFeatureStore.isBackgroundEnabled(c)) return;
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            ensureChannelStatic(c, nm);
+            nm.notify(NOTIFICATION_ID, buildCurrentNotification(c));
+        } catch (Exception ignored) {}
+    }
+
+    private static Notification buildCurrentNotification(Context c) {
+        String displayName = IPDialFeatureStore.getAccountName(c);
+        String username = IPDialFeatureStore.getSipUser(c);
+        boolean netOnline = IPDialRemoteConfigManager.hasInternetConnectivity(c);
+        String title = formatServiceNotificationTitle(BuildConfig.VERSION_CODE);
+        String body = formatServiceNotificationText(displayName, username, netOnline);
+
+        Intent open = new Intent(c, MainActivity.class);
         PendingIntent pi = PendingIntent.getActivity(
-                this, 0, open,
+                c, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT |
                 (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
 
-        return new NotificationCompat.Builder(this, CHANNEL)
+        return new NotificationCompat.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_call)
                 .setColor(0xFF0B57D0)
                 .setColorized(false)
-                .setContentTitle("Salam Caller • SIP Active")
-                .setContentText(text)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setContentIntent(pi)
                 .setOngoing(true)
+                .setOnlyAlertOnce(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build();
     }
 
     private void createChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            ensureChannelStatic(this, nm);
+        }
+    }
+
+    private static void ensureChannelStatic(Context c, NotificationManager nm) {
+        if (Build.VERSION.SDK_INT >= 26 && nm != null) {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL, "SIP Background Service",
                     NotificationManager.IMPORTANCE_LOW);
             ch.setDescription("Keeps SIP registration active and auto-reconnects on network change.");
             ch.setShowBadge(false);
-            NotificationManager nm =
-                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) {
-                nm.createNotificationChannel(ch);
-            }
+            nm.createNotificationChannel(ch);
         }
     }
 

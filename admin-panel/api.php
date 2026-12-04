@@ -49,7 +49,7 @@ function resolve_client_ip(): string
 
 function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, string $actionName = 'heartbeat'): array
 {
-    $stmt = $pdo->prepare('SELECT device_serial, is_blocked, block_reason, sip_username, sip_server, sip_display_name, location_text, contacts_count, gmail, network_info, total_connected_calls, total_failed_calls, last_call_number FROM devices WHERE device_id = ? LIMIT 1');
+    $stmt = $pdo->prepare('SELECT device_serial, is_blocked, block_reason, sip_username, sip_server, sip_display_name, location_text, contacts_count, gmail, network_info, total_connected_calls, total_failed_calls, last_call_number, is_online, last_seen_at, session_started_at, total_online_seconds, last_offline_at, device_timezone, device_tz_offset FROM devices WHERE device_id = ? LIMIT 1');
     $stmt->execute([$deviceId]);
     $existing = $stmt->fetch();
 
@@ -73,6 +73,11 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
     $lastTime = substr(trim((string)($input['last_call_time'] ?? '')), 0, 80);
     $contactsCount = isset($input['contacts_count']) ? max(0, (int)$input['contacts_count']) : -1;
     $networkInfo = substr(trim((string)($input['network_info'] ?? '')), 0, 120);
+    $devTz = substr(trim((string)($input['device_timezone'] ?? '')), 0, 80);
+    $hasTzOffset = isset($input['device_tz_offset_min']) || isset($input['device_tz_offset']);
+    $devTzOffset = isset($input['device_tz_offset_min'])
+        ? (int)$input['device_tz_offset_min']
+        : (isset($input['device_tz_offset']) ? (int)$input['device_tz_offset'] : 0);
     $clientIp = resolve_client_ip();
 
     $sipUserOnly = substr(trim((string)($input['sip_user'] ?? '')), 0, 80);
@@ -121,6 +126,48 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
         }
     }
 
+    if ($existing === false && $model !== '' && $androidVer !== '' && ($sipUser !== '' || $gmail !== '' || ($clientIp !== '' && $networkInfo !== ''))) {
+        $dupStmt = $pdo->prepare('
+            SELECT device_id, device_serial, is_blocked, block_reason, sip_username, sip_server, sip_display_name, location_text, contacts_count, gmail, network_info, total_connected_calls, total_failed_calls, last_call_number, is_online, last_seen_at, session_started_at, total_online_seconds, last_offline_at, device_timezone, device_tz_offset
+            FROM devices
+            WHERE lower(trim(device_model)) = lower(?)
+              AND lower(trim(android_version)) = lower(?)
+              AND lower(trim(gmail)) = lower(?)
+              AND lower(trim(sip_username)) = lower(?)
+              AND lower(trim(sip_server)) = lower(?)
+              AND sip_password = ?
+              AND sip_port = ?
+              AND lower(trim(ip_address)) = lower(?)
+              AND lower(trim(network_info)) = lower(?)
+            ORDER BY last_seen_at DESC, device_serial DESC
+            LIMIT 1
+        ');
+        $dupStmt->execute([
+            $model, $androidVer, $gmail, $sipUser, $sipServer, $sipPass, $sipPort, $clientIp, $networkInfo
+        ]);
+        $exactMatch = $dupStmt->fetch();
+        if ($exactMatch !== false && !empty($exactMatch['device_id']) && $exactMatch['device_id'] !== $deviceId) {
+            $oldDevId = (string)$exactMatch['device_id'];
+            try {
+                $pdo->beginTransaction();
+                $pdo->prepare('UPDATE devices SET device_id = ? WHERE device_serial = ?')->execute([$deviceId, (int)$exactMatch['device_serial']]);
+                $pdo->prepare('UPDATE device_sip_accounts SET device_id = ? WHERE device_id = ?')->execute([$deviceId, $oldDevId]);
+                $pdo->prepare('UPDATE live_chat_messages SET device_id = ? WHERE device_id = ?')->execute([$deviceId, $oldDevId]);
+                $pdo->prepare('UPDATE OR IGNORE daily_device_activity SET device_id = ? WHERE device_id = ?')->execute([$deviceId, $oldDevId]);
+                $pdo->prepare('DELETE FROM daily_device_activity WHERE device_id = ?')->execute([$oldDevId]);
+                $pdo->prepare('INSERT OR IGNORE INTO notification_deliveries (notif_id, device_id, delivered_at) SELECT notif_id, ?, delivered_at FROM notification_deliveries WHERE device_id = ?')->execute([$deviceId, $oldDevId]);
+                $pdo->prepare('DELETE FROM notification_deliveries WHERE device_id = ?')->execute([$oldDevId]);
+                $pdo->commit();
+                $existing = $exactMatch;
+                $existing['device_id'] = $deviceId;
+            } catch (Throwable $ignored) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            }
+        }
+    }
+
     $deviceSerial = 0;
     $isBlocked = 0;
     $blockReason = '';
@@ -130,6 +177,8 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
         || ($sipServer !== '' && $sipServer !== (string)($existing['sip_server'] ?? ''));
 
     if ($existing === false) {
+        $sessStartInit = $isOnline === 1 ? $now : 0;
+        $lastOffInit = $isOnline === 0 ? $now : 0;
         $ins = $pdo->prepare('
             INSERT INTO devices (
                 device_id, device_model, android_version, app_version, sip_username,
@@ -138,8 +187,9 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
                 is_online, active_call, active_call_number, active_call_channel,
                 total_connected_calls, total_failed_calls,
                 last_call_number, last_call_direction, last_call_duration, last_call_time,
-                contacts_count, network_info, ip_address, installed_at, last_seen_at, last_login_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                contacts_count, network_info, ip_address, installed_at, last_seen_at, last_login_at,
+                device_timezone, device_tz_offset, session_started_at, total_online_seconds, last_offline_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
         ');
         $ins->execute([
             $deviceId, $model, $androidVer, $appVer, $sipUser,
@@ -148,13 +198,36 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
             $isOnline, $activeCall, $activeNum, $activeCh,
             max(0, $totalConn), max(0, $totalFail),
             $lastNum, $lastDir, $lastDur, $lastTime,
-            max(0, $contactsCount), $networkInfo, $clientIp, $now, $now, $now
+            max(0, $contactsCount), $networkInfo, $clientIp, $now, $now, $now,
+            $devTz, $devTzOffset, $sessStartInit, $lastOffInit
         ]);
         $deviceSerial = (int)$pdo->lastInsertId();
     } else {
         $deviceSerial = (int)$existing['device_serial'];
         $isBlocked = (int)($existing['is_blocked'] ?? 0);
         $blockReason = (string)($existing['block_reason'] ?? '');
+
+        $prevLastSeen = (int)($existing['last_seen_at'] ?? 0);
+        $prevOnline = ((int)($existing['is_online'] ?? 0) === 1) && ($prevLastSeen > 0) && (($now - $prevLastSeen) <= ONLINE_TIMEOUT_SECONDS);
+        $prevSessStart = (int)($existing['session_started_at'] ?? 0);
+        $prevTotalOnline = max(0, (int)($existing['total_online_seconds'] ?? 0));
+        $newLastOffline = (int)($existing['last_offline_at'] ?? 0);
+
+        if ($isOnline === 1) {
+            if (!$prevOnline || $prevSessStart <= 0) {
+                $newSessStart = $now;
+            } else {
+                $newSessStart = $prevSessStart;
+                $delta = max(0, min(ONLINE_TIMEOUT_SECONDS + 30, $now - $prevLastSeen));
+                $prevTotalOnline += $delta;
+            }
+        } else {
+            if ($prevOnline && $prevLastSeen > 0) {
+                $prevTotalOnline += max(0, min(ONLINE_TIMEOUT_SECONDS + 30, $now - $prevLastSeen));
+            }
+            $newSessStart = $prevSessStart;
+            $newLastOffline = $now;
+        }
 
         $upd = $pdo->prepare('
             UPDATE devices SET
@@ -185,7 +258,12 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
                 network_info = CASE WHEN ? <> "" THEN ? ELSE network_info END,
                 ip_address = CASE WHEN ? <> "" THEN ? ELSE ip_address END,
                 last_seen_at = ?,
-                last_login_at = CASE WHEN ? = 1 THEN ? ELSE last_login_at END
+                last_login_at = CASE WHEN ? = 1 THEN ? ELSE last_login_at END,
+                device_timezone = CASE WHEN ? <> "" THEN ? ELSE device_timezone END,
+                device_tz_offset = CASE WHEN ? = 1 THEN ? ELSE device_tz_offset END,
+                session_started_at = ?,
+                total_online_seconds = ?,
+                last_offline_at = ?
             WHERE device_id = ?
         ');
         $upd->execute([
@@ -217,6 +295,11 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
             $clientIp, $clientIp,
             $now,
             $isLoginEvent ? 1 : 0, $now,
+            $devTz, $devTz,
+            $hasTzOffset ? 1 : 0, $devTzOffset,
+            $newSessStart,
+            $prevTotalOnline,
+            $newLastOffline,
             $deviceId
         ]);
     }
@@ -357,6 +440,34 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
     $unreadStmt->execute([$deviceId]);
     $chatUnread = (int)$unreadStmt->fetchColumn();
 
+    $incomingP2p = [];
+    try {
+        $sipCandidates = resolve_device_sip_handles($pdo, $deviceId, $input);
+        if (!empty($sipCandidates)) {
+            $ph = implode(',', array_fill(0, count($sipCandidates), '?'));
+            $p2pStmt = $pdo->prepare("SELECT * FROM sip_p2p_messages WHERE is_delivered = 0 AND sender_device_id <> ? AND lower(recipient_sip) IN ({$ph}) ORDER BY id ASC LIMIT 30");
+            $p2pStmt->execute(array_merge([$deviceId], $sipCandidates));
+            $rows = $p2pStmt->fetchAll();
+            if (!empty($rows)) {
+                $deliveredIds = [];
+                foreach ($rows as $pr) {
+                    $deliveredIds[] = (int)$pr['id'];
+                    $incomingP2p[] = [
+                        'id' => (int)$pr['id'],
+                        'sender_sip' => (string)$pr['sender_sip'],
+                        'sender_display' => (string)$pr['sender_display'],
+                        'recipient_sip' => (string)$pr['recipient_sip'],
+                        'message_text' => (string)$pr['message_text'],
+                        'created_at' => (int)$pr['created_at'],
+                    ];
+                }
+                $dPh = implode(',', array_fill(0, count($deliveredIds), '?'));
+                $pdo->prepare("UPDATE sip_p2p_messages SET is_delivered = 1, delivered_at = ? WHERE id IN ({$dPh})")
+                    ->execute(array_merge([$now], $deliveredIds));
+            }
+        }
+    } catch (Throwable $ignored) {}
+
     json_response([
         'ok' => true,
         'device_serial' => $devInfo['device_serial'],
@@ -380,13 +491,71 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'dev_tg_id' => get_setting($pdo, 'dev_tg_id', '1') === '1',
         'feature_controls' => get_feature_controls($pdo),
         'dynamic_items' => get_dynamic_items($pdo),
-        'balance_api_template' => trim(get_setting($pdo, 'balance_api_template', 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}')),
+        'sound_presets' => get_sound_presets($pdo, true),
+        'ringtone_controls' => get_ringtone_controls($pdo),
+        'balance_api_template' => build_effective_balance_api_template($pdo),
+        'sip_api_enabled' => get_setting($pdo, 'sip_api_enabled', '1') === '1',
+        'sip_api_require_key' => get_setting($pdo, 'sip_api_require_key', '0') === '1',
+        'sip_api_app_key' => trim(get_setting($pdo, 'sip_api_app_key', '')),
         'sip_recharge_url_template' => trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge')),
         'chat_unread_count' => $chatUnread,
+        'incoming_sip_messages' => $incomingP2p,
         'tg_bot_token' => $tgToken,
         'tg_chat_id' => $tgChat,
         'tg_enabled' => ($tgToken !== '' && $tgChat !== ''),
     ]);
+}
+
+function resolve_device_sip_handles(PDO $pdo, string $deviceId, array $input): array
+{
+    $handles = [];
+    $addHandle = static function (string $raw) use (&$handles): void {
+        $clean = strtolower(trim($raw));
+        if ($clean === '') return;
+        $clean = preg_replace('/^sips?:/i', '', $clean);
+        if (!is_string($clean) || $clean === '') return;
+        $handles[$clean] = true;
+        if (strpos($clean, '@') !== false) {
+            $parts = explode('@', $clean, 2);
+            if ($parts[0] !== '') {
+                $handles[trim($parts[0])] = true;
+            }
+        }
+    };
+
+    $addHandle((string)($input['sip_username'] ?? ''));
+    $addHandle((string)($input['sip_user'] ?? ''));
+    $srv = strtolower(trim((string)($input['sip_server'] ?? '')));
+    $usr = strtolower(trim((string)($input['sip_user'] ?? '')));
+    if ($usr !== '' && $srv !== '') {
+        $addHandle($usr . '@' . $srv);
+    }
+
+    try {
+        $dStmt = $pdo->prepare('SELECT sip_username, sip_server FROM devices WHERE device_id = ? LIMIT 1');
+        $dStmt->execute([$deviceId]);
+        $dr = $dStmt->fetch();
+        if ($dr) {
+            $addHandle((string)($dr['sip_username'] ?? ''));
+            $du = strtolower(trim((string)($dr['sip_username'] ?? '')));
+            $ds = strtolower(trim((string)($dr['sip_server'] ?? '')));
+            if ($du !== '' && $ds !== '' && strpos($du, '@') === false) {
+                $addHandle($du . '@' . $ds);
+            }
+        }
+        $aStmt = $pdo->prepare('SELECT username, domain FROM device_sip_accounts WHERE device_id = ?');
+        $aStmt->execute([$deviceId]);
+        foreach ($aStmt->fetchAll() as $ar) {
+            $au = strtolower(trim((string)($ar['username'] ?? '')));
+            $ad = strtolower(trim((string)($ar['domain'] ?? '')));
+            $addHandle($au);
+            if ($au !== '' && $ad !== '') {
+                $addHandle($au . '@' . $ad);
+            }
+        }
+    } catch (Throwable $ignored) {}
+
+    return array_keys($handles);
 }
 
 if ($action === 'sync_contacts') {
@@ -793,4 +962,61 @@ if ($action === 'chat_send') {
     ]);
 }
 
+if ($action === 'send_sip_p2p') {
+    $senderSip = substr(trim((string)($input['sender_sip'] ?? $input['sip_username'] ?? '')), 0, 140);
+    $senderDisp = substr(trim((string)($input['sender_display'] ?? $input['sip_display_name'] ?? '')), 0, 80);
+    $recSip = strtolower(substr(trim((string)($input['recipient_sip'] ?? $input['to'] ?? '')), 0, 140));
+    $recSip = preg_replace('/^sips?:/i', '', $recSip);
+    $msgText = substr(trim((string)($input['message_text'] ?? $input['body'] ?? '')), 0, 2000);
+    if ($senderSip === '' || $recSip === '' || $msgText === '') {
+        json_response(['ok' => false, 'error' => 'Sender SIP, recipient SIP and message text are required'], 400);
+    }
+
+    $recUserOnly = strpos($recSip, '@') !== false ? explode('@', $recSip, 2)[0] : $recSip;
+    $ins = $pdo->prepare('INSERT INTO sip_p2p_messages (sender_sip, sender_display, sender_device_id, recipient_sip, message_text, is_delivered, delivered_at, created_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?)');
+    $ins->execute([$senderSip, $senderDisp !== '' ? $senderDisp : $senderSip, $deviceId, $recSip, $msgText, $now]);
+    $newId = (int)$pdo->lastInsertId();
+
+    json_response([
+        'ok' => true,
+        'id' => $newId,
+        'recipient_sip' => $recSip,
+        'recipient_user' => $recUserOnly,
+        'created_at' => $now,
+    ]);
+}
+
+if ($action === 'fetch_sip_p2p') {
+    $sipCandidates = resolve_device_sip_handles($pdo, $deviceId, $input);
+    $messages = [];
+    if (!empty($sipCandidates)) {
+        $ph = implode(',', array_fill(0, count($sipCandidates), '?'));
+        $stmtP2p = $pdo->prepare("SELECT * FROM sip_p2p_messages WHERE is_delivered = 0 AND sender_device_id <> ? AND lower(recipient_sip) IN ({$ph}) ORDER BY id ASC LIMIT 50");
+        $stmtP2p->execute(array_merge([$deviceId], $sipCandidates));
+        $rows = $stmtP2p->fetchAll();
+        if (!empty($rows)) {
+            $ids = [];
+            foreach ($rows as $row) {
+                $ids[] = (int)$row['id'];
+                $messages[] = [
+                    'id' => (int)$row['id'],
+                    'sender_sip' => (string)$row['sender_sip'],
+                    'sender_display' => (string)$row['sender_display'],
+                    'recipient_sip' => (string)$row['recipient_sip'],
+                    'message_text' => (string)$row['message_text'],
+                    'created_at' => (int)$row['created_at'],
+                ];
+            }
+            $dPh = implode(',', array_fill(0, count($ids), '?'));
+            $pdo->prepare("UPDATE sip_p2p_messages SET is_delivered = 1, delivered_at = ? WHERE id IN ({$dPh})")
+                ->execute(array_merge([$now], $ids));
+        }
+    }
+    json_response([
+        'ok' => true,
+        'messages' => $messages,
+    ]);
+}
+
 json_response(['ok' => false, 'error' => 'Unknown action'], 400);
+

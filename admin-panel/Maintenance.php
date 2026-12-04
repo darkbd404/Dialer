@@ -29,7 +29,10 @@ $devTgId = get_setting($pdo, 'dev_tg_id', '1') === '1';
 
 $featureControls = get_feature_controls($pdo);
 $dynamicItems = get_dynamic_items($pdo);
-$balanceApiTemplate = trim(get_setting($pdo, 'balance_api_template', 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}'));
+$balanceApiTemplate = build_effective_balance_api_template($pdo);
+$sipApiEnabled = get_setting($pdo, 'sip_api_enabled', '1') === '1';
+$sipApiRequireKey = get_setting($pdo, 'sip_api_require_key', '0') === '1';
+$sipApiAppKey = trim(get_setting($pdo, 'sip_api_app_key', ''));
 $sipRechargeUrlTemplate = trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge'));
 
 if (wants_json_response()) {
@@ -57,7 +60,12 @@ if (wants_json_response()) {
         'dev_tg_id' => $devTgId,
         'feature_controls' => $featureControls,
         'dynamic_items' => $dynamicItems,
+        'sound_presets' => get_sound_presets($pdo, true),
+        'ringtone_controls' => get_ringtone_controls($pdo),
         'balance_api_template' => $balanceApiTemplate,
+        'sip_api_enabled' => $sipApiEnabled,
+        'sip_api_require_key' => $sipApiRequireKey,
+        'sip_api_app_key' => $sipApiAppKey,
         'sip_recharge_url_template' => $sipRechargeUrlTemplate,
         'updated_at' => time(),
     ]);

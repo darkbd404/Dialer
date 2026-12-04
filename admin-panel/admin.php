@@ -50,6 +50,7 @@ function icon_svg(string $name, int $size = 18): string
         'key' => '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
         'sparkles' => '<path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/>',
         'home' => '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+        'music' => '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
     ];
     $body = $paths[$name] ?? $paths['grid'];
     return '<svg width="' . $s . '" height="' . $s . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . $body . '</svg>';
@@ -274,6 +275,102 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare('DELETE FROM app_dynamic_items WHERE id = ?')->execute([$itemId]);
                 $flash = 'Dynamic app item deleted.';
             }
+        } elseif ($act === 'save_ringtone_controls') {
+            $adminLocked = !empty($_POST['ringtone_admin_locked']) ? '1' : '0';
+            $maintMode = !empty($_POST['ringtone_maint_mode']) ? '1' : '0';
+            $maintMsg = substr(trim((string)($_POST['ringtone_maint_msg'] ?? '')), 0, 280);
+            $defRing = preg_replace('/[^a-zA-Z0-9_]/', '', trim((string)($_POST['default_ringtone_code'] ?? 'synth_classic'))) ?: 'synth_classic';
+            $defNotif = preg_replace('/[^a-zA-Z0-9_]/', '', trim((string)($_POST['default_notif_code'] ?? 'synth_chime'))) ?: 'synth_chime';
+            set_setting($pdo, 'ringtone_admin_locked', $adminLocked);
+            set_setting($pdo, 'ringtone_maint_mode', $maintMode);
+            set_setting($pdo, 'ringtone_maint_msg', $maintMsg !== '' ? $maintMsg : 'Notification & Ringtone customization is temporarily under admin maintenance.');
+            set_setting($pdo, 'default_ringtone_code', $defRing);
+            set_setting($pdo, 'default_notif_code', $defNotif);
+            $flash = 'Notification & Ringtone maintenance and default controls saved & synced!';
+        } elseif ($act === 'save_sound_preset') {
+            $presetId = max(0, (int)($_POST['preset_id'] ?? 0));
+            $sTitle = substr(trim((string)($_POST['sound_title'] ?? '')), 0, 80);
+            $sTypeRaw = trim((string)($_POST['sound_type'] ?? 'both'));
+            $sType = in_array($sTypeRaw, ['ringtone', 'notification', 'both'], true) ? $sTypeRaw : 'both';
+            $sSourceRaw = trim((string)($_POST['source_type'] ?? 'synth'));
+            $sSource = in_array($sSourceRaw, ['synth', 'url'], true) ? $sSourceRaw : 'synth';
+            $sCode = preg_replace('/[^a-zA-Z0-9_]/', '', trim((string)($_POST['preset_code'] ?? 'synth_classic'))) ?: 'synth_classic';
+            $sUrl = trim((string)($_POST['sound_url'] ?? ''));
+            $sEnabled = !empty($_POST['sound_enabled']) ? 1 : 0;
+            $sDefault = !empty($_POST['sound_default']) ? 1 : 0;
+
+            if ($sTitle === '') {
+                $flash = 'Sound title is required.';
+                $flashType = 'err';
+            } elseif ($sSource === 'url' && sanitize_http_url($sUrl) === '') {
+                $flash = 'Please enter a valid http:// or https:// audio URL (.mp3, .ogg, .wav).';
+                $flashType = 'err';
+            } else {
+                if ($sSource === 'url') {
+                    $sUrl = sanitize_http_url($sUrl);
+                    $sCode = 'url_' . substr(md5($sUrl . '|' . $sTitle), 0, 10);
+                } else {
+                    $sUrl = '';
+                }
+                $nowTs = time();
+                if ($presetId > 0) {
+                    $pdo->prepare('
+                        UPDATE sound_presets SET
+                            title = ?, sound_type = ?, source_type = ?, preset_code = ?, sound_url = ?,
+                            is_enabled = ?, is_default = ?, updated_at = ?
+                        WHERE id = ?
+                    ')->execute([$sTitle, $sType, $sSource, $sCode, $sUrl, $sEnabled, $sDefault, $nowTs, $presetId]);
+                    $flash = "Updated sound preset \"{$sTitle}\".";
+                } else {
+                    $pdo->prepare('
+                        INSERT INTO sound_presets (title, sound_type, source_type, preset_code, sound_url, is_enabled, is_default, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ')->execute([$sTitle, $sType, $sSource, $sCode, $sUrl, $sEnabled, $sDefault, $nowTs, $nowTs]);
+                    $flash = "Added sound preset \"{$sTitle}\" (synced to user apps).";
+                }
+                if ($sDefault === 1) {
+                    if ($sType === 'ringtone' || $sType === 'both') {
+                        set_setting($pdo, 'default_ringtone_code', $sCode);
+                    }
+                    if ($sType === 'notification' || $sType === 'both') {
+                        set_setting($pdo, 'default_notif_code', $sCode);
+                    }
+                }
+            }
+        } elseif ($act === 'toggle_sound_preset') {
+            $presetId = max(0, (int)($_POST['preset_id'] ?? 0));
+            $field = (string)($_POST['field'] ?? 'enabled');
+            $val = !empty($_POST['val']) ? 1 : 0;
+            if ($presetId > 0) {
+                $rowS = $pdo->prepare('SELECT * FROM sound_presets WHERE id = ? LIMIT 1');
+                $rowS->execute([$presetId]);
+                $sRow = $rowS->fetch();
+                if ($sRow) {
+                    if ($field === 'default') {
+                        $sType = (string)($sRow['sound_type'] ?? 'both');
+                        $sCode = (string)($sRow['preset_code'] ?? 'synth_classic');
+                        $pdo->prepare('UPDATE sound_presets SET is_default = ?, updated_at = ? WHERE id = ?')->execute([$val, time(), $presetId]);
+                        if ($val === 1) {
+                            if ($sType === 'ringtone' || $sType === 'both') {
+                                set_setting($pdo, 'default_ringtone_code', $sCode);
+                            }
+                            if ($sType === 'notification' || $sType === 'both') {
+                                set_setting($pdo, 'default_notif_code', $sCode);
+                            }
+                        }
+                        $flash = 'Default sound updated and synced.';
+                    } else {
+                        $pdo->prepare('UPDATE sound_presets SET is_enabled = ?, updated_at = ? WHERE id = ?')->execute([$val, time(), $presetId]);
+                        $flash = $val ? 'Sound preset enabled.' : 'Sound preset disabled.';
+                    }
+                }
+            }
+        } elseif ($act === 'delete_sound_preset') {
+            $presetId = max(0, (int)($_POST['preset_id'] ?? 0));
+            if ($presetId > 0) {
+                $pdo->prepare('DELETE FROM sound_presets WHERE id = ?')->execute([$presetId]);
+                $flash = 'Sound preset deleted.';
+            }
         } elseif ($act === 'toggle_device_block') {
             $targetDev = trim((string)($_POST['target_device_id'] ?? ''));
             $blockVal = !empty($_POST['block_state']) ? 1 : 0;
@@ -346,7 +443,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'message' => $saved ? format_chat_row($saved, true) : null,
                     ]);
                 }
-                header('Location: admin.php?chat_device=' . rawurlencode($targetDev) . '#livechat');
+                header('Location: admin.php');
                 exit;
             }
         } elseif ($act === 'chat_clear_device') {
@@ -362,7 +459,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($isAjax) {
                     json_response(['ok' => true]);
                 }
-                header('Location: admin.php?chat_device=' . rawurlencode($targetDev) . '#livechat');
+                header('Location: admin.php');
                 exit;
             }
         } elseif ($act === 'send_notification') {
@@ -478,6 +575,158 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 json_response(['ok' => true, 'admin_seen_serial' => $maxSer]);
             }
             $flash = 'All new device notifications marked as seen.';
+        } elseif ($act === 'save_api_master') {
+            $apiEnabled = !empty($_POST['sip_api_enabled']) ? '1' : '0';
+            $requireKey = !empty($_POST['sip_api_require_key']) ? '1' : '0';
+            $globalLimit = min(1000000, max(0, (int)($_POST['sip_api_global_limit'] ?? 0)));
+            $appKey = preg_replace('/[^a-zA-Z0-9._-]/', '', substr(trim((string)($_POST['sip_api_app_key'] ?? '')), 0, 64));
+            $balTpl = trim((string)($_POST['balance_api_template'] ?? ''));
+
+            set_setting($pdo, 'sip_api_enabled', $apiEnabled);
+            set_setting($pdo, 'sip_api_require_key', $requireKey);
+            set_setting($pdo, 'sip_api_global_limit', (string)$globalLimit);
+            set_setting($pdo, 'sip_api_app_key', $appKey);
+            if ($balTpl !== '') {
+                set_setting($pdo, 'balance_api_template', $balTpl);
+            }
+            if (!empty($_POST['reset_global_used'])) {
+                set_setting($pdo, 'sip_api_global_used', '0');
+            }
+            $flash = 'Balance API master controls saved & synced live to all apps!';
+        } elseif ($act === 'save_api_key') {
+            $keyId = max(0, (int)($_POST['key_id'] ?? 0));
+            $label = substr(trim((string)($_POST['key_label'] ?? 'App Client')), 0, 80) ?: 'App Client';
+            $rawKey = preg_replace('/[^a-zA-Z0-9._-]/', '', substr(trim((string)($_POST['api_key'] ?? '')), 0, 64));
+            if ($rawKey === '' && $keyId === 0) {
+                $rawKey = 'sk_live_' . bin2hex(random_bytes(8));
+            }
+            $reqLimit = min(1000000, max(0, (int)($_POST['request_limit'] ?? 0)));
+            $isEnabled = !empty($_POST['is_enabled']) ? 1 : 0;
+            $resetUsed = !empty($_POST['reset_used']);
+
+            if ($rawKey === '') {
+                $flash = 'API Key cannot be empty.';
+                $flashType = 'err';
+            } else {
+                try {
+                    if ($keyId > 0) {
+                        if ($resetUsed) {
+                            $pdo->prepare('UPDATE sip_api_keys SET label = ?, api_key = ?, request_limit = ?, is_enabled = ?, used_count = 0 WHERE id = ?')
+                                ->execute([$label, $rawKey, $reqLimit, $isEnabled, $keyId]);
+                        } else {
+                            $pdo->prepare('UPDATE sip_api_keys SET label = ?, api_key = ?, request_limit = ?, is_enabled = ? WHERE id = ?')
+                                ->execute([$label, $rawKey, $reqLimit, $isEnabled, $keyId]);
+                        }
+                        $flash = "Updated API Key \"{$label}\".";
+                    } else {
+                        $pdo->prepare('INSERT INTO sip_api_keys (label, api_key, is_enabled, request_limit, used_count, last_used_at, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)')
+                            ->execute([$label, $rawKey, $isEnabled, $reqLimit, time()]);
+                        if (!empty($_POST['assign_to_app'])) {
+                            set_setting($pdo, 'sip_api_app_key', $rawKey);
+                        }
+                        $flash = "Created API Key \"{$label}\" ({$rawKey}) with limit " . ($reqLimit > 0 ? number_format($reqLimit) : 'Unlimited') . '.';
+                    }
+                } catch (Throwable $e) {
+                    $flash = 'API Key already exists or could not be saved.';
+                    $flashType = 'err';
+                }
+            }
+        } elseif ($act === 'update_api_key_quota') {
+            $keyId = max(0, (int)($_POST['key_id'] ?? 0));
+            $reqLimit = min(1000000, max(0, (int)($_POST['request_limit'] ?? 0)));
+            if ($keyId > 0) {
+                if (!empty($_POST['reset_used'])) {
+                    $pdo->prepare('UPDATE sip_api_keys SET request_limit = ?, used_count = 0 WHERE id = ?')->execute([$reqLimit, $keyId]);
+                    $flash = 'API Key limit updated & usage counter reset to 0.';
+                } else {
+                    $pdo->prepare('UPDATE sip_api_keys SET request_limit = ? WHERE id = ?')->execute([$reqLimit, $keyId]);
+                    $flash = 'API Key request limit updated live to ' . ($reqLimit > 0 ? number_format($reqLimit) : 'Unlimited') . '.';
+                }
+            }
+        } elseif ($act === 'toggle_api_key') {
+            $keyId = max(0, (int)($_POST['key_id'] ?? 0));
+            $nextState = !empty($_POST['val']) ? 1 : 0;
+            if ($keyId > 0) {
+                $pdo->prepare('UPDATE sip_api_keys SET is_enabled = ? WHERE id = ?')->execute([$nextState, $keyId]);
+                $flash = $nextState === 1 ? 'API Key turned ON.' : 'API Key turned OFF.';
+            }
+        } elseif ($act === 'delete_api_key') {
+            $keyId = max(0, (int)($_POST['key_id'] ?? 0));
+            if ($keyId > 0) {
+                $rowStmt = $pdo->prepare('SELECT api_key FROM sip_api_keys WHERE id = ? LIMIT 1');
+                $rowStmt->execute([$keyId]);
+                $oldKey = (string)($rowStmt->fetchColumn() ?: '');
+                $pdo->prepare('DELETE FROM sip_api_keys WHERE id = ?')->execute([$keyId]);
+                if ($oldKey !== '' && get_setting($pdo, 'sip_api_app_key', '') === $oldKey) {
+                    set_setting($pdo, 'sip_api_app_key', '');
+                }
+                $flash = 'API Key deleted.';
+            }
+        } elseif ($act === 'set_app_sync_key') {
+            $syncKey = preg_replace('/[^a-zA-Z0-9._-]/', '', substr(trim((string)($_POST['sync_api_key'] ?? '')), 0, 64));
+            set_setting($pdo, 'sip_api_app_key', $syncKey);
+            $flash = $syncKey !== ''
+                ? "Live App Balance API Key synced ({$syncKey}) — user apps update automatically!"
+                : 'Cleared live App Sync Key.';
+        } elseif ($act === 'clean_duplicate_devices') {
+            $allRaw = $pdo->query('SELECT * FROM devices ORDER BY last_seen_at DESC, device_serial DESC')->fetchAll();
+            $groups = [];
+            foreach ($allRaw as $dRow) {
+                $sig = compute_device_exact_signature($dRow);
+                $groups[$sig][] = $dRow;
+            }
+            $cutoffDup = time() - ONLINE_TIMEOUT_SECONDS;
+            $cleanedCount = 0;
+            try {
+                $pdo->beginTransaction();
+                foreach ($groups as $gRows) {
+                    if (count($gRows) <= 1) continue;
+                    usort($gRows, static function (array $a, array $b) use ($cutoffDup): int {
+                        $aOn = ((int)($a['is_online'] ?? 0) === 1 && (int)($a['last_seen_at'] ?? 0) >= $cutoffDup) ? 1 : 0;
+                        $bOn = ((int)($b['is_online'] ?? 0) === 1 && (int)($b['last_seen_at'] ?? 0) >= $cutoffDup) ? 1 : 0;
+                        if ($aOn !== $bOn) return $bOn <=> $aOn;
+                        if ((int)$a['last_seen_at'] !== (int)$b['last_seen_at']) return (int)$b['last_seen_at'] <=> (int)$a['last_seen_at'];
+                        return (int)$b['device_serial'] <=> (int)$a['device_serial'];
+                    });
+                    $keep = $gRows[0];
+                    $keepId = (string)$keep['device_id'];
+                    $maxConn = (int)($keep['total_connected_calls'] ?? 0);
+                    $maxFail = (int)($keep['total_failed_calls'] ?? 0);
+                    $minInst = (int)($keep['installed_at'] ?? 0);
+                    $anyBlocked = (int)($keep['is_blocked'] ?? 0);
+                    for ($idx = 1; $idx < count($gRows); $idx++) {
+                        $dup = $gRows[$idx];
+                        $dupId = (string)$dup['device_id'];
+                        $dupSer = (int)$dup['device_serial'];
+                        $maxConn = max($maxConn, (int)($dup['total_connected_calls'] ?? 0));
+                        $maxFail = max($maxFail, (int)($dup['total_failed_calls'] ?? 0));
+                        if ((int)($dup['installed_at'] ?? 0) > 0 && ($minInst === 0 || (int)$dup['installed_at'] < $minInst)) {
+                            $minInst = (int)$dup['installed_at'];
+                        }
+                        if ((int)($dup['is_blocked'] ?? 0) === 1) $anyBlocked = 1;
+                        if ($dupId !== '' && $dupId !== $keepId) {
+                            $pdo->prepare('UPDATE live_chat_messages SET device_id = ? WHERE device_id = ?')->execute([$keepId, $dupId]);
+                            $pdo->prepare('UPDATE OR IGNORE daily_device_activity SET device_id = ? WHERE device_id = ?')->execute([$keepId, $dupId]);
+                            $pdo->prepare('DELETE FROM daily_device_activity WHERE device_id = ?')->execute([$dupId]);
+                            $pdo->prepare('INSERT OR IGNORE INTO notification_deliveries (notif_id, device_id, delivered_at) SELECT notif_id, ?, delivered_at FROM notification_deliveries WHERE device_id = ?')->execute([$keepId, $dupId]);
+                            $pdo->prepare('DELETE FROM notification_deliveries WHERE device_id = ?')->execute([$dupId]);
+                            $pdo->prepare('DELETE FROM device_sip_accounts WHERE device_id = ?')->execute([$dupId]);
+                        }
+                        $pdo->prepare('DELETE FROM devices WHERE device_serial = ?')->execute([$dupSer]);
+                        $cleanedCount++;
+                    }
+                    $pdo->prepare('UPDATE devices SET total_connected_calls = ?, total_failed_calls = ?, installed_at = ?, is_blocked = ? WHERE device_serial = ?')
+                        ->execute([$maxConn, $maxFail, $minInst > 0 ? $minInst : (int)$keep['installed_at'], $anyBlocked, (int)$keep['device_serial']]);
+                }
+                $pdo->commit();
+                $flash = $cleanedCount > 0
+                    ? "Cleaned {$cleanedCount} 100% exact duplicate device records from database!"
+                    : 'No 100% exact duplicate device records found.';
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                $flash = 'Failed to clean duplicate devices.';
+                $flashType = 'err';
+            }
         }
     }
 }
@@ -682,6 +931,8 @@ function build_devices_inspector_map(PDO $pdo, array $devicesRows, int $cutoff):
         $sipUserOnly = strpos($sipRawUser, '@') !== false ? explode('@', $sipRawUser, 2)[0] : $sipRawUser;
         $perms = build_device_permissions_flags($dRow);
 
+        $sessStats = compute_device_session_stats($dRow, time(), $cutoff);
+
         $map[$did] = [
             'device_id' => $did,
             'device_serial' => (int)$dRow['device_serial'],
@@ -699,13 +950,27 @@ function build_devices_inspector_map(PDO $pdo, array $devicesRows, int $cutoff):
             'sip_port' => (int)($dRow['sip_port'] ?: 5060),
             'sip_transport' => (string)($dRow['sip_transport'] ?: 'UDP'),
             'sip_balance' => (string)($dRow['sip_balance'] ?: '—'),
-            'is_online' => ((int)$dRow['is_online'] === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
+            'is_online' => $sessStats['is_online'],
             'last_seen_at' => (int)$dRow['last_seen_at'],
-            'last_seen_human' => (int)$dRow['last_seen_at'] > 0 ? date('d M Y, h:i:s A', (int)$dRow['last_seen_at']) : 'Never',
+            'last_seen_human' => $sessStats['bd_last_seen_human'],
+            'bd_now_human' => $sessStats['bd_now_human'],
+            'bd_last_seen_human' => $sessStats['bd_last_seen_human'],
+            'bd_session_start_human' => $sessStats['bd_session_start_human'],
+            'bd_last_offline_human' => $sessStats['bd_last_offline_human'],
+            'device_timezone' => $sessStats['device_timezone'],
+            'device_tz_offset' => $sessStats['device_tz_offset'],
+            'device_tz_offset_label' => $sessStats['device_tz_offset_label'],
+            'device_local_now_human' => $sessStats['device_local_now_human'],
+            'device_local_last_seen_human' => $sessStats['device_local_last_seen_human'],
+            'session_started_at' => $sessStats['session_started_at'],
+            'current_session_seconds' => $sessStats['current_session_seconds'],
+            'current_session_human' => $sessStats['current_session_human'],
+            'total_online_seconds' => $sessStats['total_online_seconds'],
+            'total_online_human' => $sessStats['total_online_human'],
             'installed_at' => $instTs,
             'installed_date' => $instTs > 0 ? date('Y-m-d', $instTs) : '',
-            'registered_at_human' => $instTs > 0 ? date('d M Y, h:i:s A', $instTs) : '—',
-            'last_login_human' => $lastLoginTs > 0 ? date('d M Y, h:i:s A', $lastLoginTs) : ((int)$dRow['last_seen_at'] > 0 ? date('d M Y, h:i:s A', (int)$dRow['last_seen_at']) : '—'),
+            'registered_at_human' => $instTs > 0 ? format_bd_time($instTs) : '—',
+            'last_login_human' => $lastLoginTs > 0 ? format_bd_time($lastLoginTs) : ((int)$dRow['last_seen_at'] > 0 ? format_bd_time((int)$dRow['last_seen_at']) : '—'),
             'active_call' => ((int)($dRow['active_call'] ?? 0) === 1 && (int)$dRow['last_seen_at'] >= $cutoff),
             'active_call_number' => (string)($dRow['active_call_number'] ?? ''),
             'active_call_channel' => (string)($dRow['active_call_channel'] ?? ''),
@@ -726,7 +991,9 @@ function build_devices_inspector_map(PDO $pdo, array $devicesRows, int $cutoff):
 if ($isAuthed && isset($_GET['ajax']) && $_GET['ajax'] === 'live_state') {
     $now = time();
     $cutoff = $now - ONLINE_TIMEOUT_SECONDS;
-    $devicesRows = $pdo->query('SELECT * FROM devices ORDER BY device_serial ASC')->fetchAll();
+    $rawDevicesRows = $pdo->query('SELECT * FROM devices ORDER BY device_serial ASC')->fetchAll();
+    $hiddenDuplicatesAjax = 0;
+    $devicesRows = deduplicate_devices_rows($rawDevicesRows, $cutoff, $hiddenDuplicatesAjax);
 
     $onlineCnt = 0;
     $activeCallCnt = 0;
@@ -866,7 +1133,9 @@ if ($isAuthed && isset($_GET['ajax']) && $_GET['ajax'] === 'live_state') {
     json_response([
         'ok' => true,
         'server_time' => $now,
+        'bd_server_time_human' => format_bd_time($now),
         'total_devices' => count($devicesRows),
+        'hidden_duplicates_count' => $hiddenDuplicatesAjax,
         'online_devices' => $onlineCnt,
         'offline_devices' => $offlineCntAjax,
         'sip_logged_in_devices' => $sipLoggedInCntAjax,
@@ -927,7 +1196,7 @@ if ($isAuthed && isset($_GET['ajax']) && $_GET['ajax'] === 'live_state') {
     --gmail: #ea4335;
 }
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; max-width: 100%; overflow-x: clip; }
 body {
     margin: 0;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
@@ -935,6 +1204,8 @@ body {
     color: var(--text);
     line-height: 1.45;
     min-height: 100vh;
+    max-width: 100%;
+    overflow-x: clip;
 }
 
 /* Keyframes & Premium Micro-Animations */
@@ -1984,6 +2255,68 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
     gap: 8px;
     align-items: center;
 }
+.card, .info-tile, .ins-cell, .fc-card, .launcher-card, .kpi-tile, .chat-main, .chat-sidebar {
+    min-width: 0;
+    max-width: 100%;
+}
+.mono, .ins-cell-val {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+.quota-bar {
+    height: 7px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    overflow: hidden;
+    margin: 7px 0 4px;
+}
+.quota-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--blue), var(--cyan));
+    transition: width 0.3s ease;
+}
+.form-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.form-3col { display: grid; grid-template-columns: 1fr 1fr 90px; gap: 10px; }
+
+/* Mobile View Default (Desktop Mode OFF unless explicitly toggled ON) */
+body:not(.desktop-mode) .appbar { padding: 8px 10px; }
+body:not(.desktop-mode) .appbar-inner { max-width: 540px; gap: 8px; }
+body:not(.desktop-mode) .brand-avatar { width: 38px; height: 38px; }
+body:not(.desktop-mode) .brand-title { font-size: 14.5px; }
+body:not(.desktop-mode) .brand-sub { display: none; }
+body:not(.desktop-mode) .live-clock-pill { font-size: 10.5px; padding: 4px 8px; }
+body:not(.desktop-mode) .appbar-actions { gap: 5px; }
+body:not(.desktop-mode) .shell { max-width: 540px; margin: 10px auto; padding: 0 10px 72px; }
+body:not(.desktop-mode) .launcher-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+body:not(.desktop-mode) .launcher-card { padding: 14px 10px 12px; border-radius: 20px; }
+body:not(.desktop-mode) .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+body:not(.desktop-mode) .kpi-tile { padding: 12px; border-radius: 18px; }
+body:not(.desktop-mode) .kpi-num { font-size: 22px; }
+body:not(.desktop-mode) .grid-2,
+body:not(.desktop-mode) .grid-3,
+body:not(.desktop-mode) .devices-grid,
+body:not(.desktop-mode) .sip-card-grid,
+body:not(.desktop-mode) .daily-card-grid,
+body:not(.desktop-mode) .reports-grid,
+body:not(.desktop-mode) .messenger-wrap,
+body:not(.desktop-mode) .ins-grid {
+    grid-template-columns: 1fr;
+}
+body:not(.desktop-mode) .admin-msg-hero { padding: 14px 15px; border-radius: 20px; }
+body:not(.desktop-mode) .card { padding: 14px; border-radius: 20px; }
+body:not(.desktop-mode) .filter-bar input,
+body:not(.desktop-mode) .filter-bar select,
+body:not(.desktop-mode) #devicesSearchInput {
+    min-width: 0;
+    width: 100% !important;
+    flex: 1 1 100%;
+}
+body:not(.desktop-mode) .module-back-bar { top: 56px; padding: 8px 10px; border-radius: 16px; }
+body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
+@media (max-width: 460px) {
+    .form-2col, .form-3col { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
@@ -2001,13 +2334,14 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
             </div>
         </div>
         <div class="appbar-actions">
-            <span class="live-clock-pill" id="headerClock"><?= icon_svg('clock', 14) ?> <span><?= date('d M Y • h:i:s A') ?></span></span>
+            <span class="live-clock-pill" id="headerClock"><?= icon_svg('clock', 14) ?> <span>BD: <?= h(format_bd_time(time())) ?></span></span>
             <?php if ($isAuthed): ?>
                 <button type="button" id="topBellBtn" class="nav-bell-btn" onclick="selectModule('daily')" title="New Device &amp; Alerts">
                     <?= icon_svg('bell', 18) ?>
                     <span id="topBellBadge" class="nav-bell-badge hidden">0</span>
                 </button>
                 <button type="button" class="btn btn-soft btn-sm" onclick="selectModule('home')"><?= icon_svg('home', 14) ?> Grid Hub</button>
+                <button type="button" id="desktopModeToggle" class="btn btn-outline btn-sm" onclick="toggleDesktopMode()">Desktop: OFF</button>
                 <button type="button" id="autoRefreshToggle" class="btn btn-outline btn-sm" onclick="toggleAutoRefresh()"><?= icon_svg('refresh', 14) ?> Live Poll: ON</button>
                 <form method="post" style="margin:0;">
                     <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
@@ -2062,19 +2396,31 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         $now = time();
         $cutoff = $now - ONLINE_TIMEOUT_SECONDS;
 
-        $totalDevices = (int)$pdo->query('SELECT COUNT(*) FROM devices')->fetchColumn();
-        $stmtOnline = $pdo->prepare('SELECT COUNT(*) FROM devices WHERE is_online = 1 AND last_seen_at >= ?');
-        $stmtOnline->execute([$cutoff]);
-        $onlineDevices = (int)$stmtOnline->fetchColumn();
+        // Deduplicate 100%-identical devices before computing KPIs & rendering cards
+        $rawDevices = $pdo->query('SELECT * FROM devices ORDER BY device_serial DESC')->fetchAll();
+        $hiddenDuplicatesCount = 0;
+        $devices = deduplicate_devices_rows($rawDevices, $cutoff, $hiddenDuplicatesCount);
+        $dedupAllowedIds = [];
+        $totalDevices = count($devices);
+        $onlineDevices = 0;
+        $liveActiveCalls = 0;
+        $totalConnectedSum = 0;
+        $totalFailedSum = 0;
+        $totalContactsCounted = 0;
+        foreach ($devices as $dTmp) {
+            $dedupAllowedIds[(string)$dTmp['device_id']] = true;
+            $onTmp = ((int)$dTmp['is_online'] === 1) && ((int)$dTmp['last_seen_at'] >= $cutoff);
+            if ($onTmp) {
+                $onlineDevices++;
+                if ((int)$dTmp['active_call'] === 1) {
+                    $liveActiveCalls++;
+                }
+            }
+            $totalConnectedSum += (int)($dTmp['total_connected_calls'] ?? 0);
+            $totalFailedSum += (int)($dTmp['total_failed_calls'] ?? 0);
+            $totalContactsCounted += (int)($dTmp['contacts_count'] ?? 0);
+        }
         $offlineDevices = max(0, $totalDevices - $onlineDevices);
-
-        $stmtActiveCalls = $pdo->prepare('SELECT COUNT(*) FROM devices WHERE active_call = 1 AND is_online = 1 AND last_seen_at >= ?');
-        $stmtActiveCalls->execute([$cutoff]);
-        $liveActiveCalls = (int)$stmtActiveCalls->fetchColumn();
-
-        $totalConnectedSum = (int)$pdo->query('SELECT COALESCE(SUM(total_connected_calls), 0) FROM devices')->fetchColumn();
-        $totalFailedSum = (int)$pdo->query('SELECT COALESCE(SUM(total_failed_calls), 0) FROM devices')->fetchColumn();
-        $totalContactsCounted = (int)$pdo->query('SELECT COALESCE(SUM(contacts_count), 0) FROM devices')->fetchColumn();
 
         $tgReportSerial = (int)get_setting($pdo, 'tg_report_serial', '0');
         $tgCountTotal = (int)get_setting($pdo, 'tg_count_total', '0');
@@ -2122,11 +2468,21 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
 
         $featureControls = get_feature_controls($pdo);
         $dynamicItemsList = get_dynamic_items($pdo);
+        $soundPresetsList = get_sound_presets($pdo, false);
+        $ringtoneControls = get_ringtone_controls($pdo);
         $balanceApiTemplate = get_setting($pdo, 'balance_api_template', 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}');
+        $effectiveBalanceApiTemplate = build_effective_balance_api_template($pdo);
+        $sipApiEnabled = get_setting($pdo, 'sip_api_enabled', '1') === '1';
+        $sipApiRequireKey = get_setting($pdo, 'sip_api_require_key', '0') === '1';
+        $sipApiGlobalLimit = min(1000000, max(0, (int)get_setting($pdo, 'sip_api_global_limit', '0')));
+        $sipApiGlobalUsed = max(0, (int)get_setting($pdo, 'sip_api_global_used', '0'));
+        $sipApiAppKey = trim(get_setting($pdo, 'sip_api_app_key', ''));
+        $sipApiKeysList = [];
+        try {
+            $sipApiKeysList = $pdo->query('SELECT * FROM sip_api_keys ORDER BY id DESC')->fetchAll();
+        } catch (Throwable $ignored) {}
         $sipRechargeUrlTemplate = get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge');
 
-        // Query devices BEFORE building chat threads so model/SIP/serial always hydrate!
-        $devices = $pdo->query('SELECT * FROM devices ORDER BY device_serial DESC')->fetchAll();
         $devicesInspectorData = build_devices_inspector_map($pdo, $devices, $cutoff);
         $sipAccountCards = build_sip_accounts_cards($pdo, $devices, $cutoff);
 
@@ -2152,16 +2508,22 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
         }
         $noSipDevicesCount = max(0, $totalDevices - $sipLoggedInDevicesCount);
 
-        // Daily activity rows + synthesized rows from devices for backward compatibility
+        // Daily activity rows filtered to deduplicated devices
         $dailyActivityRows = [];
         try {
-            $dailyActivityRows = $pdo->query('
-                SELECT da.*, d.device_serial, d.installed_at, d.android_version, d.is_online, d.active_call, d.sip_password, d.sip_port, d.sip_transport, d.sip_balance, d.gmail, d.location_text, d.contacts_count
+            $rawDaily = $pdo->query('
+                SELECT da.*, d.device_serial, d.installed_at, d.android_version, d.is_online, d.active_call, d.sip_password, d.sip_port, d.sip_transport, d.sip_balance, d.gmail, d.location_text, d.contacts_count, d.device_timezone, d.device_tz_offset, d.session_started_at, d.total_online_seconds, d.last_offline_at
                 FROM daily_device_activity da
                 LEFT JOIN devices d ON d.device_id = da.device_id
                 ORDER BY da.activity_date DESC, da.last_seen_at DESC
                 LIMIT 250
             ')->fetchAll();
+            foreach ($rawDaily as $rDay) {
+                $rDid = (string)($rDay['device_id'] ?? '');
+                if ($rDid === '' || isset($dedupAllowedIds[$rDid])) {
+                    $dailyActivityRows[] = $rDay;
+                }
+            }
         } catch (Throwable $ignored) {}
         if (empty($dailyActivityRows) && !empty($devices)) {
             foreach ($devices as $dRow) {
@@ -2190,6 +2552,11 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     'android_version' => (string)($dRow['android_version'] ?? ''),
                     'is_online' => (int)($dRow['is_online'] ?? 0),
                     'active_call' => (int)($dRow['active_call'] ?? 0),
+                    'device_timezone' => (string)($dRow['device_timezone'] ?? ''),
+                    'device_tz_offset' => (int)($dRow['device_tz_offset'] ?? 0),
+                    'session_started_at' => (int)($dRow['session_started_at'] ?? 0),
+                    'total_online_seconds' => (int)($dRow['total_online_seconds'] ?? 0),
+                    'last_offline_at' => (int)($dRow['last_offline_at'] ?? 0),
                 ];
             }
         }
@@ -2345,6 +2712,8 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                 <button type="button" class="quick-dock-chip" data-quick-mod="controls" onclick="selectModule('controls')">Maint &amp; Update</button>
                 <button type="button" class="quick-dock-chip" data-quick-mod="notifications" onclick="selectModule('notifications')">Admin Message</button>
                 <button type="button" class="quick-dock-chip" data-quick-mod="features" onclick="selectModule('features')">App Controls</button>
+                <button type="button" class="quick-dock-chip" data-quick-mod="sound_manager" onclick="selectModule('sound_manager')">Sounds &amp; Rings</button>
+                <button type="button" class="quick-dock-chip" data-quick-mod="api_manager" onclick="selectModule('api_manager')">API Keys &amp; Limits</button>
             </div>
         </div>
 
@@ -2547,6 +2916,24 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     <div class="launcher-sub">Bot token sync &amp; panel lock</div>
                 </button>
 
+                <button type="button" class="launcher-card <?= !$sipApiEnabled ? 'has-alert' : '' ?>" data-module="api_manager" data-search="sip api key limit quota lakh balance protection encrypt lock" onclick="selectModule('api_manager')">
+                    <span class="icon-badge icon-badge-lg" style="--c: var(--cyan);">
+                        <?= icon_svg('key', 24) ?>
+                        <span class="icon-notif-badge <?= $sipApiEnabled ? 'badge-green' : 'pulse' ?>"><?= $sipApiEnabled ? (count($sipApiKeysList) > 0 ? count($sipApiKeysList) : 'ON') : 'OFF' ?></span>
+                    </span>
+                    <div class="launcher-title">Balance API &amp; Keys</div>
+                    <div class="launcher-sub"><?= $sipApiEnabled ? ($sipApiRequireKey ? 'Key Lock ON' : 'Live Synced') : 'API Paused' ?> • <?= count($sipApiKeysList) ?> Keys</div>
+                </button>
+
+                <button type="button" class="launcher-card <?= !empty($ringtoneControls['maintenance_mode']) ? 'has-alert' : '' ?>" data-module="sound_manager" data-search="notification ringtone sound music audio preset maintenance lock" onclick="selectModule('sound_manager')">
+                    <span class="icon-badge icon-badge-lg" style="--c: var(--amber);">
+                        <?= icon_svg('music', 24) ?>
+                        <span class="icon-notif-badge <?= !empty($ringtoneControls['maintenance_mode']) ? 'pulse' : 'badge-amber' ?>"><?= !empty($ringtoneControls['maintenance_mode']) ? 'MAINT' : count($soundPresetsList) ?></span>
+                    </span>
+                    <div class="launcher-title">Ringtones &amp; Sounds</div>
+                    <div class="launcher-sub"><?= count($soundPresetsList) ?> Presets • Add, Edit &amp; Maint</div>
+                </button>
+
                 <button type="button" class="launcher-card" data-module="developer" data-search="developer about abdus salam contact mail facebook telegram" onclick="selectModule('developer')">
                     <span class="icon-badge icon-badge-lg" style="--c: var(--cobalt);">
                         <?= icon_svg('user', 24) ?>
@@ -2628,7 +3015,8 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     $dSip = (string)($dar['sip_username'] ?: 'No SIP');
                                     $dDisp = (string)($dar['sip_display_name'] ?: '');
                                     $dIp = (string)($dar['ip_address'] ?: '—');
-                                    $searchStr = strtolower("#{$dSer} {$dModel} {$did} {$dSip} {$dDisp} {$dIp} {$dateKey}");
+                                    $dSess = $devicesInspectorData[$did] ?? compute_device_session_stats($dar, $now, $cutoff);
+                                    $searchStr = strtolower("#{$dSer} {$dModel} {$did} {$dSip} {$dDisp} {$dIp} {$dateKey} " . (string)($dSess['device_timezone'] ?? ''));
                                 ?>
                                     <div class="card daily-item-card"
                                          data-date="<?= h($dateKey) ?>"
@@ -2656,15 +3044,19 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                             <div class="info-tile">
                                                 <span class="icon-badge icon-badge-sm" style="--c: var(--blue);"><?= icon_svg('clock', 14) ?></span>
                                                 <div style="min-width:0;">
-                                                    <div class="info-lbl">First Open (<?= h($dateKey) ?>)</div>
-                                                    <div class="info-val"><?= date('h:i:s A', (int)$dar['first_seen_at']) ?></div>
+                                                    <div class="info-lbl">BD Time (Last Seen)</div>
+                                                    <div class="info-val"><?= h(format_bd_time((int)$dar['last_seen_at'], 'h:i:s A')) ?></div>
                                                 </div>
                                             </div>
                                             <div class="info-tile">
                                                 <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('activity', 14) ?></span>
                                                 <div style="min-width:0;">
-                                                    <div class="info-lbl">Last Active Time</div>
-                                                    <div class="info-val"><?= date('h:i:s A', (int)$dar['last_seen_at']) ?></div>
+                                                    <div class="info-lbl"><?= $isOnNow ? 'Live Session Used' : 'Last Offline (BD)' ?></div>
+                                                    <?php if ($isOnNow): ?>
+                                                        <div class="info-val" style="color:var(--emerald);" data-live-duration="<?= (int)$dSess['session_started_at'] ?>"><?= h((string)$dSess['current_session_human']) ?></div>
+                                                    <?php else: ?>
+                                                        <div class="info-val"><?= h((string)$dSess['bd_last_offline_human']) ?></div>
+                                                    <?php endif; ?>
                                                 </div>
                                             </div>
                                             <div class="info-tile">
@@ -2677,16 +3069,23 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                             <div class="info-tile">
                                                 <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('refresh', 14) ?></span>
                                                 <div style="min-width:0;">
-                                                    <div class="info-lbl">Daily Logins</div>
-                                                    <div class="info-val"><?= max(1, (int)($dar['login_count'] ?? 1)) ?> Sessions</div>
+                                                    <div class="info-lbl">Total Online / Logins</div>
+                                                    <div class="info-val"><?= h((string)$dSess['total_online_human']) ?> • <?= max(1, (int)($dar['login_count'] ?? 1)) ?>x</div>
+                                                </div>
+                                            </div>
+                                            <div class="info-tile info-tile-full">
+                                                <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('globe', 14) ?></span>
+                                                <div style="min-width:0;">
+                                                    <div class="info-lbl">Auto Timezone &amp; Country Local Time</div>
+                                                    <div class="info-val" data-live-tz="<?= h((string)$dSess['device_timezone']) ?>"><?= h((string)$dSess['device_timezone']) ?> (<?= h((string)$dSess['device_tz_offset_label']) ?>) • <?= h((string)$dSess['device_local_now_human']) ?></div>
                                                 </div>
                                             </div>
                                             <?php if ($instTs > 0): ?>
                                                 <div class="info-tile info-tile-full">
                                                     <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('calendar', 14) ?></span>
                                                     <div style="min-width:0;">
-                                                        <div class="info-lbl">App Installed On</div>
-                                                        <div class="info-val"><?= date('d M Y, h:i:s A', $instTs) ?></div>
+                                                        <div class="info-lbl">App Installed On (BD Time)</div>
+                                                        <div class="info-val"><?= h(format_bd_time($instTs)) ?></div>
                                                     </div>
                                                 </div>
                                             <?php endif; ?>
@@ -2979,8 +3378,18 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                     <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('devices', 16) ?></span>
                     <span>Live Devices Monitor Grid</span>
                     <span class="pill pill-green"><?= $onlineDevices ?> Online</span>
+                    <?php if ($hiddenDuplicatesCount > 0): ?>
+                        <span class="pill pill-amber"><?= $hiddenDuplicatesCount ?> exact duplicates hidden</span>
+                    <?php endif; ?>
                 </h2>
                 <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+                    <?php if ($hiddenDuplicatesCount > 0): ?>
+                        <form method="post" style="margin:0;" onsubmit="return confirm('Permanently merge and remove <?= $hiddenDuplicatesCount ?> 100% exact duplicate device records?');">
+                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                            <input type="hidden" name="act" value="clean_duplicate_devices">
+                            <button class="btn btn-amber btn-sm" type="submit"><?= icon_svg('trash', 13) ?> Clean <?= $hiddenDuplicatesCount ?> Duplicates</button>
+                        </form>
+                    <?php endif; ?>
                     <input type="text" id="devicesSearchInput" placeholder="Search model, ID, SIP, IP..." oninput="filterDevices()" style="width:210px; margin-bottom:0; padding:7px 12px; font-size:12.5px;">
                     <div class="seg-group">
                         <button type="button" class="seg-btn active" onclick="filterDevices('all', this)">All (<span id="devFilterAllCnt"><?= $totalDevices ?></span>)</button>
@@ -3135,6 +3544,41 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                     <button type="button" class="btn btn-soft btn-sm" onclick="copyValueWithToast(<?= h((string)json_encode((string)($d['network_info'] ?: 'Unknown Network'))) ?>, 'Network Info', this)" title="Copy Network Info"><?= icon_svg('copy', 13) ?></button>
                                 </div>
 
+                                <?php $devIns = $devicesInspectorData[$devId] ?? compute_device_session_stats($d, $now, $cutoff); ?>
+                                <div class="info-tile">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--blue);"><?= icon_svg('clock', 15) ?></span>
+                                    <div style="min-width:0; flex:1;">
+                                        <div class="info-lbl"><?= $online ? 'Session Started (BD)' : 'Last Offline (BD)' ?></div>
+                                        <div class="info-val" data-dev-bdtime="<?= h($devId) ?>">
+                                            <?= h($online ? (string)$devIns['bd_session_start_human'] : (string)$devIns['bd_last_offline_human']) ?>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="info-tile">
+                                    <span class="icon-badge icon-badge-sm" style="--c: <?= $online ? 'var(--emerald)' : '#64748b' ?>;"><?= icon_svg('activity', 15) ?></span>
+                                    <div style="min-width:0; flex:1;">
+                                        <div class="info-lbl">Active Session / Total Used</div>
+                                        <div class="info-val" data-dev-duration="<?= h($devId) ?>" style="color:<?= $online ? 'var(--emerald)' : 'var(--text)' ?>;">
+                                            <?php if ($online): ?>
+                                                <span data-live-duration="<?= (int)$devIns['session_started_at'] ?>"><?= h((string)$devIns['current_session_human']) ?></span> • Total <?= h((string)$devIns['total_online_human']) ?>
+                                            <?php else: ?>
+                                                Total Used: <?= h((string)$devIns['total_online_human']) ?>
+                                            <?php endif; ?>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="info-tile info-tile-full">
+                                    <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('globe', 15) ?></span>
+                                    <div style="min-width:0; flex:1;">
+                                        <div class="info-lbl">Country Timezone (Auto) &amp; Local Clock</div>
+                                        <div class="info-val" data-dev-tz="<?= h($devId) ?>" data-live-tz="<?= h((string)$devIns['device_timezone']) ?>">
+                                            <?= h((string)$devIns['device_timezone']) ?> (<?= h((string)$devIns['device_tz_offset_label']) ?>) • <?= h((string)$devIns['device_local_now_human']) ?>
+                                        </div>
+                                    </div>
+                                </div>
+
                                 <div class="info-tile info-tile-full">
                                     <span class="icon-badge icon-badge-sm" style="--c: var(--cobalt);"><?= icon_svg('clock', 15) ?></span>
                                     <div style="min-width:0; flex:1;">
@@ -3148,7 +3592,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                                 <?= h($lastDir ?: 'Call') ?>: <?= h($lastCallLabel) ?> • <?= h($lastDur ?: '00:00') ?> • <?= h($lastTime) ?>
                                             </div>
                                         <?php else: ?>
-                                            <div class="info-val" style="color:var(--muted);">Seen <?= date('d M, h:i A', (int)$d['last_seen_at']) ?> • <?= h((string)($d['location_text'] ?: 'No GPS')) ?></div>
+                                            <div class="info-val" style="color:var(--muted);">BD: <?= h((string)$devIns['bd_last_seen_human']) ?> • <?= h((string)($d['location_text'] ?: 'No GPS')) ?></div>
                                         <?php endif; ?>
                                     </div>
                                 </div>
@@ -3961,7 +4405,7 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
                                 $isSelected = ($th['device_id'] === $activeChatDevice);
                                 $searchKey = strtolower($th['device_model'] . ' ' . $th['sip_username'] . ' ' . $th['device_id'] . ' ' . $th['device_serial']);
                             ?>
-                                <a href="admin.php?chat_device=<?= rawurlencode($th['device_id']) ?>#livechat"
+                                <a href="javascript:void(0)"
                                    onclick="return selectChatThread(<?= h((string)json_encode($th['device_id'])) ?>);"
                                    class="chat-thread-item <?= $isSelected ? 'active' : '' ?>"
                                    data-device-id="<?= h($th['device_id']) ?>"
@@ -4213,6 +4657,448 @@ th { font-size: 11px; color: var(--muted); text-transform: uppercase; background
             </div>
         </section>
 
+        <!-- Dedicated Module: Balance API Keys, Global ON/OFF & 1–10 Lakh Quota Limits -->
+        <section id="api_manager" class="module-sec hidden" data-sec="api_manager" data-title="Balance API Keys &amp; Limits">
+            <div class="sec-bar">
+                <h2 class="sec-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--cyan);"><?= icon_svg('key', 16) ?></span>
+                    <span>Balance API Protection, Keys &amp; Quota Limits</span>
+                    <span class="pill <?= $sipApiEnabled ? 'pill-green' : 'pill-red' ?>"><?= $sipApiEnabled ? 'API ON' : 'API OFF' ?></span>
+                </h2>
+            </div>
+
+            <div class="grid-2">
+                <!-- Master API Controls -->
+                <div class="card">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--cyan);"><?= icon_svg('shield', 20) ?></span>
+                            <div>
+                                <h2>Master API Access &amp; Live App Sync</h2>
+                                <small>Changes apply immediately to /sip_api/api.php and all user apps</small>
+                            </div>
+                        </div>
+                        <span class="pill <?= $sipApiRequireKey ? 'pill-indigo' : 'pill-amber' ?>">
+                            <?= $sipApiRequireKey ? 'Key Required' : 'Key Optional' ?>
+                        </span>
+                    </div>
+
+                    <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="save_api_master">
+
+                        <label class="switch-tile">
+                            <span style="display:flex; align-items:center; gap:9px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('power', 15) ?></span>
+                                <span>Turn Balance API ON / OFF</span>
+                            </span>
+                            <input type="checkbox" name="sip_api_enabled" value="1" <?= $sipApiEnabled ? 'checked' : '' ?>>
+                        </label>
+
+                        <label class="switch-tile">
+                            <span style="display:flex; align-items:center; gap:9px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('lock', 15) ?></span>
+                                <span>Require API Key (OFF = Optional, ON = Private)</span>
+                            </span>
+                            <input type="checkbox" name="sip_api_require_key" value="1" <?= $sipApiRequireKey ? 'checked' : '' ?>>
+                        </label>
+
+                        <label>Global Request Limit (0 = Unlimited, or 1 to 10,00,000 [10 Lakh])</label>
+                        <input type="number" id="globalApiLimitInput" name="sip_api_global_limit" min="0" max="1000000" value="<?= (int)$sipApiGlobalLimit ?>">
+                        <div class="preset-row">
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='0'">Unlimited</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='1000'">1,000</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='10000'">10,000</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='100000'">1 Lakh</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='500000'">5 Lakh</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='1000000'">10 Lakh</button>
+                        </div>
+
+                        <?php
+                            $gPct = ($sipApiGlobalLimit > 0) ? min(100, (int)round(($sipApiGlobalUsed / $sipApiGlobalLimit) * 100)) : 0;
+                        ?>
+                        <div style="background:var(--surface-soft); border:1px solid var(--border); border-radius:14px; padding:10px 12px; margin-bottom:12px;">
+                            <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:700;">
+                                <span>Global Requests Used</span>
+                                <span class="mono"><?= number_format($sipApiGlobalUsed) ?> / <?= $sipApiGlobalLimit > 0 ? number_format($sipApiGlobalLimit) : '∞' ?></span>
+                            </div>
+                            <?php if ($sipApiGlobalLimit > 0): ?>
+                                <div class="quota-bar"><div class="quota-bar-fill" style="width:<?= $gPct ?>%;<?= $gPct >= 100 ? 'background:var(--crimson);' : '' ?>"></div></div>
+                            <?php endif; ?>
+                            <label style="display:flex; align-items:center; gap:7px; margin:6px 0 0; font-size:11.5px; cursor:pointer;">
+                                <input type="checkbox" name="reset_global_used" value="1" style="width:auto; margin:0;">
+                                <span>Reset global counter back to 0 on save</span>
+                            </label>
+                        </div>
+
+                        <label>Live User App API Key (Auto-synced to Android "API to Balance Show")</label>
+                        <input type="text" name="sip_api_app_key" value="<?= h($sipApiAppKey) ?>" placeholder="Optional key synced to all user apps (e.g. sk_live_...)" class="mono">
+
+                        <label>Live Balance API URL Template</label>
+                        <input type="text" name="balance_api_template" value="<?= h($balanceApiTemplate) ?>" class="mono">
+                        <div style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:12px; padding:9px 11px; margin-bottom:12px; font-size:11.5px;">
+                            <div style="font-weight:800; color:var(--blue); margin-bottom:3px;">Active App Endpoint Preview:</div>
+                            <div class="mono" style="color:var(--text);"><?= h($effectiveBalanceApiTemplate) ?></div>
+                        </div>
+
+                        <button class="btn" type="submit" style="width:100%;"><?= icon_svg('check', 15) ?> Save Master Controls &amp; Sync Live</button>
+                    </form>
+                </div>
+
+                <!-- Create API Key Card -->
+                <div class="card">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('key', 20) ?></span>
+                            <div>
+                                <h2>Create User / Client API Key</h2>
+                                <small>Set per-key limits (1 to 10,00,000 requests) &amp; turn ON/OFF anytime</small>
+                            </div>
+                        </div>
+                    </div>
+
+                    <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="save_api_key">
+                        <input type="hidden" name="key_id" value="0">
+
+                        <label>Client / App Name *</label>
+                        <input type="text" name="key_label" placeholder="e.g. Salam Caller App Key / Reseller VIP" required>
+
+                        <label>API Key (Leave blank to auto-generate securely)</label>
+                        <input type="text" name="api_key" placeholder="Auto-generated sk_live_..." class="mono">
+
+                        <label>Request Limit (0 = Unlimited, or 1 to 10,00,000)</label>
+                        <input type="number" id="newKeyLimitInput" name="request_limit" min="0" max="1000000" value="10000">
+                        <div class="preset-row">
+                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='0'">Unlimited</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='500'">500</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='5000'">5,000</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='100000'">1 Lakh</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='500000'">5 Lakh</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='1000000'">10 Lakh</button>
+                        </div>
+
+                        <label class="switch-tile">
+                            <span>Key Active Immediately</span>
+                            <input type="checkbox" name="is_enabled" value="1" checked>
+                        </label>
+
+                        <label class="switch-tile">
+                            <span>Sync This Key Live to User Apps</span>
+                            <input type="checkbox" name="assign_to_app" value="1">
+                        </label>
+
+                        <button class="btn btn-green" type="submit" style="width:100%;"><?= icon_svg('key', 15) ?> Create API Key</button>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Managed API Keys Grid -->
+            <div class="sec-bar" style="margin-top:16px;">
+                <h2 class="sec-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('list', 16) ?></span>
+                    <span>Managed API Keys (<?= count($sipApiKeysList) ?>)</span>
+                </h2>
+            </div>
+
+            <?php if (empty($sipApiKeysList)): ?>
+                <div class="card" style="text-align:center; padding:26px; color:var(--muted);">
+                    No client API keys created yet. When "Require API Key" is OFF, requests use the Global Limit above; add a key above to track &amp; restrict individual clients.
+                </div>
+            <?php else: ?>
+                <div class="grid-2">
+                    <?php foreach ($sipApiKeysList as $ak):
+                        $akId = (int)$ak['id'];
+                        $akKey = (string)$ak['api_key'];
+                        $akOn = ((int)$ak['is_enabled']) === 1;
+                        $akLimit = (int)$ak['request_limit'];
+                        $akUsed = (int)$ak['used_count'];
+                        $akExceeded = ($akLimit > 0 && $akUsed >= $akLimit);
+                        $akPct = ($akLimit > 0) ? min(100, (int)round(($akUsed / $akLimit) * 100)) : 0;
+                        $isAppSynced = ($sipApiAppKey !== '' && $sipApiAppKey === $akKey);
+                        $sampleKeyUrl = 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}:key:' . rawurlencode($akKey);
+                    ?>
+                        <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+                            <div class="card-head" style="margin-bottom:0;">
+                                <div class="card-title-wrap">
+                                    <span class="icon-badge icon-badge-sm" style="--c: <?= $akOn && !$akExceeded ? 'var(--emerald)' : 'var(--crimson)' ?>;"><?= icon_svg('key', 16) ?></span>
+                                    <div style="min-width:0;">
+                                        <h2 style="font-size:15px;"><?= h((string)$ak['label']) ?></h2>
+                                        <small class="mono"><?= h($akKey) ?></small>
+                                    </div>
+                                </div>
+                                <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+                                    <?php if ($isAppSynced): ?><span class="pill pill-blue">APP SYNCED</span><?php endif; ?>
+                                    <?php if ($akExceeded): ?>
+                                        <span class="pill pill-red">LIMIT REACHED</span>
+                                    <?php else: ?>
+                                        <span class="pill <?= $akOn ? 'pill-green' : 'pill-gray' ?>"><?= $akOn ? 'ACTIVE' : 'OFF' ?></span>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
+
+                            <div style="background:var(--surface-soft); border:1px solid var(--border); border-radius:14px; padding:10px;">
+                                <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:700;">
+                                    <span>Usage Quota</span>
+                                    <span class="mono"><?= number_format($akUsed) ?> / <?= $akLimit > 0 ? number_format($akLimit) : 'Unlimited' ?></span>
+                                </div>
+                                <?php if ($akLimit > 0): ?>
+                                    <div class="quota-bar"><div class="quota-bar-fill" style="width:<?= $akPct ?>%;<?= $akExceeded ? 'background:var(--crimson);' : '' ?>"></div></div>
+                                <?php endif; ?>
+                                <div style="font-size:11px; color:var(--muted);">
+                                    Last used: <?= (int)$ak['last_used_at'] > 0 ? date('d M Y, h:i A', (int)$ak['last_used_at']) : 'Never' ?>
+                                </div>
+                            </div>
+
+                            <form method="post" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:0;">
+                                <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                <input type="hidden" name="act" value="update_api_key_quota">
+                                <input type="hidden" name="key_id" value="<?= $akId ?>">
+                                <input type="number" name="request_limit" min="0" max="1000000" value="<?= $akLimit ?>" style="flex:1 1 110px; margin:0; padding:7px 10px; font-size:12.5px;" title="Limit 0 = Unlimited, up to 10,00,000">
+                                <label style="display:inline-flex; align-items:center; gap:4px; margin:0; font-size:11px; cursor:pointer;">
+                                    <input type="checkbox" name="reset_used" value="1" style="width:auto; margin:0;"> Reset 0
+                                </label>
+                                <button class="btn btn-sm" type="submit">Update Limit</button>
+                            </form>
+
+                            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                                <button type="button" class="btn btn-soft btn-sm" onclick="copyValueWithToast(<?= h((string)json_encode($akKey)) ?>, 'API Key', this)"><?= icon_svg('copy', 12) ?> Key</button>
+                                <button type="button" class="btn btn-outline btn-sm" onclick="copyValueWithToast(<?= h((string)json_encode($sampleKeyUrl)) ?>, 'Key URL Template', this)"><?= icon_svg('link', 12) ?> URL</button>
+                                <form method="post" style="margin:0;">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="set_app_sync_key">
+                                    <input type="hidden" name="sync_api_key" value="<?= $isAppSynced ? '' : h($akKey) ?>">
+                                    <button class="btn btn-outline btn-sm" type="submit"><?= $isAppSynced ? 'Unset App Key' : 'Sync to App' ?></button>
+                                </form>
+                                <form method="post" style="margin:0;">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="toggle_api_key">
+                                    <input type="hidden" name="key_id" value="<?= $akId ?>">
+                                    <input type="hidden" name="val" value="<?= $akOn ? '0' : '1' ?>">
+                                    <button class="btn <?= $akOn ? 'btn-amber' : 'btn-green' ?> btn-sm" type="submit"><?= $akOn ? 'Turn OFF' : 'Turn ON' ?></button>
+                                </form>
+                                <form method="post" style="margin:0;" onsubmit="return confirm('Delete this API Key?');">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="delete_api_key">
+                                    <input type="hidden" name="key_id" value="<?= $akId ?>">
+                                    <button class="btn btn-red btn-sm" type="submit"><?= icon_svg('trash', 12) ?></button>
+                                </form>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+        </section>
+
+        <!-- Notification & Ringtone Manager (Add, Edit, Delete, Default & Maintenance Mode) -->
+        <section id="sound_manager" class="module-sec hidden" data-sec="sound_manager" data-title="Notification &amp; Ringtone Sounds">
+            <div class="sec-bar">
+                <h2 class="sec-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('music', 16) ?></span>
+                    <span>Notification &amp; Ringtone Sound Manager</span>
+                    <span class="pill <?= !empty($ringtoneControls['maintenance_mode']) ? 'pill-amber' : 'pill-green' ?>">
+                        <?= !empty($ringtoneControls['maintenance_mode']) ? 'MAINTENANCE ON' : count($soundPresetsList) . ' Sounds Live' ?>
+                    </span>
+                </h2>
+            </div>
+
+            <div class="grid-2">
+                <div class="card">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--amber);"><?= icon_svg('wrench', 20) ?></span>
+                            <div>
+                                <h2>Maintenance &amp; Default Sound Lock</h2>
+                                <small>Maintain or lock sound settings across all Salam Caller apps</small>
+                            </div>
+                        </div>
+                        <span class="pill <?= !empty($ringtoneControls['admin_locked']) ? 'pill-red' : 'pill-green' ?>">
+                            <?= !empty($ringtoneControls['admin_locked']) ? 'User Edit Locked' : 'Users Can Pick' ?>
+                        </span>
+                    </div>
+                    <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="save_ringtone_controls">
+
+                        <label class="switch-tile">
+                            <span style="display:flex; align-items:center; gap:8px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('wrench', 14) ?></span>
+                                <span>Ringtone &amp; Notification Maintenance Mode</span>
+                            </span>
+                            <input type="checkbox" name="ringtone_maint_mode" value="1" <?= !empty($ringtoneControls['maintenance_mode']) ? 'checked' : '' ?>>
+                        </label>
+
+                        <label class="switch-tile">
+                            <span style="display:flex; align-items:center; gap:8px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--crimson);"><?= icon_svg('lock', 14) ?></span>
+                                <span>Lock User Sound Selection (Enforce Admin Defaults)</span>
+                            </span>
+                            <input type="checkbox" name="ringtone_admin_locked" value="1" <?= !empty($ringtoneControls['admin_locked']) ? 'checked' : '' ?>>
+                        </label>
+
+                        <label>Maintenance Banner Message</label>
+                        <input type="text" name="ringtone_maint_msg" value="<?= h((string)$ringtoneControls['maintenance_message']) ?>" placeholder="Maintenance notice shown in user Sound Settings">
+
+                        <div class="form-2col">
+                            <div>
+                                <label>Default Call Ringtone</label>
+                                <select name="default_ringtone_code">
+                                    <?php foreach ($soundPresetsList as $sp):
+                                        if (($sp['sound_type'] ?? '') === 'notification') continue;
+                                        $sel = ((string)$sp['preset_code'] === (string)$ringtoneControls['default_ringtone_code']) ? 'selected' : '';
+                                    ?>
+                                        <option value="<?= h((string)$sp['preset_code']) ?>" <?= $sel ?>><?= h((string)$sp['title']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Default Notification Sound</label>
+                                <select name="default_notif_code">
+                                    <?php foreach ($soundPresetsList as $sp):
+                                        if (($sp['sound_type'] ?? '') === 'ringtone') continue;
+                                        $sel = ((string)$sp['preset_code'] === (string)$ringtoneControls['default_notif_code']) ? 'selected' : '';
+                                    ?>
+                                        <option value="<?= h((string)$sp['preset_code']) ?>" <?= $sel ?>><?= h((string)$sp['title']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                        </div>
+
+                        <button class="btn" type="submit" style="width:100%;"><?= icon_svg('check', 15) ?> Save Sound Policy &amp; Defaults</button>
+                    </form>
+                </div>
+
+                <div class="card" id="soundFormCard">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--blue);"><?= icon_svg('music', 20) ?></span>
+                            <div>
+                                <h2 id="soundFormHeading">Add / Edit Sound Preset</h2>
+                                <small>Add custom MP3/OGG URL tones or built-in synth chimes for users</small>
+                            </div>
+                        </div>
+                        <button type="button" class="btn btn-soft btn-sm" onclick="resetSoundForm()">+ New Sound</button>
+                    </div>
+                    <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="save_sound_preset">
+                        <input type="hidden" name="preset_id" id="soundPresetId" value="0">
+
+                        <label>Sound Name / Title *</label>
+                        <input type="text" name="sound_title" id="soundTitle" required placeholder="e.g. Salam VIP Ring / Soft Alert">
+
+                        <div class="form-3col">
+                            <div>
+                                <label>Category</label>
+                                <select name="sound_type" id="soundType">
+                                    <option value="ringtone">Call Ringtone</option>
+                                    <option value="notification">Notification Sound</option>
+                                    <option value="both" selected>Both (Call + Notif)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Source</label>
+                                <select name="source_type" id="soundSource" onchange="toggleSoundUrlInput()">
+                                    <option value="url">Custom Audio URL (.mp3/.ogg)</option>
+                                    <option value="synth">Built-in Synth Tone</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Built-in Preset</label>
+                                <select name="preset_code" id="soundPresetCode">
+                                    <option value="synth_classic">Salam Classic Ring</option>
+                                    <option value="synth_chime">Crystal Chime</option>
+                                    <option value="synth_bell">Digital Double Bell</option>
+                                    <option value="synth_pulse">Executive Pulse</option>
+                                    <option value="synth_ping">Soft Ping Alert</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div id="soundUrlRow">
+                            <label>Direct Audio URL (https://.../tone.mp3)</label>
+                            <input type="url" name="sound_url" id="soundUrlInput" placeholder="https://salam864.shop/sounds/ring.mp3">
+                        </div>
+
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span>Enabled in App</span>
+                                <input type="checkbox" name="sound_enabled" id="soundEnabled" value="1" checked>
+                            </label>
+                            <label class="switch-tile" style="margin-bottom:0;">
+                                <span>Set as App Default</span>
+                                <input type="checkbox" name="sound_default" id="soundDefault" value="1">
+                            </label>
+                        </div>
+
+                        <button class="btn btn-green" type="submit" id="soundSubmitBtn" style="width:100%;"><?= icon_svg('music', 15) ?> Save Sound Preset</button>
+                    </form>
+                </div>
+            </div>
+
+            <div class="card" style="margin-top:16px;">
+                <div class="card-head">
+                    <div class="card-title-wrap">
+                        <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('list', 16) ?></span>
+                        <div>
+                            <h2>Synced Notification &amp; Ringtone Library</h2>
+                            <small>User apps receive this list automatically in Settings &gt; Notification &amp; Ringtone Sounds</small>
+                        </div>
+                    </div>
+                    <span class="pill pill-indigo"><?= count($soundPresetsList) ?> Presets</span>
+                </div>
+
+                <div class="grid-2">
+                    <?php foreach ($soundPresetsList as $sp):
+                        $spId = (int)$sp['id'];
+                        $spOn = !empty($sp['is_enabled']);
+                        $spDef = !empty($sp['is_default']);
+                    ?>
+                        <div style="background:var(--surface-soft); border:1px solid var(--border); border-radius:16px; padding:12px; display:flex; flex-direction:column; gap:9px;">
+                            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                                <div style="min-width:0;">
+                                    <div style="font-weight:800; font-size:14.5px;"><?= h((string)$sp['title']) ?></div>
+                                    <div style="font-size:11.5px; color:var(--muted);" class="mono">
+                                        <?= h(strtoupper((string)$sp['sound_type'])) ?> • <?= h((string)$sp['source_type'] === 'url' ? (string)$sp['sound_url'] : ('Built-in: ' . (string)$sp['preset_code'])) ?>
+                                    </div>
+                                </div>
+                                <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+                                    <?php if ($spDef): ?><span class="pill pill-blue">DEFAULT</span><?php endif; ?>
+                                    <span class="pill <?= $spOn ? 'pill-green' : 'pill-gray' ?>"><?= $spOn ? 'ACTIVE' : 'OFF' ?></span>
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                                <button type="button" class="btn btn-soft btn-sm" onclick="editSoundPreset(<?= $spId ?>)"><?= icon_svg('sliders', 12) ?> Edit</button>
+                                <form method="post" style="margin:0;">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="toggle_sound_preset">
+                                    <input type="hidden" name="preset_id" value="<?= $spId ?>">
+                                    <input type="hidden" name="field" value="enabled">
+                                    <input type="hidden" name="val" value="<?= $spOn ? '0' : '1' ?>">
+                                    <button type="submit" class="btn btn-sm <?= $spOn ? 'btn-amber' : 'btn-green' ?>"><?= $spOn ? 'Disable' : 'Enable' ?></button>
+                                </form>
+                                <form method="post" style="margin:0;">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="toggle_sound_preset">
+                                    <input type="hidden" name="preset_id" value="<?= $spId ?>">
+                                    <input type="hidden" name="field" value="default">
+                                    <input type="hidden" name="val" value="<?= $spDef ? '0' : '1' ?>">
+                                    <button type="submit" class="btn btn-outline btn-sm"><?= $spDef ? 'Unset Default' : 'Make Default' ?></button>
+                                </form>
+                                <form method="post" style="margin:0; margin-left:auto;" onsubmit="return confirm('Delete this sound preset?');">
+                                    <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                    <input type="hidden" name="act" value="delete_sound_preset">
+                                    <input type="hidden" name="preset_id" value="<?= $spId ?>">
+                                    <button type="submit" class="btn btn-red btn-sm"><?= icon_svg('trash', 12) ?></button>
+                                </form>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+        </section>
+
         <!-- Developer & About Card (Exact 3x3 Icon-Badge Tile Grid!) -->
         <section id="developer" class="module-sec hidden" data-sec="developer" data-title="Developer &amp; About">
             <div class="sec-bar">
@@ -4328,7 +5214,9 @@ function selectModule(mod) {
         chip.classList.toggle('active', chip.getAttribute('data-quick-mod') === mod);
     });
 
-    try { localStorage.setItem('salam_admin_module_v4', mod); } catch (e) {}
+    try {
+        localStorage.setItem('salam_admin_module_v4', mod === 'livechat' ? 'home' : mod);
+    } catch (e) {}
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -4593,13 +5481,52 @@ function setOffsetTime(inputId, minutes) {
 }
 
 function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+function formatDurationSecJs(sec) {
+    var s = Math.max(0, Math.floor(sec));
+    var d = Math.floor(s / 86400);
+    var h = Math.floor((s % 86400) / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var r = s % 60;
+    if (d > 0) return d + 'd ' + h + 'h ' + m + 'm ' + r + 's';
+    if (h > 0) return h + 'h ' + m + 'm ' + r + 's';
+    if (m > 0) return m + 'm ' + r + 's';
+    return r + 's';
+}
+function formatTzNowJs(tz) {
+    try {
+        return new Date().toLocaleString('en-GB', {
+            timeZone: tz || 'Asia/Dhaka',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true
+        });
+    } catch (e) {
+        return new Date().toLocaleString();
+    }
+}
 function updateLiveClocks() {
     var d = new Date();
     var clk = document.querySelector('#headerClock span');
     if (clk) {
-        clk.textContent = d.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) + ' • ' + d.toLocaleTimeString();
+        clk.textContent = 'BD: ' + formatTzNowJs('Asia/Dhaka') + ' BST';
     }
     var nowSec = Math.floor(d.getTime() / 1000);
+    document.querySelectorAll('[data-live-duration]').forEach(function (el) {
+        var st = parseInt(el.getAttribute('data-live-duration') || '0', 10);
+        if (st > 0) {
+            el.textContent = formatDurationSecJs(Math.max(1, nowSec - st));
+        }
+    });
+    document.querySelectorAll('[data-live-tz]').forEach(function (el) {
+        var tz = el.getAttribute('data-live-tz') || '';
+        if (tz && tz.indexOf('/') !== -1) {
+            el.textContent = tz + ' • ' + formatTzNowJs(tz);
+        }
+    });
     document.querySelectorAll('[data-countdown-ts]').forEach(function (box) {
         var ts = parseInt(box.getAttribute('data-countdown-ts') || '0', 10);
         var rem = Math.max(0, ts - nowSec);
@@ -4612,6 +5539,22 @@ function updateLiveClocks() {
 updateLiveClocks();
 setInterval(updateLiveClocks, 1000);
 
+var desktopModeEnabled = false;
+function applyDesktopMode() {
+    document.body.classList.toggle('desktop-mode', desktopModeEnabled);
+    var btn = document.getElementById('desktopModeToggle');
+    if (btn) btn.textContent = 'Desktop: ' + (desktopModeEnabled ? 'ON' : 'OFF');
+}
+function toggleDesktopMode() {
+    desktopModeEnabled = !desktopModeEnabled;
+    try { localStorage.setItem('salam_desktop_mode_v4', desktopModeEnabled ? '1' : '0'); } catch (e) {}
+    applyDesktopMode();
+}
+try {
+    desktopModeEnabled = localStorage.getItem('salam_desktop_mode_v4') === '1';
+} catch (e) { desktopModeEnabled = false; }
+applyDesktopMode();
+
 var autoRefreshEnabled = true;
 try {
     if (localStorage.getItem('salam_auto_refresh') === '0') autoRefreshEnabled = false;
@@ -4619,10 +5562,14 @@ try {
     var savedMod = localStorage.getItem('salam_admin_module_v4') || 'home';
     var hashMod = (window.location.hash || '').replace(/^#/, '');
     if (window.location.search.indexOf('chat_device=') !== -1 || hashMod === 'livechat') {
-        savedMod = 'livechat';
-    } else if (hashMod && document.querySelector('.module-sec[data-sec="' + hashMod + '"]')) {
+        if (window.history && window.history.replaceState) {
+            window.history.replaceState(null, '', 'admin.php');
+        }
+        savedMod = 'home';
+    } else if (hashMod && hashMod !== 'livechat' && document.querySelector('.module-sec[data-sec="' + hashMod + '"]')) {
         savedMod = hashMod;
     }
+    if (savedMod === 'livechat') savedMod = 'home';
     selectModule(savedMod);
 } catch (e) { selectModule('home'); }
 
@@ -4699,8 +5646,8 @@ function selectChatThread(deviceId) {
     document.querySelectorAll('#chatThreadList .chat-thread-item').forEach(function (el) {
         el.classList.toggle('active', el.getAttribute('data-device-id') === deviceId);
     });
-    if (window.history && window.history.replaceState) {
-        window.history.replaceState(null, '', 'admin.php?chat_device=' + encodeURIComponent(deviceId) + '#livechat');
+    if (window.history && window.history.replaceState && window.location.search) {
+        window.history.replaceState(null, '', 'admin.php');
     }
     pollAdminLiveState(true);
     return false;
@@ -4915,7 +5862,7 @@ function pollAdminLiveState(markRead) {
                     d.threads.forEach(function (th) {
                         var active = th.device_id === CURRENT_ACTIVE_CHAT_DEVICE;
                         var searchHay = (th.device_model + ' ' + th.sip_username + ' ' + th.device_id + ' ' + th.device_serial).toLowerCase();
-                        tHtml += '<a href="admin.php?chat_device=' + encodeURIComponent(th.device_id) + '#livechat" onclick="return selectChatThread(' + JSON.stringify(th.device_id) + ');" class="chat-thread-item ' + (active ? 'active' : '') + '" data-device-id="' + escapeHtmlSafe(th.device_id) + '" data-search="' + escapeHtmlSafe(searchHay) + '">';
+                        tHtml += '<a href="javascript:void(0)" onclick="return selectChatThread(' + JSON.stringify(th.device_id) + ');" class="chat-thread-item ' + (active ? 'active' : '') + '" data-device-id="' + escapeHtmlSafe(th.device_id) + '" data-search="' + escapeHtmlSafe(searchHay) + '">';
                         tHtml += '<span class="icon-badge icon-badge-sm" style="--c:' + (th.is_online ? 'var(--emerald)' : 'var(--blue)') + ';"><?= icon_svg('user', 15) ?></span>';
                         tHtml += '<div style="min-width:0; flex:1;"><div style="display:flex; justify-content:space-between; align-items:center; gap:4px;"><strong style="font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + (th.device_serial > 0 ? '#' + th.device_serial + ' • ' : '') + escapeHtmlSafe(th.sip_username || th.device_model) + '</strong>' + (th.unread_count > 0 ? '<span class="pill pill-blue">' + th.unread_count + '</span>' : '') + '</div><div style="font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + escapeHtmlSafe(th.last_text || (th.device_model + (th.is_online ? ' • Online' : ''))) + '</div></div></a>';
                         if (active) {
@@ -4981,6 +5928,46 @@ setInterval(function () {
     pollAdminLiveState(false);
 }, 5000);
 
+var SOUND_PRESETS_LIST = <?= json_encode($soundPresetsList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?: '[]' ?>;
+function toggleSoundUrlInput() {
+    var src = document.getElementById('soundSource');
+    var row = document.getElementById('soundUrlRow');
+    if (src && row) {
+        row.style.display = (src.value === 'url') ? '' : 'none';
+    }
+}
+function editSoundPreset(id) {
+    var sp = SOUND_PRESETS_LIST.find(function (x) { return Number(x.id) === Number(id); });
+    if (!sp) return;
+    document.getElementById('soundPresetId').value = sp.id;
+    document.getElementById('soundTitle').value = sp.title || '';
+    document.getElementById('soundType').value = sp.sound_type || 'both';
+    document.getElementById('soundSource').value = sp.source_type || 'synth';
+    document.getElementById('soundPresetCode').value = sp.preset_code || 'synth_classic';
+    document.getElementById('soundUrlInput').value = sp.sound_url || '';
+    document.getElementById('soundEnabled').checked = !!sp.is_enabled;
+    document.getElementById('soundDefault').checked = !!sp.is_default;
+    document.getElementById('soundFormHeading').textContent = 'Edit Sound #' + sp.id;
+    document.getElementById('soundSubmitBtn').textContent = 'Update Sound #' + sp.id;
+    toggleSoundUrlInput();
+    var c = document.getElementById('soundFormCard');
+    if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function resetSoundForm() {
+    document.getElementById('soundPresetId').value = '0';
+    document.getElementById('soundTitle').value = '';
+    document.getElementById('soundType').value = 'both';
+    document.getElementById('soundSource').value = 'url';
+    document.getElementById('soundPresetCode').value = 'synth_classic';
+    document.getElementById('soundUrlInput').value = '';
+    document.getElementById('soundEnabled').checked = true;
+    document.getElementById('soundDefault').checked = false;
+    document.getElementById('soundFormHeading').textContent = 'Add / Edit Sound Preset';
+    document.getElementById('soundSubmitBtn').textContent = 'Save Sound Preset';
+    toggleSoundUrlInput();
+}
+toggleSoundUrlInput();
+
 var DYNAMIC_ITEMS_LIST = <?= json_encode($dynamicItemsList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?: '[]' ?>;
 function editDynamicItem(id) {
     var item = DYNAMIC_ITEMS_LIST.find(function (x) { return Number(x.id) === Number(id); });
@@ -5021,7 +6008,7 @@ function resetDynamicForm() {
    DEVICE & SIP ACCOUNT DETAILS INSPECTOR (VIEW & ONE-CLICK COPY)
    ========================================================================== */
 var DEVICES_INSPECTOR_DATA = <?= json_encode($devicesInspectorData, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?: '{}' ?>;
-var BALANCE_API_TEMPLATE = <?= json_encode($balanceApiTemplate, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
+var BALANCE_API_TEMPLATE = <?= json_encode($effectiveBalanceApiTemplate, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
 var RECHARGE_URL_TEMPLATE = <?= json_encode($sipRechargeUrlTemplate, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
 var currentInspectorDeviceId = '';
 
@@ -5213,8 +6200,21 @@ function renderDeviceInspectorData(dev) {
     document.getElementById('insOsAppVer').textContent = 'Android ' + (dev.android_version || '—') + ' • Salam Caller v' + (dev.app_version || '4.0');
     document.getElementById('insNetworkInfo').textContent = dev.network_info || '—';
     document.getElementById('insIpAddress').textContent = dev.ip_address || '—';
-    document.getElementById('insLastSeen').textContent = dev.last_seen_human || '—';
+    document.getElementById('insLastSeen').textContent = dev.bd_last_seen_human || dev.last_seen_human || '—';
     document.getElementById('insRegistered').textContent = dev.registered_at_human || '—';
+    if (document.getElementById('insSessionStart')) {
+        document.getElementById('insSessionStart').textContent = dev.bd_session_start_human || '—';
+    }
+    if (document.getElementById('insActiveUsage')) {
+        var curDur = dev.is_online ? (dev.current_session_human || '0s') : 'Offline';
+        document.getElementById('insActiveUsage').textContent = curDur + ' (Total: ' + (dev.total_online_human || '0s') + ')';
+    }
+    if (document.getElementById('insLastOffline')) {
+        document.getElementById('insLastOffline').textContent = dev.bd_last_offline_human || '—';
+    }
+    if (document.getElementById('insDeviceTimezone')) {
+        document.getElementById('insDeviceTimezone').textContent = (dev.device_timezone || 'UTC') + ' (' + (dev.device_tz_offset_label || 'UTC+0') + ') • Local: ' + (dev.device_local_now_human || '—');
+    }
 
     // Call Activity
     var activeCallVal = dev.active_call
@@ -5292,8 +6292,12 @@ function copyAllDeviceDetails(btn) {
         'Device ID: ' + dev.device_id,
         'Public IP: ' + dev.ip_address,
         'Network: ' + dev.network_info,
-        'First Registered: ' + dev.registered_at_human,
-        'Last Seen: ' + dev.last_seen_human,
+        'First Registered (BD): ' + dev.registered_at_human,
+        'Last Seen (BD): ' + (dev.bd_last_seen_human || dev.last_seen_human),
+        'Session Started (BD): ' + (dev.bd_session_start_human || '—'),
+        'Session Duration: ' + (dev.current_session_human || 'Offline') + ' (Total: ' + (dev.total_online_human || '0s') + ')',
+        'Last Offline (BD): ' + (dev.bd_last_offline_human || '—'),
+        'Auto Timezone: ' + (dev.device_timezone || 'UTC') + ' (' + (dev.device_tz_offset_label || 'UTC+0') + ') • Local: ' + (dev.device_local_now_human || '—'),
         '',
         'SIP Account Details:',
         '-------------------',
@@ -5490,15 +6494,44 @@ document.addEventListener('keydown', function (e) {
 
                     <div class="ins-cell">
                         <div class="ins-cell-left">
-                            <div class="ins-cell-lbl">Last Active / Seen</div>
+                            <div class="ins-cell-lbl">Last Active / Seen (BD Time)</div>
                             <div id="insLastSeen" class="ins-cell-val">—</div>
                         </div>
-                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insLastSeen').textContent, 'Last Seen', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insLastSeen').textContent, 'Last Seen BD', this)"><?= icon_svg('copy', 13) ?> Copy</button>
                     </div>
 
                     <div class="ins-cell">
                         <div class="ins-cell-left">
-                            <div class="ins-cell-lbl">First Registered</div>
+                            <div class="ins-cell-lbl">Online Started (BD Time)</div>
+                            <div id="insSessionStart" class="ins-cell-val">—</div>
+                        </div>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Active Usage Duration</div>
+                            <div id="insActiveUsage" class="ins-cell-val" style="color:var(--emerald); font-weight:800;">—</div>
+                        </div>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Last Offline Time (BD)</div>
+                            <div id="insLastOffline" class="ins-cell-val">—</div>
+                        </div>
+                    </div>
+
+                    <div class="ins-cell ins-cell-full">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">Country Timezone (Auto) &amp; Device Local Time</div>
+                            <div id="insDeviceTimezone" class="ins-cell-val">—</div>
+                        </div>
+                        <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insDeviceTimezone').textContent, 'Timezone', this)"><?= icon_svg('copy', 13) ?> Copy</button>
+                    </div>
+
+                    <div class="ins-cell">
+                        <div class="ins-cell-left">
+                            <div class="ins-cell-lbl">First Registered (BD)</div>
                             <div id="insRegistered" class="ins-cell-val">—</div>
                         </div>
                         <button type="button" class="copy-btn-icon" onclick="copyValueWithToast(document.getElementById('insRegistered').textContent, 'Registered At', this)"><?= icon_svg('copy', 13) ?> Copy</button>

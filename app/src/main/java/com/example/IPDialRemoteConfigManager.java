@@ -72,11 +72,16 @@ public final class IPDialRemoteConfigManager {
         public final JSONArray dynamicItems;
         public final String balanceApiTemplate;
         public final String rechargeUrlTemplate;
+        public final boolean sipApiEnabled;
+        public final String sipApiAppKey;
+        public final JSONArray soundPresets;
+        public final JSONObject ringtoneControls;
 
         public MaintenanceConfig(boolean enabled, boolean blocking, String title, String message, String eta) {
             this(enabled, blocking, title, message, eta, 0L, true, true, true, false,
                     true, true, true, true, true, true, true, true, true, true,
-                    new JSONObject(), new JSONArray(), "", "");
+                    new JSONObject(), new JSONArray(), "", "", true, "",
+                    new JSONArray(), new JSONObject());
         }
 
         public MaintenanceConfig(
@@ -94,7 +99,8 @@ public final class IPDialRemoteConfigManager {
             this(enabled, blocking, title, message, eta, untilTimestamp,
                     sipEnabled, simEnabled, messagingEnabled, forceRecord,
                     true, true, true, true, true, true, true, true, true, true,
-                    new JSONObject(), new JSONArray(), "", "");
+                    new JSONObject(), new JSONArray(), "", "", true, "",
+                    new JSONArray(), new JSONObject());
         }
 
         public MaintenanceConfig(
@@ -123,7 +129,8 @@ public final class IPDialRemoteConfigManager {
                     sipEnabled, simEnabled, messagingEnabled, forceRecord,
                     devAboutEnabled, devMobileCall, devIpCall1, devIpCall2,
                     devMail, devGmail, devFacebook, devMessenger, devTgChannel, devTgId,
-                    new JSONObject(), new JSONArray(), "", "");
+                    new JSONObject(), new JSONArray(), "", "", true, "",
+                    new JSONArray(), new JSONObject());
         }
 
         public MaintenanceConfig(
@@ -152,6 +159,80 @@ public final class IPDialRemoteConfigManager {
                 String balanceApiTemplate,
                 String rechargeUrlTemplate
         ) {
+            this(enabled, blocking, title, message, eta, untilTimestamp,
+                    sipEnabled, simEnabled, messagingEnabled, forceRecord,
+                    devAboutEnabled, devMobileCall, devIpCall1, devIpCall2,
+                    devMail, devGmail, devFacebook, devMessenger, devTgChannel, devTgId,
+                    featureControls, dynamicItems, balanceApiTemplate, rechargeUrlTemplate, true, "",
+                    new JSONArray(), new JSONObject());
+        }
+
+        public MaintenanceConfig(
+                boolean enabled,
+                boolean blocking,
+                String title,
+                String message,
+                String eta,
+                long untilTimestamp,
+                boolean sipEnabled,
+                boolean simEnabled,
+                boolean messagingEnabled,
+                boolean forceRecord,
+                boolean devAboutEnabled,
+                boolean devMobileCall,
+                boolean devIpCall1,
+                boolean devIpCall2,
+                boolean devMail,
+                boolean devGmail,
+                boolean devFacebook,
+                boolean devMessenger,
+                boolean devTgChannel,
+                boolean devTgId,
+                JSONObject featureControls,
+                JSONArray dynamicItems,
+                String balanceApiTemplate,
+                String rechargeUrlTemplate,
+                boolean sipApiEnabled,
+                String sipApiAppKey
+        ) {
+            this(enabled, blocking, title, message, eta, untilTimestamp,
+                    sipEnabled, simEnabled, messagingEnabled, forceRecord,
+                    devAboutEnabled, devMobileCall, devIpCall1, devIpCall2,
+                    devMail, devGmail, devFacebook, devMessenger, devTgChannel, devTgId,
+                    featureControls, dynamicItems, balanceApiTemplate, rechargeUrlTemplate,
+                    sipApiEnabled, sipApiAppKey, new JSONArray(), new JSONObject());
+        }
+
+        public MaintenanceConfig(
+                boolean enabled,
+                boolean blocking,
+                String title,
+                String message,
+                String eta,
+                long untilTimestamp,
+                boolean sipEnabled,
+                boolean simEnabled,
+                boolean messagingEnabled,
+                boolean forceRecord,
+                boolean devAboutEnabled,
+                boolean devMobileCall,
+                boolean devIpCall1,
+                boolean devIpCall2,
+                boolean devMail,
+                boolean devGmail,
+                boolean devFacebook,
+                boolean devMessenger,
+                boolean devTgChannel,
+                boolean devTgId,
+                JSONObject featureControls,
+                JSONArray dynamicItems,
+                String balanceApiTemplate,
+                String rechargeUrlTemplate,
+                boolean sipApiEnabled,
+                String sipApiAppKey,
+                JSONArray soundPresets,
+                JSONObject ringtoneControls
+        ) {
             this.enabled = enabled;
             this.blocking = blocking;
             this.title = title == null ? "" : title.trim();
@@ -176,6 +257,10 @@ public final class IPDialRemoteConfigManager {
             this.dynamicItems = dynamicItems != null ? dynamicItems : new JSONArray();
             this.balanceApiTemplate = balanceApiTemplate == null ? "" : balanceApiTemplate.trim();
             this.rechargeUrlTemplate = rechargeUrlTemplate == null ? "" : rechargeUrlTemplate.trim();
+            this.sipApiEnabled = sipApiEnabled;
+            this.sipApiAppKey = sipApiAppKey == null ? "" : sipApiAppKey.trim();
+            this.soundPresets = soundPresets != null ? soundPresets : new JSONArray();
+            this.ringtoneControls = ringtoneControls != null ? ringtoneControls : new JSONObject();
         }
     }
 
@@ -402,6 +487,16 @@ public final class IPDialRemoteConfigManager {
         }
     }
 
+    public interface SipP2pListener {
+        void onNewSipP2pMessages(int count);
+    }
+
+    private static volatile SipP2pListener sipP2pListener = null;
+
+    public static void setSipP2pListener(SipP2pListener listener) {
+        sipP2pListener = listener;
+    }
+
     private static final ExecutorService TELEMETRY_EXECUTOR = Executors.newSingleThreadExecutor();
     private static volatile long lastHeartbeatDispatchedAtMs = 0L;
 
@@ -503,11 +598,28 @@ public final class IPDialRemoteConfigManager {
                 if (resp.has("balance_api_template")) {
                     IPDialToolsStore.setRemoteBalanceApiTemplate(context, resp.optString("balance_api_template", ""));
                 }
+                if (resp.has("sip_api_enabled")) {
+                    IPDialToolsStore.setRemoteSipApiEnabled(context, readFlag(resp, true, "sip_api_enabled"));
+                }
+                if (resp.has("sip_api_app_key")) {
+                    IPDialToolsStore.setRemoteSipApiAppKey(context, resp.optString("sip_api_app_key", ""));
+                }
                 if (resp.has("sip_recharge_url_template")) {
                     IPDialToolsStore.setRemoteRechargeUrlTemplate(context, resp.optString("sip_recharge_url_template", ""));
                 }
                 if (resp.has("chat_unread_count")) {
                     IPDialToolsStore.setChatUnreadCount(context, resp.optInt("chat_unread_count", 0));
+                }
+                if (resp.has("sound_presets")) {
+                    JSONArray sp = resp.optJSONArray("sound_presets");
+                    if (sp != null) IPDialToolsStore.setSoundPresetsJson(context, sp.toString());
+                }
+                if (resp.has("ringtone_controls")) {
+                    JSONObject rc = resp.optJSONObject("ringtone_controls");
+                    if (rc != null) IPDialToolsStore.setRingtoneControlsJson(context, rc.toString());
+                }
+                if (resp.has("incoming_sip_messages")) {
+                    processIncomingSipP2pMessages(context, resp.optJSONArray("incoming_sip_messages"));
                 }
                 if (!IPDialFeatureStore.hasSentInitialDeviceReport(context)) {
                     int contactCnt = IPDialToolsStore.getCachedContactsCount(context);
@@ -518,6 +630,92 @@ public final class IPDialRemoteConfigManager {
         } catch (Exception e) {
             Log.w(TAG, "Heartbeat failed: " + e.getMessage());
         }
+    }
+
+    public static int processIncomingSipP2pMessages(Context context, JSONArray arr) {
+        if (context == null || arr == null || arr.length() == 0) return 0;
+        int addedCount = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            long idVal = obj.optLong("id", 0L);
+            String senderSip = obj.optString("sender_sip", "").trim();
+            String senderDisplay = obj.optString("sender_display", "").trim();
+            String text = obj.optString("message_text", "").trim();
+            if (senderSip.isEmpty() || text.isEmpty()) continue;
+            String dedupKey = idVal > 0L ? ("p2p_" + idVal) : ("p2p_" + senderSip + "_" + text.hashCode());
+            if (!IPDialToolsStore.markSipP2pSeenIfNew(context, dedupKey)) {
+                continue;
+            }
+            String senderHandle = senderSip;
+            int atIdx = senderHandle.indexOf('@');
+            String cleanUser = atIdx > 0 ? senderHandle.substring(0, atIdx) : senderHandle;
+            String resolvedName = !senderDisplay.isEmpty() ? senderDisplay : cleanUser;
+            IPDialFeatureStore.addChatMessage(
+                    context,
+                    dedupKey,
+                    senderSip,
+                    resolvedName,
+                    IPDialFeatureStore.CHANNEL_SIP,
+                    "SIP Free Chat",
+                    "Incoming",
+                    text,
+                    "Delivered"
+            );
+            IPDialCallNotificationManager.showIncomingMessageNotification(context, resolvedName, senderSip, text);
+            addedCount++;
+        }
+        if (addedCount > 0 && sipP2pListener != null) {
+            try {
+                sipP2pListener.onNewSipP2pMessages(addedCount);
+            } catch (Exception ignored) {}
+        }
+        return addedCount;
+    }
+
+    public static boolean sendSipP2pMessage(Context context, String recipientSip, String messageText, String senderName) {
+        if (context == null || recipientSip == null || recipientSip.trim().isEmpty()
+                || messageText == null || messageText.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            String mySip = formatSipAccount(context);
+            if (mySip.isEmpty()) {
+                mySip = IPDialFeatureStore.getSipUser(context);
+            }
+            if (mySip.isEmpty()) return false;
+            JSONObject payload = buildDeviceTelemetryBase(context, "send_sip_p2p");
+            payload.put("sender_sip", mySip);
+            payload.put("sender_display", (senderName == null || senderName.trim().isEmpty())
+                    ? IPDialFeatureStore.getAccountName(context) : senderName.trim());
+            payload.put("recipient_sip", recipientSip.trim());
+            payload.put("message_text", messageText.trim());
+            String respText = postJson(API_URL, payload);
+            if (respText != null && respText.trim().startsWith("{")) {
+                JSONObject obj = new JSONObject(respText);
+                return obj.optBoolean("ok", false);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "sendSipP2pMessage failed: " + e.getMessage());
+        }
+        return false;
+    }
+
+    public static int fetchSipP2pMessages(Context context) {
+        if (context == null) return 0;
+        try {
+            JSONObject payload = buildDeviceTelemetryBase(context, "fetch_sip_p2p");
+            String respText = postJson(API_URL, payload);
+            if (respText != null && respText.trim().startsWith("{")) {
+                JSONObject obj = new JSONObject(respText);
+                if (obj.optBoolean("ok", false)) {
+                    return processIncomingSipP2pMessages(context, obj.optJSONArray("messages"));
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "fetchSipP2pMessages failed: " + e.getMessage());
+        }
+        return 0;
     }
 
     public static void sendCallReport(
@@ -745,7 +943,37 @@ public final class IPDialRemoteConfigManager {
         payload.put("last_call_duration", IPDialFeatureStore.getLastCallDuration(context));
         payload.put("last_call_time", IPDialFeatureStore.getLastCallTime(context));
         payload.put("network_info", resolveDetailedNetworkInfo(context));
+
+        TimeZone tz = TimeZone.getDefault();
+        long nowMs = System.currentTimeMillis();
+        int offsetMin = tz.getOffset(nowMs) / 60000;
+        payload.put("device_timezone", tz.getID());
+        payload.put("device_tz_offset_min", offsetMin);
+        payload.put("device_local_time", new java.text.SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).format(new java.util.Date(nowMs)));
+        payload.put("net_online", hasInternetConnectivity(context) ? 1 : 0);
         return payload;
+    }
+
+    @SuppressLint("MissingPermission")
+    public static boolean hasInternetConnectivity(Context context) {
+        if (context == null) return false;
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.net.Network net = cm.getActiveNetwork();
+                if (net == null) return false;
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                return caps != null && (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        || caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET));
+            } else {
+                @SuppressWarnings("deprecation")
+                android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+                return info != null && info.isConnected();
+            }
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -1038,6 +1266,10 @@ public final class IPDialRemoteConfigManager {
                 JSONArray dynamicItems = json.optJSONArray("dynamic_items");
                 String balTpl = readFirstString(json, "", "balance_api_template");
                 String rechTpl = readFirstString(json, "", "sip_recharge_url_template");
+                boolean sipApiOk = readFlag(json, true, "sip_api_enabled");
+                String sipApiAppKey = json.has("sip_api_app_key") ? json.optString("sip_api_app_key", "").trim() : "";
+                JSONArray soundPresets = json.optJSONArray("sound_presets");
+                JSONObject ringtoneCtrls = json.optJSONObject("ringtone_controls");
                 return new MaintenanceConfig(
                         enabled, blocking, title, message, eta, untilTs,
                         sipOk, simOk, msgOk, forceRec,
@@ -1054,7 +1286,11 @@ public final class IPDialRemoteConfigManager {
                         featureCtrls,
                         dynamicItems,
                         balTpl,
-                        rechTpl
+                        rechTpl,
+                        sipApiOk,
+                        sipApiAppKey,
+                        soundPresets,
+                        ringtoneCtrls
                 );
             } catch (Exception e) {
                 Log.w(TAG, "Maintenance JSON parse failed", e);

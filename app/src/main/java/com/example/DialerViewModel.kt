@@ -335,6 +335,8 @@ data class DialerUiState(
     val featureControls: Map<String, RemoteFeatureControl> = emptyMap(),
     val dynamicItems: List<DynamicAppItem> = emptyList(),
     val balanceApiTemplate: String = IPDialToolsStore.DEFAULT_BALANCE_API_TEMPLATE,
+    val sipApiEnabled: Boolean = true,
+    val sipApiAppKey: String = "",
     val sipRechargeUrl: String = "https://sip.amarip.net/#recharge",
     val isSipRecharging: Boolean = false,
     val sipRechargeResultMessage: String = "",
@@ -513,6 +515,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 featureControls = readFeatureControlsMap(),
                 dynamicItems = readDynamicItemsList(),
                 balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
+                sipApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(ctx),
+                sipApiAppKey = IPDialToolsStore.getRemoteSipApiAppKey(ctx),
                 sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                 chatUnreadCount = IPDialToolsStore.getChatUnreadCount(ctx),
                 chatMessages = readCachedChatMessages(),
@@ -2684,6 +2688,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             if (m.balanceApiTemplate.isNotBlank()) {
                 IPDialToolsStore.setRemoteBalanceApiTemplate(ctx, m.balanceApiTemplate)
             }
+            IPDialToolsStore.setRemoteSipApiEnabled(ctx, m.sipApiEnabled)
+            IPDialToolsStore.setRemoteSipApiAppKey(ctx, m.sipApiAppKey)
             if (m.rechargeUrlTemplate.isNotBlank()) {
                 IPDialToolsStore.setRemoteRechargeUrlTemplate(ctx, m.rechargeUrlTemplate)
             }
@@ -2771,6 +2777,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     featureControls = updatedFeatures,
                     dynamicItems = readDynamicItemsList(),
                     balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
+                    sipApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(ctx),
+                    sipApiAppKey = IPDialToolsStore.getRemoteSipApiAppKey(ctx),
                     sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                     chatUnreadCount = IPDialToolsStore.getChatUnreadCount(ctx),
                     telegramSyncedSummary = IPDialTelegramReporter.getMaskedSummary(ctx),

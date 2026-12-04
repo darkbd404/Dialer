@@ -632,8 +632,16 @@ fun BalanceApiTesterDialog(
     onSaveApi: (customUrl: String, token: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var apiUrlInput by remember(state.balanceApiUrl, state.balanceApiTemplate) {
-        mutableStateOf(state.balanceApiUrl.ifBlank { state.balanceApiTemplate })
+    val initialSyncedUrl = remember(state.balanceApiUrl, state.balanceApiTemplate, state.sipApiAppKey) {
+        val saved = state.balanceApiUrl.trim()
+        when {
+            saved.isEmpty() -> state.balanceApiTemplate
+            saved.contains("salam864.shop/sip_api", ignoreCase = true) && saved.contains("{domain}") -> state.balanceApiTemplate
+            else -> saved
+        }
+    }
+    var apiUrlInput by remember(initialSyncedUrl) {
+        mutableStateOf(initialSyncedUrl)
     }
     var tokenInput by remember(state.balanceApiToken) {
         mutableStateOf(state.balanceApiToken)
@@ -657,11 +665,28 @@ fun BalanceApiTesterDialog(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "LIVE SIP BALANCE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = GoogleBlue
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "LIVE SIP BALANCE",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = GoogleBlue
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = (if (state.sipApiEnabled) EmeraldCall else CrimsonAlert).copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = if (state.sipApiEnabled) "Admin API: ACTIVE" else "Admin API: OFF",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (state.sipApiEnabled) EmeraldCall else CrimsonAlert,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = if (state.balanceText.isNotBlank()) {
                                 "${state.balanceText} ${state.balanceCurrency}".trim()
@@ -676,6 +701,15 @@ fun BalanceApiTesterDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (state.sipApiAppKey.isNotBlank()) {
+                            Text(
+                                text = "Live Synced Key: ${state.sipApiAppKey}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = GoogleBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -697,7 +731,7 @@ fun BalanceApiTesterDialog(
                 ) {
                     AssistChip(
                         onClick = { apiUrlInput = state.balanceApiTemplate },
-                        label = { Text("Use Default API") },
+                        label = { Text("Use Live Admin URL") },
                         leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
                     if (state.sipServer.isNotBlank() && state.sipUsername.isNotBlank()) {

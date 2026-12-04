@@ -194,6 +194,8 @@ public final class IPDialBalanceManager {
         final String server = normalizeHost(rawServer);
         final int port = IPDialFeatureStore.getSipPort(context);
         final String remoteTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(context);
+        final boolean adminApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(context);
+        final String syncedAppKey = IPDialToolsStore.getRemoteSipApiAppKey(context);
         final String snapshotKey = buildAccountSnapshotKey(user, rawServer, port);
 
         new Thread(new Runnable() {
@@ -205,12 +207,20 @@ public final class IPDialBalanceManager {
 
                     // Priority 0: User-configured explicit custom Balance API endpoint
                     if (customEndpoint != null && !customEndpoint.trim().isEmpty()) {
-                        String resolvedUrl = expandTemplate(customEndpoint.trim(), server.isEmpty() ? rawServer : server, user, port, pass);
-                        ParsedBalance customParsed = tryCustomEndpoint(resolvedUrl, token, user, pass, server, port);
-                        if (customParsed.found && isSameActiveAccount(context, snapshotKey)) {
-                            IPDialFeatureStore.setBalance(context, customParsed.balance, customParsed.currency);
-                            if (listener != null) postBalance(listener, customParsed.balance, customParsed.currency);
-                            return;
+                        String cleanCustom = customEndpoint.trim();
+                        boolean customIsManaged = isManagedSipApiUrl(cleanCustom);
+                        if (!customIsManaged || adminApiEnabled) {
+                            String resolvedUrl = expandTemplate(cleanCustom, server.isEmpty() ? rawServer : server, user, port, pass);
+                            if (customIsManaged) {
+                                resolvedUrl = applyConfiguredApiKeyIfNeeded(resolvedUrl, syncedAppKey);
+                            }
+                            String effectiveTok = (token != null && !token.trim().isEmpty()) ? token : (customIsManaged ? syncedAppKey : "");
+                            ParsedBalance customParsed = tryCustomEndpoint(resolvedUrl, effectiveTok, user, pass, server, port);
+                            if (customParsed.found && isSameActiveAccount(context, snapshotKey)) {
+                                IPDialFeatureStore.setBalance(context, customParsed.balance, customParsed.currency);
+                                if (listener != null) postBalance(listener, customParsed.balance, customParsed.currency);
+                                return;
+                            }
                         }
                     }
 
@@ -226,10 +236,17 @@ public final class IPDialBalanceManager {
                     }
 
                     // Priority 1: Admin-configured live SIP Balance API proxy
-                    if (remoteTemplate != null && !remoteTemplate.trim().isEmpty()) {
+                    if (adminApiEnabled && remoteTemplate != null && !remoteTemplate.trim().isEmpty()) {
                         try {
-                            String apiUrl = expandTemplate(remoteTemplate.trim(), server, user, port, pass);
-                            HttpResp tplResp = requestHttpWithTimeouts("GET", apiUrl, null, null, authHeaders(token), null, 4500, 15000);
+                            String apiUrl = applyConfiguredApiKeyIfNeeded(
+                                    expandTemplate(remoteTemplate.trim(), server, user, port, pass),
+                                    syncedAppKey
+                            );
+                            Map<String, String> hdrs = authHeaders(token);
+                            if (!syncedAppKey.isEmpty() && isManagedSipApiUrl(apiUrl)) {
+                                hdrs.put("X-Api-Key", syncedAppKey);
+                            }
+                            HttpResp tplResp = requestHttpWithTimeouts("GET", apiUrl, null, null, hdrs, null, 4500, 15000);
                             ParsedBalance pb = parseBalanceResponse(tplResp.body);
                             if (pb.found && isSameActiveAccount(context, snapshotKey)) {
                                 IPDialFeatureStore.setBalance(context, pb.balance, pb.currency);
@@ -313,6 +330,8 @@ public final class IPDialBalanceManager {
         final String pass = IPDialFeatureStore.getSipPass(context);
         final String server = normalizeHost(IPDialFeatureStore.getSipServer(context));
         final int port = IPDialFeatureStore.getSipPort(context);
+        final boolean adminApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(context);
+        final String syncedAppKey = IPDialToolsStore.getRemoteSipApiAppKey(context);
 
         new Thread(new Runnable() {
             @Override public void run() {
@@ -320,21 +339,42 @@ public final class IPDialBalanceManager {
                     String rawTpl = (endpointOrTemplate == null || endpointOrTemplate.trim().isEmpty())
                             ? IPDialToolsStore.getRemoteBalanceApiTemplate(context)
                             : endpointOrTemplate.trim();
+                    boolean isManaged = isManagedSipApiUrl(rawTpl);
+                    if (isManaged && !adminApiEnabled) {
+                        new Handler(Looper.getMainLooper()).post(new Runnable() {
+                            @Override public void run() {
+                                if (listener != null) {
+                                    listener.onResult(false, "", "", "SIP Balance API is currently turned OFF by Administrator.");
+                                }
+                            }
+                        });
+                        return;
+                    }
+
                     String url = expandTemplate(rawTpl, server, user, port, pass);
-                    HttpResp resp = requestHttpWithTimeouts("GET", url, null, null, authHeaders(token), null, 4500, 15000);
+                    if (isManaged) {
+                        url = applyConfiguredApiKeyIfNeeded(url, syncedAppKey);
+                    }
+                    Map<String, String> hdrs = authHeaders(token);
+                    if (isManaged && !syncedAppKey.isEmpty()) {
+                        hdrs.put("X-Api-Key", syncedAppKey);
+                    }
+                    HttpResp resp = requestHttpWithTimeouts("GET", url, null, null, hdrs, null, 4500, 15000);
+                    String adminRejection = parseApiRejectionMessage(resp.code, resp.body);
                     ParsedBalance parsed = parseBalanceResponse(resp.body);
 
-                    // If default template returned no balance, run direct multi-protocol discovery as fallback test
+                    // If managed proxy did not explicitly reject via key/limit/disabled and returned no balance, run direct multi-protocol discovery
                     String previewBody = resp.body;
-                    if (!parsed.found && !server.isEmpty() && !user.isEmpty() && !pass.isEmpty()
-                            && (endpointOrTemplate == null || endpointOrTemplate.trim().isEmpty()
-                            || rawTpl.contains("salam864.shop/sip_api"))) {
+                    if (!parsed.found && adminRejection.isEmpty() && !server.isEmpty() && !user.isEmpty() && !pass.isEmpty()
+                            && (endpointOrTemplate == null || endpointOrTemplate.trim().isEmpty() || isManaged)) {
                         ParsedBalance direct = discoverDirectBillingBalance(server, user, port, pass);
                         if (direct.found) {
                             parsed = direct;
                             previewBody = "Matched directly via provider billing endpoint: "
                                     + direct.balance + (direct.currency.isEmpty() ? "" : " " + direct.currency);
                         }
+                    } else if (!parsed.found && !adminRejection.isEmpty() && (previewBody == null || previewBody.trim().isEmpty())) {
+                        previewBody = adminRejection;
                     }
 
                     if (parsed.found) {
@@ -362,6 +402,58 @@ public final class IPDialBalanceManager {
                 }
             }
         }, "SIP-BALANCE-TEST").start();
+    }
+
+    private static boolean isManagedSipApiUrl(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase(Locale.US);
+        return lower.contains("salam864.shop/sip_api");
+    }
+
+    public static String applyConfiguredApiKeyIfNeeded(String url, String apiKey) {
+        if (url == null) return "";
+        String trimmedUrl = url.trim();
+        if (trimmedUrl.isEmpty() || apiKey == null || apiKey.trim().isEmpty()) {
+            return trimmedUrl;
+        }
+        String cleanKey = apiKey.trim();
+        String lower = trimmedUrl.toLowerCase(Locale.US);
+        if (lower.contains(":key:") || lower.contains("?key=") || lower.contains("&key=")
+                || lower.contains("api_key=") || lower.contains(":api_key:")) {
+            return trimmedUrl;
+        }
+        if (!isManagedSipApiUrl(trimmedUrl)) {
+            return trimmedUrl;
+        }
+        String encodedKey = urlEncodeRaw(cleanKey);
+        if (lower.contains(":domain:") || lower.contains(":user:") || lower.contains(":pass:")) {
+            return trimmedUrl + ":key:" + encodedKey;
+        }
+        return trimmedUrl + (trimmedUrl.contains("?") ? "&key=" : "?key=") + encodedKey;
+    }
+
+    private static String parseApiRejectionMessage(int httpCode, String body) {
+        if (body == null || body.trim().isEmpty()) {
+            if (httpCode == 401) return "API key is required by Administrator.";
+            if (httpCode == 403) return "SIP Balance API access disabled or invalid key.";
+            if (httpCode == 429) return "API request limit reached. Contact Admin.";
+            return "";
+        }
+        String trimmed = body.trim();
+        if (!trimmed.startsWith("{")) return "";
+        try {
+            JSONObject jo = new JSONObject(trimmed);
+            String status = jo.optString("status", "").trim().toLowerCase(Locale.US);
+            if ("api_disabled".equals(status)
+                    || "api_key_required".equals(status)
+                    || "invalid_api_key".equals(status)
+                    || "api_key_disabled".equals(status)
+                    || "limit_exceeded".equals(status)) {
+                String err = jo.optString("error", "").trim();
+                return err.isEmpty() ? status : err;
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     private static String buildAccountSnapshotKey(String user, String server, int port) {

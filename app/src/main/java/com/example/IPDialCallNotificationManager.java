@@ -7,7 +7,8 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.media.RingtoneManager;
+import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 
@@ -16,7 +17,7 @@ import androidx.core.app.NotificationCompat;
 public final class IPDialCallNotificationManager {
 
     private static final String TAG = "SALAM_NOTIFY";
-    private static final String INCOMING_CHANNEL_ID = "incoming_sip_calls_v2";
+    private static final String INCOMING_CHANNEL_ID = "incoming_sip_calls_v3";
     private static final String MISSED_CHANNEL_ID = "missed_calls_v1";
     private static final int INCOMING_NOTIFICATION_ID = 4301;
     private static final int MISSED_NOTIFICATION_BASE_ID = 4400;
@@ -44,7 +45,8 @@ public final class IPDialCallNotificationManager {
                 ch.setDescription("High-priority alerts for incoming SIP & VoIP calls");
                 ch.enableVibration(true);
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-                ch.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), null);
+                // Custom ringtone / admin preset playback is handled by IPDialSoundManager
+                ch.setSound(null, null);
                 nm.createNotificationChannel(ch);
             }
 
@@ -159,15 +161,17 @@ public final class IPDialCallNotificationManager {
             NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
 
-            String channelId = "incoming_sip_messages_v1";
+            String soundKey = IPDialSoundManager.getNotificationSoundChannelKey(c);
+            String channelId = "incoming_sip_messages_v2_" + soundKey;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                NotificationChannel ch = new NotificationChannel(
+                ensureCustomNotificationChannel(
+                        c,
+                        nm,
                         channelId,
+                        "incoming_sip_messages_v2_",
                         "SIP Messages",
-                        NotificationManager.IMPORTANCE_HIGH
+                        "Incoming free app-to-app SIP messages"
                 );
-                ch.setDescription("Incoming SIP text messages");
-                nm.createNotificationChannel(ch);
             }
 
             String cleanSenderName = IPDialContactReader.sanitizeName(senderName);
@@ -212,16 +216,17 @@ public final class IPDialCallNotificationManager {
             NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
 
-            String channelId = "admin_announcements_v1";
+            String soundKey = IPDialSoundManager.getNotificationSoundChannelKey(c);
+            String channelId = "admin_announcements_v2_" + soundKey;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                NotificationChannel ch = new NotificationChannel(
+                ensureCustomNotificationChannel(
+                        c,
+                        nm,
                         channelId,
+                        "admin_announcements_v2_",
                         "App Announcements",
-                        NotificationManager.IMPORTANCE_HIGH
+                        "Important announcements and alerts from Salam Caller Admin"
                 );
-                ch.setDescription("Important announcements and alerts from Salam Caller Admin");
-                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-                nm.createNotificationChannel(ch);
             }
 
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
@@ -257,6 +262,40 @@ public final class IPDialCallNotificationManager {
         } catch (Exception e) {
             Log.e(TAG, "Failed admin notification", e);
         }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private static void ensureCustomNotificationChannel(
+            Context c,
+            NotificationManager nm,
+            String activeChannelId,
+            String prefix,
+            String name,
+            String description
+    ) {
+        try {
+            for (NotificationChannel existing : nm.getNotificationChannels()) {
+                String id = existing.getId();
+                if (id != null && id.startsWith(prefix) && !id.equals(activeChannelId)) {
+                    nm.deleteNotificationChannel(id);
+                }
+            }
+        } catch (Exception ignored) {}
+
+        NotificationChannel ch = new NotificationChannel(activeChannelId, name, NotificationManager.IMPORTANCE_HIGH);
+        ch.setDescription(description);
+        ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        Uri soundUri = IPDialSoundManager.getNotificationChannelSoundUri(c);
+        if (soundUri != null) {
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+            ch.setSound(soundUri, attrs);
+        } else {
+            ch.setSound(null, null);
+        }
+        nm.createNotificationChannel(ch);
     }
 
     private IPDialCallNotificationManager() {}

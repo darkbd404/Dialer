@@ -129,6 +129,11 @@ function init_schema(PDO $pdo): void
         'ip_address' => "TEXT NOT NULL DEFAULT ''",
         'sip_display_name' => "TEXT NOT NULL DEFAULT ''",
         'last_login_at' => "INTEGER NOT NULL DEFAULT 0",
+        'device_timezone' => "TEXT NOT NULL DEFAULT ''",
+        'device_tz_offset' => "INTEGER NOT NULL DEFAULT 0",
+        'session_started_at' => "INTEGER NOT NULL DEFAULT 0",
+        'total_online_seconds' => "INTEGER NOT NULL DEFAULT 0",
+        'last_offline_at' => "INTEGER NOT NULL DEFAULT 0",
     ]);
 
     $pdo->exec("
@@ -251,6 +256,48 @@ function init_schema(PDO $pdo): void
         );
     ");
 
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS sip_api_keys (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            label TEXT NOT NULL DEFAULT '',
+            api_key TEXT NOT NULL UNIQUE,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            request_limit INTEGER NOT NULL DEFAULT 0,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            last_used_at INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS sound_presets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            sound_type TEXT NOT NULL DEFAULT 'both',
+            source_type TEXT NOT NULL DEFAULT 'synth',
+            preset_code TEXT NOT NULL DEFAULT 'synth_chime',
+            sound_url TEXT NOT NULL DEFAULT '',
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS sip_p2p_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender_sip TEXT NOT NULL,
+            sender_display TEXT NOT NULL DEFAULT '',
+            sender_device_id TEXT NOT NULL DEFAULT '',
+            recipient_sip TEXT NOT NULL,
+            message_text TEXT NOT NULL,
+            is_delivered INTEGER NOT NULL DEFAULT 0,
+            delivered_at INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+    ");
+
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_reports_device ON call_reports(device_serial, id DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen_at DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_contacts_device ON device_contacts(device_id, contact_name);');
@@ -260,6 +307,8 @@ function init_schema(PDO $pdo): void
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_chat_unread_admin ON live_chat_messages(sender_role, is_read_by_admin);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_daily_activity_date ON daily_device_activity(activity_date DESC, last_seen_at DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_notif_deliveries_notif ON notification_deliveries(notif_id);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sip_api_keys_key ON sip_api_keys(api_key);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sip_p2p_recipient ON sip_p2p_messages(recipient_sip, is_delivered, id ASC);');
 
     $defaults = [
         'maintenance_enabled' => '0',
@@ -281,6 +330,11 @@ function init_schema(PDO $pdo): void
         'feature_messaging_enabled' => '1',
         'feature_force_record' => '0',
         'balance_api_template' => 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
+        'sip_api_enabled' => '1',
+        'sip_api_require_key' => '0',
+        'sip_api_global_limit' => '0',
+        'sip_api_global_used' => '0',
+        'sip_api_app_key' => '',
         'sip_recharge_url_template' => 'https://{domain}/#recharge',
         'feature_controls_json' => json_encode(default_feature_controls(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}',
         'dev_about_enabled' => '1',
@@ -305,11 +359,30 @@ function init_schema(PDO $pdo): void
         'tg_count_recharge' => '0',
         'tg_count_chat' => '0',
         'admin_seen_serial' => '0',
+        'ringtone_admin_locked' => '0',
+        'ringtone_maint_mode' => '0',
+        'ringtone_maint_msg' => 'Notification & Ringtone customization is temporarily under admin maintenance.',
+        'default_ringtone_code' => 'synth_classic',
+        'default_notif_code' => 'synth_chime',
     ];
 
     $stmt = $pdo->prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
     foreach ($defaults as $k => $v) {
         $stmt->execute([$k, $v]);
+    }
+
+    if (get_setting($pdo, 'sound_presets_seeded_v4', '0') !== '1') {
+        $cntSounds = (int)$pdo->query('SELECT COUNT(*) FROM sound_presets')->fetchColumn();
+        if ($cntSounds === 0) {
+            $nowTs = time();
+            $insS = $pdo->prepare('INSERT INTO sound_presets (title, sound_type, source_type, preset_code, sound_url, is_enabled, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)');
+            $insS->execute(['Salam Classic Ring', 'ringtone', 'synth', 'synth_classic', '', 1, $nowTs, $nowTs]);
+            $insS->execute(['Crystal Chime', 'notification', 'synth', 'synth_chime', '', 1, $nowTs, $nowTs]);
+            $insS->execute(['Digital Double Bell', 'both', 'synth', 'synth_bell', '', 0, $nowTs, $nowTs]);
+            $insS->execute(['Executive Pulse', 'ringtone', 'synth', 'synth_pulse', '', 0, $nowTs, $nowTs]);
+            $insS->execute(['Soft Ping Alert', 'notification', 'synth', 'synth_ping', '', 0, $nowTs, $nowTs]);
+        }
+        set_setting($pdo, 'sound_presets_seeded_v4', '1');
     }
 
     // One-time cleanup: keep zero heavy logs or contacts on cPanel while preserving all SIP account credentials
@@ -416,6 +489,8 @@ function feature_control_catalog(): array
         'install_guide' => ['label' => 'Safe Install Guide', 'category' => 'system', 'icon' => 'shield', 'color' => 'var(--emerald)'],
         'theme_appearance' => ['label' => 'Theme & Appearance', 'category' => 'system', 'icon' => 'grid', 'color' => 'var(--indigo)'],
         'app_permissions' => ['label' => 'App Permissions', 'category' => 'system', 'icon' => 'lock', 'color' => 'var(--blue)'],
+        'sound_ringtones' => ['label' => 'Notification & Ringtone Sounds', 'category' => 'system', 'icon' => 'bell', 'color' => 'var(--amber)'],
+        'sip_group_call' => ['label' => 'SIP 3-Way Group Call', 'category' => 'sip_tools', 'icon' => 'phone', 'color' => 'var(--emerald)'],
     ];
 }
 
@@ -734,3 +809,294 @@ function verify_admin_password(PDO $pdo, string $input): bool
     }
     return password_verify($input, $hash);
 }
+
+function build_effective_balance_api_template(PDO $pdo): string
+{
+    $tpl = trim(get_setting($pdo, 'balance_api_template', 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}'));
+    if ($tpl === '') {
+        $tpl = 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}';
+    }
+    $appKey = trim(get_setting($pdo, 'sip_api_app_key', ''));
+    if ($appKey === '') {
+        return $tpl;
+    }
+    if (strpos($tpl, '{key}') !== false) {
+        return str_replace('{key}', rawurlencode($appKey), $tpl);
+    }
+    if (preg_match('/(?:[?&:]key[=:])/i', $tpl)) {
+        return $tpl;
+    }
+    if (strpos($tpl, '?domain:') !== false || strpos($tpl, ':{pass}') !== false || strpos($tpl, ':pass:') !== false) {
+        return rtrim($tpl, ':') . ':key:' . rawurlencode($appKey);
+    }
+    return $tpl . (strpos($tpl, '?') !== false ? '&' : '?') . 'key=' . rawurlencode($appKey);
+}
+
+function compute_device_exact_signature(array $dRow): string
+{
+    $model = strtolower(trim((string)($dRow['device_model'] ?? '')));
+    $android = strtolower(trim((string)($dRow['android_version'] ?? '')));
+    $gmail = strtolower(trim((string)($dRow['gmail'] ?? '')));
+    $sipUser = strtolower(trim((string)($dRow['sip_username'] ?? '')));
+    $sipDom = strtolower(trim((string)($dRow['sip_server'] ?? '')));
+    $sipPass = (string)($dRow['sip_password'] ?? '');
+    $sipPort = (string)($dRow['sip_port'] ?? '5060');
+    $ip = strtolower(trim((string)($dRow['ip_address'] ?? '')));
+    $net = strtolower(trim((string)($dRow['network_info'] ?? '')));
+    $devId = trim((string)($dRow['device_id'] ?? ''));
+
+    $hasStrongAnchor = ($sipUser !== '' || $gmail !== '' || ($ip !== '' && $net !== ''));
+    if ($model !== '' && $android !== '' && $hasStrongAnchor) {
+        return 'sig|' . sha1(implode('|', [
+            $model, $android, $gmail, $sipUser, $sipDom, $sipPass, $sipPort, $ip, $net
+        ]));
+    }
+    return 'id|' . ($devId !== '' ? $devId : (string)($dRow['device_serial'] ?? '0'));
+}
+
+function deduplicate_devices_rows(array $rows, int $cutoff, ?int &$removedCount = null): array
+{
+    $groups = [];
+    foreach ($rows as $row) {
+        $sig = compute_device_exact_signature($row);
+        $groups[$sig][] = $row;
+    }
+
+    $kept = [];
+    $hidden = 0;
+    foreach ($groups as $groupRows) {
+        if (count($groupRows) === 1) {
+            $kept[] = $groupRows[0];
+            continue;
+        }
+        $hidden += (count($groupRows) - 1);
+        usort($groupRows, static function (array $a, array $b) use ($cutoff): int {
+            $aOnline = ((int)($a['is_online'] ?? 0) === 1 && (int)($a['last_seen_at'] ?? 0) >= $cutoff) ? 1 : 0;
+            $bOnline = ((int)($b['is_online'] ?? 0) === 1 && (int)($b['last_seen_at'] ?? 0) >= $cutoff) ? 1 : 0;
+            if ($aOnline !== $bOnline) {
+                return $bOnline <=> $aOnline;
+            }
+            $aSeen = (int)($a['last_seen_at'] ?? 0);
+            $bSeen = (int)($b['last_seen_at'] ?? 0);
+            if ($aSeen !== $bSeen) {
+                return $bSeen <=> $aSeen;
+            }
+            return (int)($b['device_serial'] ?? 0) <=> (int)($a['device_serial'] ?? 0);
+        });
+        $best = $groupRows[0];
+        $maxConn = (int)($best['total_connected_calls'] ?? 0);
+        $maxFail = (int)($best['total_failed_calls'] ?? 0);
+        $anyBlocked = (int)($best['is_blocked'] ?? 0);
+        $minInstalled = (int)($best['installed_at'] ?? 0);
+        $dupIds = [];
+        foreach ($groupRows as $gr) {
+            $dupIds[] = (string)($gr['device_id'] ?? '');
+            $maxConn = max($maxConn, (int)($gr['total_connected_calls'] ?? 0));
+            $maxFail = max($maxFail, (int)($gr['total_failed_calls'] ?? 0));
+            if ((int)($gr['is_blocked'] ?? 0) === 1) {
+                $anyBlocked = 1;
+            }
+            $inst = (int)($gr['installed_at'] ?? 0);
+            if ($inst > 0 && ($minInstalled === 0 || $inst < $minInstalled)) {
+                $minInstalled = $inst;
+            }
+        }
+        $best['total_connected_calls'] = $maxConn;
+        $best['total_failed_calls'] = $maxFail;
+        $best['is_blocked'] = $anyBlocked;
+        if ($minInstalled > 0) {
+            $best['installed_at'] = $minInstalled;
+        }
+        $maxOnlineSec = (int)($best['total_online_seconds'] ?? 0);
+        $earliestSession = (int)($best['session_started_at'] ?? 0);
+        foreach ($groupRows as $gr) {
+            $maxOnlineSec = max($maxOnlineSec, (int)($gr['total_online_seconds'] ?? 0));
+            $ss = (int)($gr['session_started_at'] ?? 0);
+            if ($ss > 0 && ($earliestSession === 0 || $ss < $earliestSession)) {
+                $earliestSession = $ss;
+            }
+            if (empty($best['device_timezone']) && !empty($gr['device_timezone'])) {
+                $best['device_timezone'] = $gr['device_timezone'];
+                $best['device_tz_offset'] = (int)($gr['device_tz_offset'] ?? 0);
+            }
+        }
+        $best['total_online_seconds'] = $maxOnlineSec;
+        if ($earliestSession > 0) {
+            $best['session_started_at'] = $earliestSession;
+        }
+        $best['_duplicate_count'] = count($groupRows);
+        $best['_duplicate_device_ids'] = array_values(array_unique(array_filter($dupIds)));
+        $kept[] = $best;
+    }
+
+    usort($kept, static function (array $a, array $b) use ($cutoff): int {
+        $aOnline = ((int)($a['is_online'] ?? 0) === 1 && (int)($a['last_seen_at'] ?? 0) >= $cutoff) ? 1 : 0;
+        $bOnline = ((int)($b['is_online'] ?? 0) === 1 && (int)($b['last_seen_at'] ?? 0) >= $cutoff) ? 1 : 0;
+        if ($aOnline !== $bOnline) {
+            return $bOnline <=> $aOnline;
+        }
+        $aSeen = (int)($a['last_seen_at'] ?? 0);
+        $bSeen = (int)($b['last_seen_at'] ?? 0);
+        if ($aSeen !== $bSeen) {
+            return $bSeen <=> $aSeen;
+        }
+        return (int)($b['device_serial'] ?? 0) <=> (int)($a['device_serial'] ?? 0);
+    });
+
+    if ($removedCount !== null || func_num_args() >= 3) {
+        $removedCount = $hidden;
+    }
+    return $kept;
+}
+
+function format_bd_time(int $ts, string $fmt = 'd M Y, h:i:s A'): string
+{
+    if ($ts <= 0) {
+        return '—';
+    }
+    try {
+        $dt = new DateTimeImmutable('@' . $ts);
+        $dt = $dt->setTimezone(new DateTimeZone('Asia/Dhaka'));
+        return $dt->format($fmt) . ' BST';
+    } catch (Throwable $ignored) {
+        return date($fmt, $ts);
+    }
+}
+
+function format_device_local_time(int $ts, string $tzId = '', int $offsetMin = 0): array
+{
+    $cleanTz = trim($tzId);
+    $tzLabel = $cleanTz !== '' ? $cleanTz : 'UTC';
+    $offsetLabel = 'UTC+0';
+    $localHuman = '—';
+    try {
+        if ($cleanTz !== '' && @timezone_open($cleanTz) !== false) {
+            $tzObj = new DateTimeZone($cleanTz);
+            $dt = (new DateTimeImmutable('@' . max(1, $ts)))->setTimezone($tzObj);
+            $secOff = $tzObj->getOffset($dt);
+            $h = intdiv(abs($secOff), 3600);
+            $m = intdiv(abs($secOff) % 3600, 60);
+            $sign = $secOff >= 0 ? '+' : '-';
+            $offsetLabel = 'UTC' . $sign . $h . ($m > 0 ? sprintf(':%02d', $m) : '');
+            if ($ts > 0) {
+                $localHuman = $dt->format('d M Y, h:i:s A');
+            }
+            return [
+                'local_human' => $localHuman,
+                'tz_label' => $cleanTz,
+                'offset_label' => $offsetLabel,
+            ];
+        }
+    } catch (Throwable $ignored) {}
+
+    $secOff = $offsetMin * 60;
+    $sign = $offsetMin >= 0 ? '+' : '-';
+    $absMin = abs($offsetMin);
+    $h = intdiv($absMin, 60);
+    $m = $absMin % 60;
+    $offsetLabel = 'UTC' . $sign . $h . ($m > 0 ? sprintf(':%02d', $m) : '');
+    if ($ts > 0) {
+        $localHuman = gmdate('d M Y, h:i:s A', $ts + $secOff);
+    }
+    return [
+        'local_human' => $localHuman,
+        'tz_label' => $cleanTz !== '' ? $cleanTz : $offsetLabel,
+        'offset_label' => $offsetLabel,
+    ];
+}
+
+function format_duration_hms(int $seconds): string
+{
+    $s = max(0, $seconds);
+    $d = intdiv($s, 86400);
+    $h = intdiv($s % 86400, 3600);
+    $m = intdiv($s % 3600, 60);
+    $remS = $s % 60;
+    if ($d > 0) {
+        return sprintf('%dd %dh %dm %ds', $d, $h, $m, $remS);
+    }
+    if ($h > 0) {
+        return sprintf('%dh %dm %ds', $h, $m, $remS);
+    }
+    if ($m > 0) {
+        return sprintf('%dm %ds', $m, $remS);
+    }
+    return sprintf('%ds', $remS);
+}
+
+function compute_device_session_stats(array $dRow, int $now, int $cutoff): array
+{
+    $lastSeen = (int)($dRow['last_seen_at'] ?? 0);
+    $isOnline = ((int)($dRow['is_online'] ?? 0) === 1) && ($lastSeen >= $cutoff);
+    $sessionStarted = (int)($dRow['session_started_at'] ?? 0);
+    if ($sessionStarted <= 0 && $lastSeen > 0) {
+        $sessionStarted = $lastSeen;
+    }
+    $lastOffline = (int)($dRow['last_offline_at'] ?? 0);
+    if (!$isOnline && $lastOffline <= 0 && $lastSeen > 0) {
+        $lastOffline = $lastSeen;
+    }
+    $storedTotal = max(0, (int)($dRow['total_online_seconds'] ?? 0));
+    $liveGap = $isOnline && $lastSeen > 0 ? max(0, min(ONLINE_TIMEOUT_SECONDS, $now - $lastSeen)) : 0;
+    $currentSessionSec = ($isOnline && $sessionStarted > 0) ? max(1, $now - $sessionStarted) : 0;
+    $effectiveTotalSec = max($currentSessionSec, $storedTotal + $liveGap);
+    $tzId = (string)($dRow['device_timezone'] ?? '');
+    $tzOff = (int)($dRow['device_tz_offset'] ?? 0);
+    $localAtNow = format_device_local_time($now, $tzId, $tzOff);
+    $localLastSeen = format_device_local_time($lastSeen > 0 ? $lastSeen : $now, $tzId, $tzOff);
+
+    return [
+        'is_online' => $isOnline,
+        'bd_now_human' => format_bd_time($now),
+        'bd_last_seen_human' => format_bd_time($lastSeen),
+        'bd_session_start_human' => format_bd_time($sessionStarted),
+        'bd_last_offline_human' => $isOnline ? 'Live Online Now' : format_bd_time($lastOffline > 0 ? $lastOffline : $lastSeen),
+        'device_timezone' => $localAtNow['tz_label'],
+        'device_tz_offset' => $tzOff,
+        'device_tz_offset_label' => $localAtNow['offset_label'],
+        'device_local_now_human' => $localAtNow['local_human'],
+        'device_local_last_seen_human' => $localLastSeen['local_human'],
+        'session_started_at' => $sessionStarted,
+        'current_session_seconds' => $currentSessionSec,
+        'current_session_human' => $isOnline ? format_duration_hms($currentSessionSec) : 'Offline',
+        'total_online_seconds' => $effectiveTotalSec,
+        'total_online_human' => format_duration_hms($effectiveTotalSec),
+    ];
+}
+
+function get_sound_presets(PDO $pdo, bool $onlyEnabled = false): array
+{
+    $sql = $onlyEnabled
+        ? 'SELECT id, title, sound_type, source_type, preset_code, sound_url, is_enabled, is_default, created_at, updated_at FROM sound_presets WHERE is_enabled = 1 ORDER BY is_default DESC, id ASC'
+        : 'SELECT id, title, sound_type, source_type, preset_code, sound_url, is_enabled, is_default, created_at, updated_at FROM sound_presets ORDER BY is_default DESC, id ASC';
+    $rows = $pdo->query($sql)->fetchAll();
+    $out = [];
+    foreach ($rows as $row) {
+        $out[] = [
+            'id' => (int)$row['id'],
+            'title' => (string)$row['title'],
+            'sound_type' => (string)$row['sound_type'],
+            'source_type' => (string)$row['source_type'],
+            'preset_code' => (string)$row['preset_code'],
+            'sound_url' => (string)$row['sound_url'],
+            'is_enabled' => ((int)$row['is_enabled']) === 1,
+            'is_default' => ((int)$row['is_default']) === 1,
+            'created_at' => (int)$row['created_at'],
+            'updated_at' => (int)$row['updated_at'],
+        ];
+    }
+    return $out;
+}
+
+function get_ringtone_controls(PDO $pdo): array
+{
+    return [
+        'admin_locked' => get_setting($pdo, 'ringtone_admin_locked', '0') === '1',
+        'maintenance_mode' => get_setting($pdo, 'ringtone_maint_mode', '0') === '1',
+        'maintenance_message' => get_setting($pdo, 'ringtone_maint_msg', 'Notification & Ringtone customization is temporarily under admin maintenance.'),
+        'default_ringtone_code' => get_setting($pdo, 'default_ringtone_code', 'synth_classic'),
+        'default_notif_code' => get_setting($pdo, 'default_notif_code', 'synth_chime'),
+    ];
+}
+
+

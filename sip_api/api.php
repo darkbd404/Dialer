@@ -1,2071 +1,302 @@
 <?php
 declare(strict_types=1);
-
 /**
- * Salam Caller • Universal Live SIP Account Balance JSON API
- *
- * Supported Browser / App JSON API URL formats:
- *   1) Colon format:
- *      https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}
- *   2) Standard query format:
- *      https://salam864.shop/sip_api/api.php?domain={domain}&user={user}&port={port}&pass={pass}
+ * Salam Caller Protected SIP Balance API Gateway
+ * Copyright (c) 2026 Salam864.shop — Encrypted Runtime Module
  */
-
-@set_time_limit(35);
-@ini_set('display_errors', '0');
-if (function_exists('ob_start')) {
-    @ob_start();
-}
-
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization');
-header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
-    http_response_code(204);
+$__k = hash('sha256', 'e7a849104d935ce832382b1608dea07c088727c6fe657c23', true);
+$__b = <<<'SC_ENC'
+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
+SC_ENC;
+$__d = base64_decode(str_replace(["\r", "\n"], '', $__b), true);
+if ($__d === false) {
+    http_response_code(500);
     exit;
 }
-
-function get_developer_info(): array
-{
-    return [
-        'name'     => '👤ABDUS•SALAM',
-        'phone'    => '✆ 09696590864',
-        'telegram' => '🛡️ https://t.me/Salam230864',
-        'email'    => '📧 info@salam864.shop',
-        'gmail'    => '📧 salam230864@gmail.com',
-    ];
-}
-
-function parse_sip_request_params(): array
-{
-    $params = [
-        'domain' => '',
-        'user'   => '',
-        'port'   => 5060,
-        'pass'   => '',
-        'format' => 'json',
-    ];
-
-    $rawQuery = (string)($_SERVER['QUERY_STRING'] ?? '');
-    if ($rawQuery !== '') {
-        $decoded = rawurldecode($rawQuery);
-        $pattern = '/(?:^|:)(domain|host|server|user|username|port|pass|password|format):(.*?)(?=:(?:domain|host|server|user|username|port|pass|password|format):|$)/i';
-        if (preg_match_all($pattern, $decoded, $matches, PREG_SET_ORDER)) {
-            foreach ($matches as $m) {
-                $key = strtolower($m[1]);
-                $val = $m[2];
-                if ($key === 'domain' || $key === 'host' || $key === 'server') {
-                    $params['domain'] = trim($val);
-                } elseif ($key === 'user' || $key === 'username') {
-                    $params['user'] = trim($val);
-                } elseif ($key === 'port') {
-                    $p = (int)$val;
-                    if ($p >= 1 && $p <= 65535) {
-                        $params['port'] = $p;
-                    }
-                } elseif ($key === 'pass' || $key === 'password') {
-                    $params['pass'] = $val;
-                } elseif ($key === 'format') {
-                    $params['format'] = strtolower(trim($val)) === 'html' ? 'html' : 'json';
-                }
-            }
-        }
-    }
-
-    foreach (['domain', 'host', 'server'] as $k) {
-        if ($params['domain'] === '' && isset($_GET[$k])) {
-            $params['domain'] = trim((string)$_GET[$k]);
-        }
-    }
-    foreach (['user', 'username'] as $k) {
-        if ($params['user'] === '' && isset($_GET[$k])) {
-            $params['user'] = trim((string)$_GET[$k]);
-        }
-    }
-    if (isset($_GET['port'])) {
-        $p = (int)$_GET['port'];
-        if ($p >= 1 && $p <= 65535) {
-            $params['port'] = $p;
-        }
-    }
-    foreach (['pass', 'password'] as $k) {
-        if ($params['pass'] === '' && isset($_GET[$k])) {
-            $params['pass'] = (string)$_GET[$k];
-        }
-    }
-    if (isset($_GET['format']) && strtolower(trim((string)$_GET['format'])) === 'html') {
-        $params['format'] = 'html';
-    }
-
-    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-        $rawBody = file_get_contents('php://input');
-        $postData = [];
-        if (is_string($rawBody) && trim($rawBody) !== '') {
-            $json = json_decode($rawBody, true);
-            if (is_array($json)) {
-                $postData = $json;
-            }
-        }
-        if (empty($postData)) {
-            $postData = $_POST;
-        }
-        if ($params['domain'] === '' && !empty($postData['domain'])) {
-            $params['domain'] = trim((string)$postData['domain']);
-        }
-        if ($params['user'] === '' && !empty($postData['user'])) {
-            $params['user'] = trim((string)$postData['user']);
-        }
-        if ($params['user'] === '' && !empty($postData['username'])) {
-            $params['user'] = trim((string)$postData['username']);
-        }
-        if (!empty($postData['port'])) {
-            $p = (int)$postData['port'];
-            if ($p >= 1 && $p <= 65535) {
-                $params['port'] = $p;
-            }
-        }
-        if ($params['pass'] === '' && isset($postData['pass'])) {
-            $params['pass'] = (string)$postData['pass'];
-        }
-        if ($params['pass'] === '' && isset($postData['password'])) {
-            $params['pass'] = (string)$postData['password'];
-        }
-    }
-
-    if (strpos($params['user'], '@') !== false) {
-        [$uPart, $dPart] = explode('@', $params['user'], 2);
-        $params['user'] = trim($uPart);
-        if ($params['domain'] === '' && trim($dPart) !== '') {
-            $params['domain'] = trim($dPart);
-        }
-    }
-
-    return $params;
-}
-
-/**
- * Resolves and caches a public IPv4 address for SSRF validation and fast socket reuse.
- */
-function resolve_public_ip(string $host): string
-{
-    static $ipCache = [];
-    $h = strtolower(trim($host));
-    if ($h === '') {
-        return '';
-    }
-    if (isset($ipCache[$h])) {
-        return $ipCache[$h];
-    }
-
-    if (filter_var($h, FILTER_VALIDATE_IP) !== false) {
-        $ok = filter_var($h, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
-        $ipCache[$h] = $ok ? $h : '';
-        return $ipCache[$h];
-    }
-
-    $resolved = '';
-    if (function_exists('dns_get_record')) {
-        $recs = @dns_get_record($h, DNS_A);
-        if (is_array($recs) && !empty($recs[0]['ip'])) {
-            $resolved = (string)$recs[0]['ip'];
-        }
-    }
-    if ($resolved === '') {
-        $gh = @gethostbyname($h);
-        if (is_string($gh) && $gh !== $h && filter_var($gh, FILTER_VALIDATE_IP) !== false) {
-            $resolved = $gh;
-        }
-    }
-
-    if ($resolved === '' || filter_var($resolved, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-        $ipCache[$h] = '';
-        return '';
-    }
-
-    $ipCache[$h] = $resolved;
-    return $resolved;
-}
-
-/**
- * Validates domain/IP and blocks private/loopback targets (SSRF guard).
- */
-function sanitize_public_host(string $raw): string
-{
-    $host = trim($raw);
-    $host = preg_replace('#^(https?|sip|sips)://#i', '', $host);
-    $host = explode('/', $host)[0];
-    $host = explode(':', $host)[0];
-    $host = trim($host);
-
-    if ($host === '' || strlen($host) > 253) {
-        return '';
-    }
-
-    $isIp = filter_var($host, FILTER_VALIDATE_IP) !== false;
-    $isDomain = preg_match('/^(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}$/', $host) === 1;
-    if (!$isIp && !$isDomain) {
-        return '';
-    }
-
-    if (resolve_public_ip($host) === '') {
-        return '';
-    }
-
-    return strtolower($host);
-}
-
-/**
- * Resolves a relative href/action URL against a base URL safely.
- */
-function resolve_url(string $baseUrl, string $rel): string
-{
-    $rel = trim(html_entity_decode($rel, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
-    if ($rel === '' || $rel === '#') {
-        return $baseUrl;
-    }
-    if (stripos($rel, 'http://') === 0 || stripos($rel, 'https://') === 0) {
-        return $rel;
-    }
-    $parts = @parse_url($baseUrl);
-    if (!is_array($parts) || empty($parts['host'])) {
-        return $baseUrl;
-    }
-    $scheme = (string)($parts['scheme'] ?? 'https');
-    $host   = (string)$parts['host'];
-    $port   = isset($parts['port']) ? ':' . $parts['port'] : '';
-    $origin = "{$scheme}://{$host}{$port}";
-
-    if (strpos($rel, '//') === 0) {
-        return $scheme . ':' . $rel;
-    }
-    if (strpos($rel, '/') === 0) {
-        return $origin . $rel;
-    }
-    $basePath = (string)($parts['path'] ?? '/');
-    $dir = preg_replace('#/[^/]*$#', '/', $basePath);
-    if ($dir === '') {
-        $dir = '/';
-    }
-    return $origin . $dir . $rel;
-}
-
-/**
- * Concurrently tests TCP reachability for all candidate base URLs using non-blocking sockets (~1.5s total).
- */
-function filter_reachable_hosts_parallel(array $candidates, float $timeoutSec = 1.4): array
-{
-    $entries = [];
-    $sockets = [];
-
-    foreach ($candidates as $idx => $baseUrl) {
-        $parts = @parse_url($baseUrl);
-        if (!is_array($parts) || empty($parts['host'])) {
-            continue;
-        }
-        $host = strtolower((string)$parts['host']);
-        $ip = resolve_public_ip($host);
-        if ($ip === '') {
-            continue;
-        }
-        $scheme = strtolower((string)($parts['scheme'] ?? 'https'));
-        $port = (int)($parts['port'] ?? ($scheme === 'http' ? 80 : 443));
-
-        $sock = @stream_socket_client(
-            "tcp://{$ip}:{$port}",
-            $errno,
-            $errstr,
-            $timeoutSec,
-            STREAM_CLIENT_ASYNC_CONNECT | STREAM_CLIENT_CONNECT
-        );
-        if ($sock) {
-            stream_set_blocking($sock, false);
-            $key = (int)$sock;
-            $sockets[$key] = $sock;
-            $entries[$key] = [
-                'idx' => $idx,
-                'url' => $baseUrl,
-            ];
-        }
-    }
-
-    if (empty($sockets)) {
-        return [];
-    }
-
-    $liveByIdx = [];
-    $end = microtime(true) + $timeoutSec;
-
-    while (!empty($sockets) && microtime(true) < $end) {
-        $remaining = max(0.05, $end - microtime(true));
-        $sec = (int)floor($remaining);
-        $usec = (int)(($remaining - $sec) * 1000000);
-
-        $read = null;
-        $write = array_values($sockets);
-        $except = array_values($sockets);
-
-        $changed = @stream_select($read, $write, $except, $sec, $usec);
-        if ($changed === false) {
-            break;
-        }
-        if ($changed === 0) {
-            continue;
-        }
-
-        if (is_array($write)) {
-            foreach ($write as $wSock) {
-                $k = (int)$wSock;
-                // Check if TCP handshake actually succeeded using getpeername
-                $peer = @stream_socket_get_name($wSock, true);
-                if (is_string($peer) && $peer !== '' && isset($entries[$k])) {
-                    $liveByIdx[$entries[$k]['idx']] = $entries[$k]['url'];
-                }
-                @fclose($wSock);
-                unset($sockets[$k]);
-            }
-        }
-        if (is_array($except)) {
-            foreach ($except as $eSock) {
-                $k = (int)$eSock;
-                @fclose($eSock);
-                unset($sockets[$k]);
-            }
-        }
-    }
-
-    foreach ($sockets as $leftSock) {
-        @fclose($leftSock);
-    }
-
-    ksort($liveByIdx);
-    return array_values($liveByIdx);
-}
-
-function merge_cookie_string(string $existing, array $respHeaders): array
-{
-    $cookieMap = [];
-    if ($existing !== '') {
-        foreach (explode(';', $existing) as $pair) {
-            $kv = explode('=', trim($pair), 2);
-            if (count($kv) === 2 && $kv[0] !== '') {
-                $cookieMap[$kv[0]] = $kv[1];
-            }
-        }
-    }
-    $location = '';
-    foreach ($respHeaders as $hl) {
-        if (stripos($hl, 'Set-Cookie:') === 0) {
-            $cVal = trim(substr($hl, 11));
-            $firstPart = explode(';', $cVal, 2)[0];
-            $kv = explode('=', trim($firstPart), 2);
-            if (count($kv) === 2 && $kv[0] !== '') {
-                $cookieMap[$kv[0]] = $kv[1];
-            }
-        } elseif (stripos($hl, 'Location:') === 0) {
-            $location = trim(substr($hl, 9));
-        }
-    }
-    $pairs = [];
-    foreach ($cookieMap as $ck => $cv) {
-        $pairs[] = "{$ck}={$cv}";
-    }
-    return [implode('; ', $pairs), $location];
-}
-
-function build_curl_handle(array $req, bool $verifySsl, &$respHeaders)
-{
-    $url = (string)($req['url'] ?? '');
-    $method = strtoupper((string)($req['method'] ?? 'GET'));
-    $bodyData = $req['body'] ?? null;
-    $bodyType = (string)($req['body_type'] ?? 'json');
-    $extraHeaders = is_array($req['headers'] ?? null) ? $req['headers'] : [];
-    $cookies = (string)($req['cookies'] ?? '');
-    $timeout = (int)($req['timeout'] ?? 3);
-
-    $headers = array_merge([
-        'Accept: application/json, text/plain, application/xml, text/html, */*',
-        'User-Agent: Mozilla/5.0 (Linux; Android 13) SalamCaller-BalanceAPI/4.0',
-    ], $extraHeaders);
-
-    $ch = curl_init($url);
-    $opts = [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 2,
-        CURLOPT_TIMEOUT        => $timeout,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_MAXREDIRS      => 3,
-        CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,
-        CURLOPT_SSL_VERIFYPEER => $verifySsl,
-        CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
-        CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$respHeaders): int {
-            $respHeaders[] = $headerLine;
-            return strlen($headerLine);
-        },
-    ];
-
-    if ($cookies !== '') {
-        $opts[CURLOPT_COOKIE] = $cookies;
-    }
-
-    if ($method === 'POST') {
-        $opts[CURLOPT_POST] = true;
-        if ($bodyType === 'form') {
-            $payload = is_array($bodyData) ? http_build_query($bodyData) : (string)($bodyData ?? '');
-            $opts[CURLOPT_POSTFIELDS] = $payload;
-            $headers[] = 'Content-Type: application/x-www-form-urlencoded';
-        } else {
-            $payload = is_array($bodyData)
-                ? (json_encode($bodyData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}')
-                : (string)($bodyData ?? '{}');
-            $opts[CURLOPT_POSTFIELDS] = $payload;
-            $headers[] = 'Content-Type: application/json';
-        }
-    }
-
-    $opts[CURLOPT_HTTPHEADER] = $headers;
-    curl_setopt_array($ch, $opts);
-    return $ch;
-}
-
-/**
- * Single HTTP request using cURL with SSL fallback, safe redirect handling, and cookie capture.
- */
-function http_request(
-    string $method,
-    string $url,
-    $bodyData = null,
-    string $bodyType = 'json',
-    array $extraHeaders = [],
-    string $cookies = '',
-    int $redirDepth = 0,
-    int $timeout = 4
-): array {
-    if (!function_exists('curl_init')) {
-        return ['ok' => false, 'code' => 0, 'url' => $url, 'body' => '', 'cookies' => $cookies, 'error' => 'cURL extension missing'];
-    }
-
-    $urlParts = @parse_url($url);
-    $urlHost = (string)($urlParts['host'] ?? '');
-    if ($urlHost === '' || sanitize_public_host($urlHost) === '') {
-        return ['ok' => false, 'code' => 0, 'url' => $url, 'body' => '', 'cookies' => $cookies, 'error' => 'Blocked non-public target host'];
-    }
-
-    $execOne = static function (bool $verifySsl) use ($method, $url, $bodyData, $bodyType, $extraHeaders, $cookies, $timeout): array {
-        $respHeaders = [];
-        $ch = build_curl_handle([
-            'url'       => $url,
-            'method'    => $method,
-            'body'      => $bodyData,
-            'body_type' => $bodyType,
-            'headers'   => $extraHeaders,
-            'cookies'   => $cookies,
-            'timeout'   => $timeout,
-        ], $verifySsl, $respHeaders);
-
-        $body = curl_exec($ch);
-        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $errno = curl_errno($ch);
-        $err  = curl_error($ch);
-        curl_close($ch);
-
-        return [
-            'ok'          => is_string($body) && $code >= 200 && $code < 300,
-            'code'        => $code,
-            'body'        => is_string($body) ? $body : '',
-            'respHeaders' => $respHeaders,
-            'errno'       => $errno,
-            'error'       => $err,
-        ];
-    };
-
-    $res = $execOne(true);
-    if ($res['code'] === 0 && in_array($res['errno'], [35, 51, 60, 77, 83], true)) {
-        $res = $execOne(false);
-    }
-
-    list($mergedCookies, $location) = merge_cookie_string($cookies, $res['respHeaders']);
-
-    if (in_array($res['code'], [301, 302, 303, 307, 308], true) && $location !== '' && $redirDepth < 4) {
-        $nextUrl = resolve_url($url, $location);
-        $nextParts = @parse_url($nextUrl);
-        $nextHost = (string)($nextParts['host'] ?? '');
-        if ($nextHost !== '' && sanitize_public_host($nextHost) !== '') {
-            $nextMethod = in_array($res['code'], [301, 302, 303], true) ? 'GET' : $method;
-            $nextBody = $nextMethod === 'GET' ? null : $bodyData;
-            return http_request($nextMethod, $nextUrl, $nextBody, $bodyType, $extraHeaders, $mergedCookies, $redirDepth + 1, $timeout);
-        }
-    }
-
-    return [
-        'ok'      => $res['ok'],
-        'code'    => $res['code'],
-        'url'     => $url,
-        'body'    => $res['body'],
-        'cookies' => $mergedCookies,
-        'error'   => $res['error'],
-    ];
-}
-
-/**
- * Executes a batch of HTTP requests concurrently using curl_multi (~2-3s per batch).
- */
-function http_multi_batch(array $requests, int $maxConcurrency = 12, bool $followRedirect = true): array
-{
-    if (empty($requests)) {
-        return [];
-    }
-    if (!function_exists('curl_multi_init')) {
-        $out = [];
-        foreach ($requests as $key => $req) {
-            $out[$key] = http_request(
-                (string)($req['method'] ?? 'GET'),
-                (string)$req['url'],
-                $req['body'] ?? null,
-                (string)($req['body_type'] ?? 'json'),
-                is_array($req['headers'] ?? null) ? $req['headers'] : [],
-                (string)($req['cookies'] ?? ''),
-                0,
-                (int)($req['timeout'] ?? 3)
-            );
-        }
-        return $out;
-    }
-
-    $results = [];
-    $sslRetry = [];
-    $chunks = array_chunk($requests, $maxConcurrency, true);
-
-    foreach ($chunks as $chunk) {
-        $mh = curl_multi_init();
-        $handles = [];
-        $headersMap = [];
-
-        foreach ($chunk as $key => $req) {
-            $urlParts = @parse_url((string)($req['url'] ?? ''));
-            $urlHost = (string)($urlParts['host'] ?? '');
-            if ($urlHost === '' || sanitize_public_host($urlHost) === '') {
-                $results[$key] = [
-                    'ok' => false, 'code' => 0, 'url' => (string)($req['url'] ?? ''),
-                    'body' => '', 'cookies' => (string)($req['cookies'] ?? ''), 'error' => 'Blocked host',
-                ];
-                continue;
-            }
-            $headersMap[$key] = [];
-            $verifySsl = !isset($req['verify_ssl']) || (bool)$req['verify_ssl'];
-            $ch = build_curl_handle($req, $verifySsl, $headersMap[$key]);
-            $handles[$key] = $ch;
-            curl_multi_add_handle($mh, $ch);
-        }
-
-        if (!empty($handles)) {
-            $running = null;
-            do {
-                $status = curl_multi_exec($mh, $running);
-                if ($running) {
-                    curl_multi_select($mh, 0.2);
-                }
-            } while ($running > 0 && $status === CURLM_OK);
-
-            foreach ($handles as $key => $ch) {
-                $req = $chunk[$key];
-                $body = curl_multi_getcontent($ch);
-                $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                $errno = curl_errno($ch);
-                $err = curl_error($ch);
-
-                curl_multi_remove_handle($mh, $ch);
-                curl_close($ch);
-
-                if ($code === 0 && in_array($errno, [35, 51, 60, 77, 83], true) && !isset($req['verify_ssl'])) {
-                    $req['verify_ssl'] = false;
-                    $sslRetry[$key] = $req;
-                    continue;
-                }
-
-                list($mergedCookies, $location) = merge_cookie_string((string)($req['cookies'] ?? ''), $headersMap[$key]);
-                $results[$key] = [
-                    'ok'       => is_string($body) && $code >= 200 && $code < 300,
-                    'code'     => $code,
-                    'url'      => (string)$req['url'],
-                    'body'     => is_string($body) ? $body : '',
-                    'cookies'  => $mergedCookies,
-                    'location' => $location,
-                    'error'    => $err,
-                ];
-            }
-        }
-        curl_multi_close($mh);
-    }
-
-    // Retry only SSL-failed handles with verify_ssl = false
-    if (!empty($sslRetry)) {
-        $retryRes = http_multi_batch($sslRetry, $maxConcurrency, $followRedirect);
-        foreach ($retryRes as $k => $v) {
-            $results[$k] = $v;
-        }
-    }
-
-    // Follow 1-hop redirects if requested (keeps GET redirects fast)
-    if ($followRedirect) {
-        $redirBatch = [];
-        foreach ($results as $key => $res) {
-            if (in_array($res['code'], [301, 302, 303, 307, 308], true) && !empty($res['location'])) {
-                $origReq = $requests[$key] ?? [];
-                $depth = (int)($origReq['redir_depth'] ?? 0);
-                if ($depth < 2) {
-                    $nextUrl = resolve_url($res['url'], (string)$res['location']);
-                    $nextMethod = in_array($res['code'], [301, 302, 303], true) ? 'GET' : (string)($origReq['method'] ?? 'GET');
-                    $redirBatch[$key] = [
-                        'url'         => $nextUrl,
-                        'method'      => $nextMethod,
-                        'body'        => $nextMethod === 'GET' ? null : ($origReq['body'] ?? null),
-                        'body_type'   => $origReq['body_type'] ?? 'json',
-                        'headers'     => $origReq['headers'] ?? [],
-                        'cookies'     => $res['cookies'],
-                        'timeout'     => $origReq['timeout'] ?? 3,
-                        'redir_depth' => $depth + 1,
-                    ];
-                }
-            }
-        }
-        if (!empty($redirBatch)) {
-            $followed = http_multi_batch($redirBatch, $maxConcurrency, true);
-            foreach ($followed as $k => $v) {
-                $results[$k] = $v;
-            }
-        }
-    }
-
-    return $results;
-}
-
-function split_amount_currency(string $raw, string $fallbackCurrency = ''): ?array
-{
-    $s = trim($raw);
-    if ($s === '') {
-        return null;
-    }
-    if (!preg_match('/(-?\d+(?:,\d{3})*(?:\.\d+)?)/', $s, $m, PREG_OFFSET_CAPTURE)) {
-        return null;
-    }
-    $num = str_replace(',', '', $m[1][0]);
-    $pos = (int)$m[1][1];
-    $len = strlen($m[1][0]);
-    $rem = trim(substr($s, 0, $pos) . ' ' . substr($s, $pos + $len));
-    $cur = trim($fallbackCurrency);
-    if (preg_match('/(BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳|€|£|₹)/i', $rem, $cm)) {
-        $cur = strtoupper($cm[1]);
-    }
-    return ['balance' => $num, 'currency' => $cur];
-}
-
-/**
- * Recursively extracts balance, currency, and auth token from VoIP JSON responses.
- */
-function extract_balance_info($node, int $depth = 0): array
-{
-    if (!is_array($node) || $depth > 6) {
-        return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null];
-    }
-
-    if (!empty($node) && array_keys($node) === range(0, count($node) - 1)) {
-        foreach ($node as $item) {
-            if (is_array($item)) {
-                $sub = extract_balance_info($item, $depth + 1);
-                if ($sub['balance'] !== null || $sub['token'] !== null) {
-                    return $sub;
-                }
-            }
-        }
-        return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null];
-    }
-
-    $balanceKeys  = [
-        'balance_text', 'balance', 'credit', 'remaining_credit', 'user_balance',
-        'account_balance', 'available_balance', 'current_balance', 'call_balance',
-        'user_credit', 'bal', 'remain', 'talktime', 'amount', 'points', 'money', 'wallet', 'cash',
-        'creditlimit', 'main_balance',
-    ];
-    $currencyKeys = ['currency', 'currency_code', 'unit', 'symbol'];
-    $tokenKeys    = ['token', 'access_token', 'jwt', 'auth_token', 'session_id'];
-    $messageKeys  = ['message', 'error', 'msg', 'detail'];
-
-    $balance  = null;
-    $currency = '';
-    $token    = null;
-    $message  = null;
-
-    foreach ($balanceKeys as $k) {
-        if (array_key_exists($k, $node) && $node[$k] !== null && !is_array($node[$k])) {
-            $val = trim((string)$node[$k]);
-            if ($val !== '') {
-                $split = split_amount_currency($val, $currency);
-                if ($split !== null) {
-                    $balance = $split['balance'];
-                    if ($split['currency'] !== '') {
-                        $currency = $split['currency'];
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    foreach ($currencyKeys as $k) {
-        if (array_key_exists($k, $node) && $node[$k] !== null && !is_array($node[$k])) {
-            $val = trim((string)$node[$k]);
-            if ($val !== '') {
-                $currency = $val;
-                break;
-            }
-        }
-    }
-    foreach ($tokenKeys as $k) {
-        if (array_key_exists($k, $node) && is_string($node[$k]) && trim($node[$k]) !== '') {
-            $token = trim($node[$k]);
-            break;
-        }
-    }
-    foreach ($messageKeys as $k) {
-        if (array_key_exists($k, $node) && is_string($node[$k]) && trim($node[$k]) !== '') {
-            $message = trim($node[$k]);
-            break;
-        }
-    }
-
-    if ($balance === null || $currency === '' || $token === null) {
-        foreach (['data', 'client', 'user', 'account', 'wallet', 'result', 'info', 'rows', 'record', 'response', 'customer'] as $subKey) {
-            if (!empty($node[$subKey]) && is_array($node[$subKey])) {
-                $sub = extract_balance_info($node[$subKey], $depth + 1);
-                if ($balance === null && $sub['balance'] !== null) {
-                    $balance = $sub['balance'];
-                }
-                if ($currency === '' && $sub['currency'] !== '') {
-                    $currency = $sub['currency'];
-                }
-                if ($token === null && $sub['token'] !== null) {
-                    $token = $sub['token'];
-                }
-                if ($message === null && $sub['message'] !== null) {
-                    $message = $sub['message'];
-                }
-            }
-        }
-    }
-
-    return [
-        'balance'  => $balance,
-        'currency' => $currency,
-        'token'    => $token,
-        'message'  => $message,
-    ];
-}
-
-function detect_auth_failure_text(string $text): ?string
-{
-    if (preg_match('/\b(invalid\s+(?:user|username|password|login|pin|credentials|sip)|wrong\s+(?:password|username|pin)|incorrect\s+(?:password|username|credentials)|unauthorized|authentication\s+failed|login\s+failed|access\s+denied)\b/i', $text, $m)) {
-        return trim($m[0]);
-    }
-    return null;
-}
-
-/**
- * Extracts balance safely from an authenticated VoIP web portal HTML page (never from unauthenticated login forms).
- */
-function extract_authenticated_html_balance(string $html): array
-{
-    $trimmed = trim($html);
-    if ($trimmed === '') {
-        return ['balance' => null, 'currency' => '', 'auth_failed' => false, 'message' => null];
-    }
-
-    $authFail = detect_auth_failure_text(strip_tags($trimmed));
-    // If the page still shows a login password input, it is NOT an authenticated dashboard
-    if (preg_match('/<input\b[^>]*type\s*=\s*["\']?password["\']?/i', $trimmed)) {
-        return [
-            'balance'     => null,
-            'currency'    => '',
-            'auth_failed' => $authFail !== null,
-            'message'     => $authFail,
-        ];
-    }
-
-    // 1) Check inline JSON / JS props / data-balance attributes
-    if (preg_match('/data-(?:balance|credit)\s*=\s*["\']([^"\']{1,40})["\']/i', $trimmed, $dm)) {
-        $split = split_amount_currency($dm[1]);
-        if ($split !== null) {
-            return ['balance' => $split['balance'], 'currency' => $split['currency'], 'auth_failed' => false, 'message' => null];
-        }
-    }
-    if (preg_match('/["\']?(?:current_balance|account_balance|available_balance|user_balance|remaining_credit|balance|credit|wallet)["\']?\s*[:=]\s*["\']?(-?\d+(?:\.\d{1,4})?)["\']?(?:\s*,\s*["\']?currency["\']?\s*[:=]\s*["\']([A-Za-z$৳€£₹]{1,6})["\'])?/i', $trimmed, $jm)) {
-        return [
-            'balance'     => $jm[1],
-            'currency'    => isset($jm[2]) ? strtoupper(trim($jm[2])) : '',
-            'auth_failed' => false,
-            'message'     => null,
-        ];
-    }
-
-    // 2) Convert HTML block/cell boundaries to spaces/newlines so tables like <td>Balance</td><td>120.50 BDT</td> match cleanly
-    $noScripts = preg_replace('/<(script|style|noscript)\b[^>]*>.*?<\/\1>/is', ' ', $trimmed);
-    $spaced = preg_replace('/<\/(?:td|th|div|span|p|li|dd|dt|h[1-6]|label|strong|b|tr)>/i', "\n", (string)$noScripts);
-    $plain = html_entity_decode(strip_tags((string)$spaced), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-    $plain = preg_replace('/[ \t]+/', ' ', $plain);
-    $plain = preg_replace('/\R+/', "\n", (string)$plain);
-
-    $patterns = [
-        '/(?:current\s+balance|available\s+balance|account\s+balance|remaining\s+balance|main\s+balance|wallet\s+balance|your\s+balance(?:\s+is)?|remaining\s+credit|sip\s+balance|user\s+balance|talktime)\s*[:=\-\|\s\n]{1,6}([$৳€£₹]?\s*-?\d+(?:,\d{3})*(?:\.\d{1,4})?\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳|€|£|₹)?)/i',
-        '/(?:^|\n)\s*(?:balance|credit|wallet|bal)\s*[:=\-\|\s\n]{1,4}([$৳€£₹]?\s*-?\d+(?:,\d{3})*(?:\.\d{1,4})?\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳|€|£|₹)?)/im',
-    ];
-    foreach ($patterns as $pat) {
-        if (preg_match($pat, (string)$plain, $pm)) {
-            $split = split_amount_currency($pm[1]);
-            if ($split !== null) {
-                return ['balance' => $split['balance'], 'currency' => $split['currency'], 'auth_failed' => false, 'message' => null];
-            }
-        }
-    }
-
-    return ['balance' => null, 'currency' => '', 'auth_failed' => $authFail !== null, 'message' => $authFail];
-}
-
-/**
- * Parses JSON, XML, key=value, authenticated HTML, or plain-text BD VoIP balance responses.
- */
-function parse_any_balance_body(string $body, bool $allowHtmlDashboard = false): array
-{
-    $trimmed = trim($body);
-    if ($trimmed === '') {
-        return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null, 'auth_failed' => false];
-    }
-
-    $firstChar = $trimmed[0];
-    if ($firstChar === '{' || $firstChar === '[') {
-        $json = json_decode($trimmed, true);
-        if (is_array($json)) {
-            $parsed = extract_balance_info($json);
-            $authFailed = (
-                (isset($json['success']) && $json['success'] === false) ||
-                (isset($json['ok']) && $json['ok'] === false) ||
-                (isset($json['status']) && in_array(strtolower((string)$json['status']), ['error', 'fail', 'failed'], true))
-            ) && $parsed['balance'] === null;
-            $parsed['auth_failed'] = $authFailed;
-            return $parsed;
-        }
-    }
-
-    $lower = strtolower($trimmed);
-    $isHtmlDoc = (strpos($lower, '<html') !== false || strpos($lower, '<!doctype') !== false);
-    if ($isHtmlDoc) {
-        if (!$allowHtmlDashboard && strlen($trimmed) > 600) {
-            return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null, 'auth_failed' => false];
-        }
-        if ($allowHtmlDashboard) {
-            $htmlRes = extract_authenticated_html_balance($trimmed);
-            return [
-                'balance'     => $htmlRes['balance'],
-                'currency'    => $htmlRes['currency'],
-                'token'       => null,
-                'message'     => $htmlRes['message'],
-                'auth_failed' => $htmlRes['auth_failed'],
-            ];
-        }
-    }
-
-    if (detect_auth_failure_text($trimmed) !== null) {
-        return ['balance' => null, 'currency' => '', 'token' => null, 'message' => substr(strip_tags($trimmed), 0, 140), 'auth_failed' => true];
-    }
-
-    // 2) XML
-    $xmlCur = '';
-    if (preg_match('/<(?:currency|unit|currency_code)[^>]*>\s*([^<]{1,16})\s*<\//is', $trimmed, $cm)) {
-        $xmlCur = trim($cm[1]);
-    }
-    if (preg_match('/<(?:balance|credit|amount|user_balance|account_balance|remaining_credit|bal)[^>]*>\s*([^<]{1,40})\s*<\//is', $trimmed, $xm)) {
-        $split = split_amount_currency($xm[1], $xmlCur);
-        if ($split !== null) {
-            return ['balance' => $split['balance'], 'currency' => $split['currency'], 'token' => null, 'message' => null, 'auth_failed' => false];
-        }
-    }
-
-    // 3) Key=Value
-    $kvCur = '';
-    if (preg_match('/(?:^|[&\r\n\s])(?:currency|unit)\s*=\s*([A-Za-z$৳€£₹]{1,8})/i', $trimmed, $kcm)) {
-        $kvCur = trim($kcm[1]);
-    }
-    if (preg_match('/(?:^|[&\r\n\s])(?:balance|credit|bal|user_balance|account_balance|amount)\s*=\s*([^\r\n&]{1,32})/i', $trimmed, $kvm)) {
-        $split = split_amount_currency($kvm[1], $kvCur);
-        if ($split !== null) {
-            return ['balance' => $split['balance'], 'currency' => $split['currency'], 'token' => null, 'message' => null, 'auth_failed' => false];
-        }
-    }
-
-    // 4) Plain text labeled balance
-    $plain = trim(strip_tags($trimmed));
-    if (preg_match('/(?:current\s+balance|account\s+balance|your\s+balance(?:\s+is)?|remaining\s+balance|available\s+balance|balance|credit|talktime|bal)\s*(?:is|[:=\-])\s*([$৳€£₹]?\s*-?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳)?)/i', $plain, $pm)) {
-        $split = split_amount_currency($pm[1]);
-        if ($split !== null) {
-            return ['balance' => $split['balance'], 'currency' => $split['currency'], 'token' => null, 'message' => null, 'auth_failed' => false];
-        }
-    }
-
-    // 5) Pure scalar response ("125.50" / "125.50 BDT")
-    if (strlen($plain) <= 32 && preg_match('/^[$৳€£₹]?\s*-?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:BDT|TK|TAKA|USD|EUR|GBP|INR|AED|SAR|QAR|OMR|MYR|SGD|AUD|CAD|PKR|NPR|\$|৳)?$/i', $plain)) {
-        $split = split_amount_currency($plain);
-        if ($split !== null) {
-            return ['balance' => $split['balance'], 'currency' => $split['currency'], 'token' => null, 'message' => null, 'auth_failed' => false];
-        }
-    }
-
-    return ['balance' => null, 'currency' => '', 'token' => null, 'message' => null, 'auth_failed' => false];
-}
-
-function extract_sip_packet_balance(string $packet): ?array
-{
-    if (trim($packet) === '') {
-        return null;
-    }
-    $cur = '';
-    if (preg_match('/^(?:X-Balance-Currency|X-Currency|Currency|X-Unit|X-Account-Currency)\s*:\s*([^\r\n]+)/im', $packet, $cm)) {
-        $cur = trim($cm[1]);
-    }
-    if (preg_match('/^(?:X-Balance|X-User-Balance|X-Account-Balance|X-Remaining-Balance|X-Available-Balance|X-Call-Balance|X-Credit|P-Balance|Balance|User-Balance|Account-Balance|Credit)\s*:\s*([^\r\n]+)/im', $packet, $bm)) {
-        $split = split_amount_currency($bm[1], $cur);
-        if ($split !== null) {
-            return $split;
-        }
-    }
-    if (preg_match('/^(?:Contact|Call-Info|P-Charge-Info)\s*:[^\r\n]*\b(?:balance|credit|bal|amount)\s*[=:]\s*"?(-?\d+(?:\.\d+)?(?:\s*[A-Za-z$৳€£₹]{1,5})?)"?/im', $packet, $pm)) {
-        $split = split_amount_currency($pm[1], $cur);
-        if ($split !== null) {
-            return $split;
-        }
-    }
-    $bodyPos = strpos($packet, "\r\n\r\n");
-    if ($bodyPos !== false) {
-        $body = trim(substr($packet, $bodyPos + 4));
-        if ($body !== '') {
-            $parsed = parse_any_balance_body($body, false);
-            if ($parsed['balance'] !== null) {
-                return [
-                    'balance'  => $parsed['balance'],
-                    'currency' => $parsed['currency'] !== '' ? $parsed['currency'] : $cur,
-                ];
-            }
-        }
-    }
-    return null;
-}
-
-/**
- * RFC 3261 SIP REGISTER Digest probe over UDP with TCP fallback, real bound local IP/port,
- * proper Contact header, and immediate SUBSCRIBE (Event: balance).
- */
-function probe_sip_register_transport(string $transport, string $resolvedIp, string $domain, int $port, string $user, string $pass): array
-{
-    $protoLower = strtolower($transport) === 'tcp' ? 'tcp' : 'udp';
-    $protoUpper = strtoupper($protoLower);
-
-    $sock = @stream_socket_client("{$protoLower}://{$resolvedIp}:{$port}", $errno, $errstr, 1.5);
-    if (!$sock) {
-        return [
-            'reachable'   => false,
-            'status_code' => 0,
-            'auth_valid'  => null,
-            'balance'     => null,
-            'currency'    => '',
-            'message'     => "SIP {$protoUpper} unreachable ({$errstr})",
-        ];
-    }
-
-    stream_set_timeout($sock, 1, 500000);
-
-    $localAddr = @stream_socket_get_name($sock, false);
-    $localIp = '127.0.0.1';
-    $localPort = 5060;
-    if (is_string($localAddr) && strpos($localAddr, ':') !== false) {
-        $lastColon = strrpos($localAddr, ':');
-        if ($lastColon !== false) {
-            $candIp = trim(substr($localAddr, 0, $lastColon), '[]');
-            $candPort = (int)substr($localAddr, $lastColon + 1);
-            if ($candIp !== '' && $candIp !== '0.0.0.0') {
-                $localIp = $candIp;
-            }
-            if ($candPort > 0) {
-                $localPort = $candPort;
-            }
-        }
-    }
-
-    $branch1 = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
-    $callId  = substr(md5(uniqid((string)mt_rand(), true)), 0, 16) . '@' . $domain;
-    $tag     = substr(md5(uniqid('', true)), 0, 8);
-
-    $buildRegister = static function (int $cseq, string $branch, int $expiresSec = 60, string $authHeader = '') use ($protoUpper, $protoLower, $domain, $port, $user, $localIp, $localPort, $callId, $tag): string {
-        $msg  = "REGISTER sip:{$domain}:{$port} SIP/2.0\r\n";
-        $msg .= "Via: SIP/2.0/{$protoUpper} {$localIp}:{$localPort};branch={$branch};rport\r\n";
-        $msg .= "Max-Forwards: 70\r\n";
-        $msg .= "From: <sip:{$user}@{$domain}>;tag={$tag}\r\n";
-        $msg .= "To: <sip:{$user}@{$domain}>\r\n";
-        $msg .= "Call-ID: {$callId}\r\n";
-        $msg .= "CSeq: {$cseq} REGISTER\r\n";
-        $msg .= "Contact: <sip:{$user}@{$localIp}:{$localPort};transport={$protoLower}>\r\n";
-        $msg .= "Allow: INVITE, ACK, CANCEL, OPTIONS, BYE, REGISTER, SUBSCRIBE, NOTIFY\r\n";
-        $msg .= "User-Agent: SalamCaller-API/4.0\r\n";
-        if ($authHeader !== '') {
-            $msg .= $authHeader . "\r\n";
-        }
-        $msg .= "Expires: {$expiresSec}\r\n";
-        $msg .= "Content-Length: 0\r\n\r\n";
-        return $msg;
-    };
-
-    $buildDigestLine = static function (string $method, string $uri, string $chalHeader, string $headerName) use ($domain, $user, $pass): string {
-        preg_match('/realm="([^"]*)"/i', $chalHeader, $mRealm);
-        preg_match('/nonce="([^"]*)"/i', $chalHeader, $mNonce);
-        preg_match('/opaque="([^"]*)"/i', $chalHeader, $mOpaque);
-        preg_match('/qop="([^"]*)"/i', $chalHeader, $mQop);
-
-        $realm = $mRealm[1] ?? $domain;
-        $nonce = $mNonce[1] ?? '';
-        $ha1 = md5("{$user}:{$realm}:{$pass}");
-        $ha2 = md5("{$method}:{$uri}");
-        $qopList = isset($mQop[1]) ? array_map('trim', explode(',', $mQop[1])) : [];
-        if (in_array('auth', $qopList, true)) {
-            $nc = '00000001';
-            $cnonce = substr(md5(uniqid('', true)), 0, 8);
-            $respHash = md5("{$ha1}:{$nonce}:{$nc}:{$cnonce}:auth:{$ha2}");
-            $authLine = "{$headerName}: Digest username=\"{$user}\", realm=\"{$realm}\", nonce=\"{$nonce}\", uri=\"{$uri}\", qop=auth, nc={$nc}, cnonce=\"{$cnonce}\", response=\"{$respHash}\", algorithm=MD5";
-        } else {
-            $respHash = md5("{$ha1}:{$nonce}:{$ha2}");
-            $authLine = "{$headerName}: Digest username=\"{$user}\", realm=\"{$realm}\", nonce=\"{$nonce}\", uri=\"{$uri}\", response=\"{$respHash}\", algorithm=MD5";
-        }
-        if (!empty($mOpaque[1])) {
-            $authLine .= ', opaque="' . $mOpaque[1] . '"';
-        }
-        return $authLine;
-    };
-
-    fwrite($sock, $buildRegister(1, $branch1, 60));
-    $resp1 = @fread($sock, 4096);
-    if (!is_string($resp1) || $resp1 === '') {
-        fclose($sock);
-        return [
-            'reachable'   => false,
-            'status_code' => 0,
-            'auth_valid'  => null,
-            'balance'     => null,
-            'currency'    => '',
-            'message'     => "No SIP {$protoUpper} response",
-        ];
-    }
-
-    $sipBal = extract_sip_packet_balance($resp1);
-
-    preg_match('/^SIP\/2\.0\s+(\d{3})\s+([^\r\n]*)/i', $resp1, $statusMatch);
-    $code1 = isset($statusMatch[1]) ? (int)$statusMatch[1] : 0;
-
-    if ($code1 === 401 || $code1 === 407) {
-        $headerName = ($code1 === 407) ? 'Proxy-Authorization' : 'Authorization';
-        if (preg_match('/(?:WWW|Proxy)-Authenticate:\s*Digest\s+([^\r\n]+)/i', $resp1, $authMatch)) {
-            $chal = $authMatch[1];
-            $uri = "sip:{$domain}:{$port}";
-            $authLine = $buildDigestLine('REGISTER', $uri, $chal, $headerName);
-
-            $branch2 = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
-            fwrite($sock, $buildRegister(2, $branch2, 60, $authLine));
-            $resp2 = @fread($sock, 4096);
-
-            if (is_string($resp2) && preg_match('/^SIP\/2\.0\s+(\d{3})\s+([^\r\n]*)/i', $resp2, $st2)) {
-                $code2 = (int)$st2[1];
-                if ($sipBal === null) {
-                    $sipBal = extract_sip_packet_balance($resp2);
-                }
-
-                if ($code2 >= 200 && $code2 < 300 && $sipBal === null) {
-                    stream_set_timeout($sock, 0, 750000);
-                    $subTarget = "sip:{$user}@{$domain}";
-                    $subCallId = substr(md5(uniqid((string)mt_rand(), true)), 0, 16) . '@' . $domain;
-                    $buildSubscribe = static function (int $scseq, string $subAuth = '') use ($protoUpper, $protoLower, $domain, $user, $localIp, $localPort, $tag, $subTarget, $subCallId): string {
-                        $sBranch = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
-                        $sMsg  = "SUBSCRIBE {$subTarget} SIP/2.0\r\n";
-                        $sMsg .= "Via: SIP/2.0/{$protoUpper} {$localIp}:{$localPort};branch={$sBranch};rport\r\n";
-                        $sMsg .= "Max-Forwards: 70\r\n";
-                        $sMsg .= "From: <sip:{$user}@{$domain}>;tag={$tag}\r\n";
-                        $sMsg .= "To: <{$subTarget}>\r\n";
-                        $sMsg .= "Call-ID: {$subCallId}\r\n";
-                        $sMsg .= "CSeq: {$scseq} SUBSCRIBE\r\n";
-                        $sMsg .= "Contact: <sip:{$user}@{$localIp}:{$localPort};transport={$protoLower}>\r\n";
-                        $sMsg .= "Event: balance\r\n";
-                        $sMsg .= "Expires: 0\r\n";
-                        $sMsg .= "Accept: application/json, text/plain, application/xml\r\n";
-                        $sMsg .= "User-Agent: SalamCaller-API/4.0\r\n";
-                        if ($subAuth !== '') {
-                            $sMsg .= $subAuth . "\r\n";
-                        }
-                        $sMsg .= "Content-Length: 0\r\n\r\n";
-                        return $sMsg;
-                    };
-
-                    fwrite($sock, $buildSubscribe(3));
-                    for ($i = 0; $i < 3; $i++) {
-                        $extraPkt = @fread($sock, 4096);
-                        if (!is_string($extraPkt) || $extraPkt === '') {
-                            break;
-                        }
-                        $sipBal = extract_sip_packet_balance($extraPkt);
-                        if ($sipBal !== null) {
-                            break;
-                        }
-                        if (preg_match('/^SIP\/2\.0\s+(401|407)\s+/i', $extraPkt, $subSt) &&
-                            preg_match('/(?:WWW|Proxy)-Authenticate:\s*Digest\s+([^\r\n]+)/i', $extraPkt, $subChal)) {
-                            $sHdrName = ((int)$subSt[1] === 407) ? 'Proxy-Authorization' : 'Authorization';
-                            $sAuthLine = $buildDigestLine('SUBSCRIBE', $subTarget, $subChal[1], $sHdrName);
-                            fwrite($sock, $buildSubscribe(4, $sAuthLine));
-                        }
-                    }
-
-                    // Clean unregister after probe
-                    $branchUnreg = 'z9hG4bK-' . substr(md5(uniqid('', true)), 0, 12);
-                    @fwrite($sock, $buildRegister(5, $branchUnreg, 0, $authLine));
-                }
-
-                fclose($sock);
-                return [
-                    'reachable'   => true,
-                    'status_code' => $code2,
-                    'auth_valid'  => ($code2 >= 200 && $code2 < 300),
-                    'balance'     => $sipBal['balance'] ?? null,
-                    'currency'    => $sipBal['currency'] ?? '',
-                    'message'     => "SIP {$protoUpper} {$code2} " . trim($st2[2]),
-                ];
-            }
-        }
-    }
-
-    fclose($sock);
-    return [
-        'reachable'   => $code1 > 0,
-        'status_code' => $code1,
-        'auth_valid'  => ($code1 >= 200 && $code1 < 300),
-        'balance'     => $sipBal['balance'] ?? null,
-        'currency'    => $sipBal['currency'] ?? '',
-        'message'     => isset($statusMatch[0]) ? "SIP {$protoUpper}: " . trim($statusMatch[0]) : "Unknown SIP {$protoUpper} response",
-    ];
-}
-
-function probe_sip_register(string $domain, int $port, string $user, string $pass): array
-{
-    $resolvedIp = resolve_public_ip($domain);
-    if ($resolvedIp === '') {
-        return [
-            'reachable'   => false,
-            'status_code' => 0,
-            'auth_valid'  => null,
-            'balance'     => null,
-            'currency'    => '',
-            'message'     => "DNS failed for {$domain}",
-            'udp_detail'  => 'DNS resolution failed',
-            'tcp_detail'  => 'Skipped',
-        ];
-    }
-
-    $udp = probe_sip_register_transport('udp', $resolvedIp, $domain, $port, $user, $pass);
-    if ($udp['reachable']) {
-        $udp['udp_detail'] = $udp['message'];
-        $udp['tcp_detail'] = 'Not needed';
-        return $udp;
-    }
-
-    $tcp = probe_sip_register_transport('tcp', $resolvedIp, $domain, $port, $user, $pass);
-    $tcp['udp_detail'] = $udp['message'];
-    $tcp['tcp_detail'] = $tcp['message'];
-
-    if (!$tcp['reachable']) {
-        $tcp['message'] = "No SIP UDP/TCP response on {$domain}:{$port} (cPanel hosting firewall likely blocks outbound port {$port})";
-    }
-    return $tcp;
-}
-
-function build_candidate_hosts(string $domain): array
-{
-    $hosts = [];
-    if (strpos($domain, 'webvoice') !== false || $domain === '103.129.202.202') {
-        $hosts[] = 'https://billing.webvoice.net';
-        $hosts[] = 'http://billing.webvoice.net';
-    }
-
-    $hosts[] = 'https://' . $domain;
-    $hosts[] = 'http://' . $domain;
-
-    $isIp = filter_var($domain, FILTER_VALIDATE_IP) !== false;
-    $root = '';
-    if (!$isIp) {
-        $parts = explode('.', $domain);
-        $prefixes = ['sip', 'voip', 'pbx', 'voice', 'sbc', 'switch', 'proxy', 'server', 'sip1', 'sip2', 'gw', 'dialer', 's1', 's2'];
-        if (count($parts) >= 3 && in_array($parts[0], $prefixes, true)) {
-            $root = implode('.', array_slice($parts, 1));
-            // Check root domain right away (e.g. sip.amarip.net -> amarip.net)
-            $hosts[] = "https://{$root}";
-            $hosts[] = "http://{$root}";
-            foreach (['billing', 'portal', 'my', 'panel', 'user', 'client', 'app', 'voip', 'account', 'cp', 'reseller'] as $sub) {
-                $hosts[] = "https://{$sub}.{$root}";
-                $hosts[] = "http://{$sub}.{$root}";
-            }
-        } else {
-            foreach (['billing', 'portal', 'my', 'panel', 'user', 'client'] as $sub) {
-                $hosts[] = "https://{$sub}.{$domain}";
-                $hosts[] = "http://{$sub}.{$domain}";
-            }
-        }
-    }
-
-    // Alternate VoIP billing/portal ports (Semux, VOS3000, Web panels)
-    $hosts[] = 'https://' . $domain . ':8443';
-    $hosts[] = 'http://' . $domain . ':8080';
-    $hosts[] = 'https://' . $domain . ':8887';
-    $hosts[] = 'http://' . $domain . ':8887';
-    $hosts[] = 'http://' . $domain . ':8000';
-    $hosts[] = 'http://' . $domain . ':8888';
-    $hosts[] = 'https://' . $domain . ':6454';
-    if ($root !== '') {
-        $hosts[] = 'http://' . $root . ':8080';
-        $hosts[] = 'https://' . $root . ':8443';
-    }
-
-    return array_values(array_unique($hosts));
-}
-
-function make_success_response(string $domain, string $user, int $port, string $bal, string $cur, string $source = 'billing_api'): array
-{
-    $balText = ($cur !== '' && stripos($bal, $cur) === false)
-        ? trim($bal . ' ' . $cur)
-        : $bal;
-
-    return [
-        'ok'           => true,
-        'status'       => 'success',
-        'source'       => $source,
-        'domain'       => $domain,
-        'user'         => $user,
-        'port'         => $port,
-        'balance'      => $bal,
-        'balance_text' => $balText,
-        'currency'     => $cur,
-        'checked_at'   => date('Y-m-d H:i:s'),
-        'developer'    => get_developer_info(),
-    ];
-}
-
-/**
- * Parses an HTML page's <form> containing a password field, submits credentials with CSRF + cookies,
- * and checks both the POST result and dashboard links for account balance.
- */
-function attempt_portal_form_login(string $pageUrl, string $html, string $cookies, string $user, string $pass, string $domain): array
-{
-    $out = ['found' => false, 'balance' => null, 'currency' => '', 'auth_failed' => false, 'message' => null, 'api_hints' => [], 'protection' => ''];
-
-    // Detect Cloudflare / Bot protection / Captcha
-    $lowerHtml = strtolower($html);
-    if (strpos($lowerHtml, 'cf-browser-verification') !== false || strpos($lowerHtml, 'just a moment') !== false || strpos($lowerHtml, 'cf_chl_') !== false) {
-        $out['protection'] = 'Cloudflare anti-bot challenge detected on portal';
-    } elseif (strpos($lowerHtml, 'g-recaptcha') !== false || strpos($lowerHtml, 'h-captcha') !== false || strpos($lowerHtml, 'turnstile') !== false) {
-        $out['protection'] = 'CAPTCHA required by web portal login';
-    }
-
-    // Discover API path hints embedded in page HTML/scripts
-    if (preg_match_all('/["\'](\/[a-zA-Z0-9_\/-]*(?:api|mobile|user|auth|client|balance|account)[a-zA-Z0-9_\/-]{1,60})["\']/', $html, $hm)) {
-        foreach ($hm[1] as $hint) {
-            if (stripos($hint, 'login') !== false || stripos($hint, 'balance') !== false || stripos($hint, 'profile') !== false) {
-                $out['api_hints'][] = $hint;
-            }
-        }
-        $out['api_hints'] = array_values(array_unique(array_slice($out['api_hints'], 0, 6)));
-    }
-
-    // Extract <meta name="csrf-token" content="...">
-    $metaCsrf = '';
-    if (preg_match('/<meta\b[^>]*name\s*=\s*["\']csrf-token["\'][^>]*content\s*=\s*["\']([^"\']+)["\']/i', $html, $mm) ||
-        preg_match('/<meta\b[^>]*content\s*=\s*["\']([^"\']+)["\'][^>]*name\s*=\s*["\']csrf-token["\']/i', $html, $mm)) {
-        $metaCsrf = html_entity_decode($mm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
-    }
-
-    // Locate login <form> containing a password input
-    if (!preg_match_all('/<form\b([^>]*)>(.*?)<\/form>/is', $html, $forms, PREG_SET_ORDER)) {
-        return $out;
-    }
-
-    $targetFormAttrs = '';
-    $targetFormBody = '';
-    foreach ($forms as $f) {
-        if (preg_match('/type\s*=\s*["\']?password["\']?/i', $f[2])) {
-            $targetFormAttrs = $f[1];
-            $targetFormBody = $f[2];
-            break;
-        }
-    }
-    if ($targetFormBody === '') {
-        return $out;
-    }
-
-    $action = '';
-    if (preg_match('/action\s*=\s*["\']([^"\']*)["\']/i', $targetFormAttrs, $am)) {
-        $action = $am[1];
-    }
-    $formUrl = resolve_url($pageUrl, $action);
-
-    $method = 'POST';
-    if (preg_match('/method\s*=\s*["\']([^"\']*)["\']/i', $targetFormAttrs, $mtm)) {
-        if (strtoupper(trim($mtm[1])) === 'GET') {
-            $method = 'GET';
-        }
-    }
-
-    $fields = [];
-    $userField = '';
-    $passField = '';
-    $domainField = '';
-
-    if (preg_match_all('/<input\b([^>]+)>/is', $targetFormBody, $inputs)) {
-        foreach ($inputs[1] as $inAttrs) {
-            if (!preg_match('/\bname\s*=\s*["\']([^"\']+)["\']/i', $inAttrs, $nm)) {
-                continue;
-            }
-            $name = html_entity_decode($nm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
-            $type = 'text';
-            if (preg_match('/\btype\s*=\s*["\']?([a-zA-Z0-9_-]+)["\']?/i', $inAttrs, $tm)) {
-                $type = strtolower($tm[1]);
-            }
-            $val = '';
-            if (preg_match('/\bvalue\s*=\s*["\']([^"\']*)["\']/i', $inAttrs, $vm)) {
-                $val = html_entity_decode($vm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
-            }
-
-            if ($type === 'hidden') {
-                $fields[$name] = $val;
-            } elseif ($type === 'password' && $passField === '') {
-                $passField = $name;
-            } elseif ($type === 'submit' || $type === 'button') {
-                $fields[$name] = $val !== '' ? $val : 'Login';
-            } elseif (in_array($type, ['text', 'email', 'tel', 'number'], true)) {
-                $lName = strtolower($name);
-                if (strpos($lName, 'domain') !== false || strpos($lName, 'server') !== false || strpos($lName, 'host') !== false) {
-                    $domainField = $name;
-                } elseif (strpos($lName, 'pass') !== false || strpos($lName, 'pwd') !== false) {
-                    if ($passField === '') {
-                        $passField = $name;
-                    }
-                } elseif ($userField === '') {
-                    $userField = $name;
-                }
-            }
-        }
-    }
-
-    if ($userField === '') {
-        $userField = 'username';
-    }
-    if ($passField === '') {
-        $passField = 'password';
-    }
-    $fields[$userField] = $user;
-    $fields[$passField] = $pass;
-    if ($domainField !== '') {
-        $fields[$domainField] = $domain;
-    }
-    if ($metaCsrf !== '' && !isset($fields['_token']) && !isset($fields['csrf_token'])) {
-        $fields['_token'] = $metaCsrf;
-    }
-
-    $parts = @parse_url($pageUrl);
-    $origin = (isset($parts['scheme'], $parts['host']))
-        ? $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')
-        : '';
-
-    $extraHeaders = [];
-    if ($origin !== '') {
-        $extraHeaders[] = 'Origin: ' . $origin;
-        $extraHeaders[] = 'Referer: ' . $pageUrl;
-    }
-    if ($metaCsrf !== '') {
-        $extraHeaders[] = 'X-CSRF-TOKEN: ' . $metaCsrf;
-    }
-
-    $submitUrl = $formUrl;
-    if ($method === 'GET') {
-        $sep = strpos($submitUrl, '?') === false ? '?' : '&';
-        $resp = http_request('GET', $submitUrl . $sep . http_build_query($fields), null, 'form', $extraHeaders, $cookies, 0, 4);
-    } else {
-        $resp = http_request('POST', $submitUrl, $fields, 'form', $extraHeaders, $cookies, 0, 4);
-    }
-
-    if ($resp['ok'] && trim($resp['body']) !== '') {
-        $parsed = parse_any_balance_body($resp['body'], true);
-        if ($parsed['balance'] !== null) {
-            $out['found'] = true;
-            $out['balance'] = $parsed['balance'];
-            $out['currency'] = $parsed['currency'];
-            return $out;
-        }
-        if ($parsed['auth_failed']) {
-            $out['auth_failed'] = true;
-            $out['message'] = $parsed['message'] ?: 'Portal rejected SIP credentials';
-            return $out;
-        }
-
-        // If cookies changed (authenticated session) and login password input is gone, check dashboard links!
-        if ($resp['cookies'] !== '' && $origin !== '' &&
-            !preg_match('/<input\b[^>]*type\s*=\s*["\']?password["\']?/i', $resp['body'])) {
-            $dashUrls = [];
-            if (preg_match_all('/<a\b[^>]*href\s*=\s*["\']([^"\']+)["\']/i', $resp['body'], $links)) {
-                foreach ($links[1] as $href) {
-                    if (preg_match('/(dashboard|balance|account|profile|home|wallet|sip|credit)/i', $href)) {
-                        $dashUrls[] = resolve_url($resp['url'], $href);
-                    }
-                }
-            }
-            foreach (['/dashboard', '/home', '/user/dashboard', '/user/profile', '/profile', '/account', '/balance'] as $dp) {
-                $dashUrls[] = $origin . $dp;
-            }
-            $dashUrls = array_values(array_unique(array_slice($dashUrls, 0, 5)));
-            $dashBatch = [];
-            foreach ($dashUrls as $i => $du) {
-                $dashBatch["d_{$i}"] = [
-                    'url'     => $du,
-                    'method'  => 'GET',
-                    'cookies' => $resp['cookies'],
-                    'timeout' => 3,
-                ];
-            }
-            $dashResults = http_multi_batch($dashBatch, 5, true);
-            foreach ($dashResults as $dr) {
-                if ($dr['ok'] && trim($dr['body']) !== '') {
-                    $dp = parse_any_balance_body($dr['body'], true);
-                    if ($dp['balance'] !== null) {
-                        $out['found'] = true;
-                        $out['balance'] = $dp['balance'];
-                        $out['currency'] = $dp['currency'];
-                        return $out;
-                    }
-                }
-            }
-        }
-    }
-
-    return $out;
-}
-
-function fetch_live_sip_balance(string $domain, string $user, int $port, string $pass): array
-{
-    $startTime = microtime(true);
-    $deadline = $startTime + 20.0;
-
-    // Step 1: Fast RFC 3261 SIP probe (UDP + TCP fallback) so we know live SIP reachability immediately
-    $sipProbe = probe_sip_register($domain, $port, $user, $pass);
-    if ($sipProbe['balance'] !== null) {
-        return make_success_response($domain, $user, $port, (string)$sipProbe['balance'], (string)($sipProbe['currency'] ?? ''), 'sip_protocol');
-    }
-
-    // Step 2: Parallel non-blocking host + port discovery (~1.4s total), with direct HTTP/HTTPS fallback
-    $allHosts = build_candidate_hosts($domain);
-    $reachableHosts = filter_reachable_hosts_parallel($allHosts, 1.5);
-    $topHosts = array_slice($reachableHosts, 0, 5);
-    if (empty($topHosts)) {
-        $topHosts = array_slice($allHosts, 0, 4);
-    }
-
-    $lastError = 'No billing API returned balance';
-    $authFailedMsg = '';
-    $portalProtection = '';
-    $httpSummary = [];
-    $discoveredApiHints = [];
-
-    // Step 3: Fetch login/home pages on top web hosts in parallel -> smart HTML form login + API hint extraction
-    if (!empty($topHosts) && microtime(true) < ($deadline - 4.0)) {
-        $portalReqs = [];
-        foreach (array_slice($topHosts, 0, 3) as $hIdx => $baseUrl) {
-            foreach (['', '/login', '/user/login', '/auth/login', '/portal'] as $pIdx => $pPath) {
-                $portalReqs["p_{$hIdx}_{$pIdx}"] = [
-                    'url'     => $baseUrl . $pPath,
-                    'method'  => 'GET',
-                    'timeout' => 3,
-                ];
-            }
-        }
-        $portalPages = http_multi_batch($portalReqs, 12, true);
-        $triedFormTargets = [];
-
-        foreach ($portalPages as $k => $page) {
-            if ($page['code'] > 0) {
-                $parts = @parse_url($page['url']);
-                $hostLabel = ($parts['scheme'] ?? 'http') . '://' . ($parts['host'] ?? '') . (isset($parts['port']) ? ':' . $parts['port'] : '');
-                $httpSummary[$hostLabel][] = $page['code'];
-            }
-            if ($page['ok'] && trim($page['body']) !== '') {
-                $directJson = parse_any_balance_body($page['body'], false);
-                if ($directJson['balance'] !== null) {
-                    return make_success_response($domain, $user, $port, $directJson['balance'], $directJson['currency'], 'http_portal');
-                }
-                if (stripos($page['body'], '<form') !== false) {
-                    // Deduplicate by final URL + form presence
-                    $urlKey = explode('?', $page['url'], 2)[0];
-                    if (isset($triedFormTargets[$urlKey])) {
-                        continue;
-                    }
-                    $triedFormTargets[$urlKey] = true;
-
-                    $formRes = attempt_portal_form_login($page['url'], $page['body'], $page['cookies'], $user, $pass, $domain);
-                    if (!empty($formRes['api_hints'])) {
-                        $discoveredApiHints = array_merge($discoveredApiHints, $formRes['api_hints']);
-                    }
-                    if (!empty($formRes['protection']) && $portalProtection === '') {
-                        $portalProtection = $formRes['protection'];
-                    }
-                    if ($formRes['found']) {
-                        return make_success_response($domain, $user, $port, (string)$formRes['balance'], (string)$formRes['currency'], 'portal_form');
-                    }
-                    if ($formRes['auth_failed'] && !empty($formRes['message'])) {
-                        $authFailedMsg = $formRes['message'];
-                    }
-                }
-            }
-        }
-    }
-
-    // Step 4: Parallel JSON POST API probing via curl_multi across top hosts
-    $jsonEndpoints = array_values(array_unique(array_merge(
-        $discoveredApiHints,
-        [
-            '/api/mobile/login',
-            '/api/mobile/balance',
-            '/api/login',
-            '/api/auth/login',
-            '/api/v1/login',
-            '/api/v1/mobile/login',
-            '/api/v1/balance',
-            '/api/balance',
-            '/api/user/balance',
-            '/api/client/balance',
-            '/api/account/balance',
-            '/api/sip/balance',
-            '/mobile/login',
-            '/mobile/balance',
-        ]
-    )));
-
-    $credJsonPayload = [
-        'username'     => $user,
-        'user'         => $user,
-        'login'        => $user,
-        'sip_username' => $user,
-        'password'     => $pass,
-        'pass'         => $pass,
-        'domain'       => $domain,
-        'port'         => $port,
-    ];
-
-    if (!empty($topHosts) && microtime(true) < ($deadline - 3.0)) {
-        $jsonBatch = [];
-        $baseByKey = [];
-        foreach (array_slice($topHosts, 0, 3) as $hIdx => $baseUrl) {
-            foreach ($jsonEndpoints as $eIdx => $ep) {
-                $key = "j_{$hIdx}_{$eIdx}";
-                $baseByKey[$key] = $baseUrl;
-                $jsonBatch[$key] = [
-                    'url'       => $baseUrl . $ep,
-                    'method'    => 'POST',
-                    'body'      => $credJsonPayload,
-                    'body_type' => 'json',
-                    'timeout'   => 3,
-                ];
-            }
-        }
-
-        $jsonResults = http_multi_batch($jsonBatch, 14, true);
-        $followTokenBatches = [];
-
-        foreach ($jsonResults as $key => $res) {
-            if ($res['code'] > 0) {
-                $httpSummary[$baseByKey[$key]][] = $res['code'];
-            }
-            if ($res['code'] === 401 || $res['code'] === 403) {
-                $p = parse_any_balance_body($res['body'], false);
-                if ($p['message']) {
-                    $authFailedMsg = $p['message'];
-                }
-                continue;
-            }
-            if (!$res['ok'] || trim($res['body']) === '') {
-                if ($res['error'] !== '' && $lastError === 'No billing API returned balance') {
-                    $lastError = $res['error'];
-                }
-                continue;
-            }
-
-            $parsed = parse_any_balance_body($res['body'], false);
-            if ($parsed['auth_failed']) {
-                $authFailedMsg = $parsed['message'] ?: ($authFailedMsg !== '' ? $authFailedMsg : 'Login rejected by SIP server');
-                continue;
-            }
-            if ($parsed['balance'] !== null) {
-                return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_json');
-            }
-            if ($parsed['token'] !== null) {
-                $bUrl = $baseByKey[$key];
-                foreach (['/api/mobile/balance', '/api/mobile/profile', '/api/mobile/user', '/api/balance', '/api/user/balance', '/api/user', '/api/profile', '/api/v1/balance', '/api/v1/profile'] as $fp) {
-                    $followTokenBatches[] = [
-                        'url'     => $bUrl . $fp,
-                        'method'  => 'GET',
-                        'headers' => [
-                            'Authorization: Bearer ' . $parsed['token'],
-                            'access_token: ' . $parsed['token'],
-                        ],
-                        'cookies' => $res['cookies'],
-                        'timeout' => 3,
-                    ];
-                }
-            }
-        }
-
-        if (!empty($followTokenBatches) && microtime(true) < $deadline) {
-            $followRes = http_multi_batch($followTokenBatches, 10, true);
-            foreach ($followRes as $fr) {
-                if ($fr['ok'] && trim($fr['body']) !== '') {
-                    $fpParsed = parse_any_balance_body($fr['body'], true);
-                    if ($fpParsed['balance'] !== null) {
-                        return make_success_response($domain, $user, $port, $fpParsed['balance'], $fpParsed['currency'], 'http_bearer');
-                    }
-                }
-            }
-        }
-    }
-
-    // Step 5: Parallel GET Query APIs (iTelSwitch, VoipSwitch, A2Billing, BD PHP Billing Scripts)
-    $queryPaths = [
-        '/getbalance.php',
-        '/balance.php',
-        '/get_balance.php',
-        '/checkbalance.php',
-        '/check_balance.php',
-        '/api/getbalance.php',
-        '/api/balance.php',
-        '/api/get_balance.php',
-        '/api/balance',
-        '/api/getbalance',
-        '/getbalance',
-        '/balance',
-        '/mobile/getbalance',
-        '/mobile/balance',
-        '/itelbilling/getbalance.php',
-        '/billing/getbalance.php',
-        '/billing/balance.php',
-        '/vsservices/rest/balance',
-        '/vsservices/getbalance',
-        '/sip/balance',
-        '/user/balance',
-    ];
-
-    $uEnc = rawurlencode($user);
-    $pEnc = rawurlencode($pass);
-
-    if (!empty($topHosts) && microtime(true) < ($deadline - 2.0)) {
-        $qBatch = [];
-        foreach (array_slice($topHosts, 0, 3) as $hIdx => $baseUrl) {
-            foreach ($queryPaths as $qIdx => $qPath) {
-                $qBatch["qu_{$hIdx}_{$qIdx}"] = [
-                    'url'     => $baseUrl . $qPath . "?user={$uEnc}&pass={$pEnc}",
-                    'method'  => 'GET',
-                    'timeout' => 3,
-                ];
-            }
-        }
-        $qResults = http_multi_batch($qBatch, 14, true);
-        $altQueryBatch = [];
-
-        foreach ($qResults as $key => $res) {
-            if ($res['ok'] && trim($res['body']) !== '') {
-                $parsed = parse_any_balance_body($res['body'], false);
-                if ($parsed['auth_failed']) {
-                    $authFailedMsg = $parsed['message'] ?: $authFailedMsg;
-                } elseif ($parsed['balance'] !== null) {
-                    return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_get');
-                } elseif ($res['code'] >= 200 && $res['code'] < 300) {
-                    // Path exists, try alt ?username=&password= / ?pin=&pass=
-                    if (preg_match('/^qu_(\d+)_(\d+)$/', $key, $km)) {
-                        $baseUrl = $topHosts[(int)$km[1]];
-                        $qPath = $queryPaths[(int)$km[2]];
-                        $altQueryBatch[] = [
-                            'url'     => $baseUrl . $qPath . "?username={$uEnc}&password={$pEnc}",
-                            'method'  => 'GET',
-                            'timeout' => 3,
-                        ];
-                        $altQueryBatch[] = [
-                            'url'     => $baseUrl . $qPath . "?pin={$uEnc}&pass={$pEnc}",
-                            'method'  => 'GET',
-                            'timeout' => 3,
-                        ];
-                    }
-                }
-            }
-        }
-
-        if (!empty($altQueryBatch) && microtime(true) < $deadline) {
-            $altRes = http_multi_batch($altQueryBatch, 12, true);
-            foreach ($altRes as $ar) {
-                if ($ar['ok'] && trim($ar['body']) !== '') {
-                    $parsed = parse_any_balance_body($ar['body'], false);
-                    if ($parsed['balance'] !== null) {
-                        return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_get_alt');
-                    }
-                }
-            }
-        }
-    }
-
-    // Step 6: Form POST APIs (MagnusBilling, ASTPP, A2Billing) + HTTP Basic Auth (VOS3000) in parallel
-    if (!empty($topHosts) && microtime(true) < $deadline) {
-        $formAndBasicBatch = [];
-        $formBaseMap = [];
-
-        $formEndpoints = [
-            '/getbalance.php',
-            '/balance.php',
-            '/api/balance.php',
-            '/api/getbalance.php',
-            '/index.php/authentication/login',
-            '/mbilling/index.php/authentication/login',
-            '/customer/userinfo.php',
-            '/user/login',
-        ];
-        $basicHeader = 'Authorization: Basic ' . base64_encode($user . ':' . $pass);
-
-        foreach (array_slice($topHosts, 0, 3) as $hIdx => $baseUrl) {
-            foreach ($formEndpoints as $fIdx => $fPath) {
-                $k = "fb_{$hIdx}_{$fIdx}";
-                $formBaseMap[$k] = $baseUrl;
-                $formAndBasicBatch[$k] = [
-                    'url'       => $baseUrl . $fPath,
-                    'method'    => 'POST',
-                    'body'      => [
-                        'user'        => $user,
-                        'username'    => $user,
-                        'pr_login'    => $user,
-                        'pass'        => $pass,
-                        'password'    => $pass,
-                        'pr_password' => $pass,
-                    ],
-                    'body_type' => 'form',
-                    'timeout'   => 3,
-                ];
-            }
-            foreach (['/api/account/balance?account_id=' . $uEnc, '/api/balance', '/api/v1/balance', '/user/balance'] as $bIdx => $bPath) {
-                $k = "ba_{$hIdx}_{$bIdx}";
-                $formBaseMap[$k] = $baseUrl;
-                $formAndBasicBatch[$k] = [
-                    'url'     => $baseUrl . $bPath,
-                    'method'  => 'GET',
-                    'headers' => [$basicHeader],
-                    'timeout' => 3,
-                ];
-            }
-        }
-
-        $fbResults = http_multi_batch($formAndBasicBatch, 14, true);
-        $sessionFollowBatch = [];
-
-        foreach ($fbResults as $k => $res) {
-            if ($res['ok'] && trim($res['body']) !== '') {
-                $parsed = parse_any_balance_body($res['body'], true);
-                if ($parsed['auth_failed'] && !empty($parsed['message'])) {
-                    $authFailedMsg = $parsed['message'];
-                }
-                if ($parsed['balance'] !== null) {
-                    return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], strpos($k, 'ba_') === 0 ? 'http_basic' : 'http_form');
-                }
-                if ($res['cookies'] !== '' && strpos($k, 'fb_') === 0) {
-                    $bUrl = $formBaseMap[$k];
-                    foreach (['/index.php/user/read', '/mbilling/index.php/user/read', '/user/getBalance', '/user/balance', '/api/balance'] as $fp) {
-                        $sessionFollowBatch[] = [
-                            'url'     => $bUrl . $fp,
-                            'method'  => 'GET',
-                            'cookies' => $res['cookies'],
-                            'timeout' => 3,
-                        ];
-                    }
-                }
-            }
-        }
-
-        if (!empty($sessionFollowBatch) && microtime(true) < $deadline) {
-            $sfRes = http_multi_batch($sessionFollowBatch, 10, true);
-            foreach ($sfRes as $sr) {
-                if ($sr['ok'] && trim($sr['body']) !== '') {
-                    $parsed = parse_any_balance_body($sr['body'], true);
-                    if ($parsed['balance'] !== null) {
-                        return make_success_response($domain, $user, $port, $parsed['balance'], $parsed['currency'], 'http_session');
-                    }
-                }
-            }
-        }
-    }
-
-    // Step 7: Verified live-synced device balance cache (used when cPanel firewall blocks SIP ports
-    // or billing web panel is inaccessible from server, ONLY if SIP password strictly matches)
-    if ($authFailedMsg === '' && (!isset($sipProbe['auth_valid']) || $sipProbe['auth_valid'] !== false)) {
-        $syncedFallback = fetch_synced_device_balance_fallback($domain, $user, $port, $pass);
-        if ($syncedFallback !== null) {
-            return $syncedFallback;
-        }
-    }
-
-    // Build diagnostic summary without exposing sensitive data
-    $httpCodesClean = [];
-    foreach ($httpSummary as $hUrl => $codes) {
-        $httpCodesClean[$hUrl] = array_values(array_unique($codes));
-    }
-
-    $diagNote = '';
-    if (empty($sipProbe['reachable']) && $portalProtection !== '') {
-        $diagNote = $portalProtection . '; outbound SIP port ' . $port . ' is also unreachable from this hosting server.';
-    } elseif ($portalProtection !== '') {
-        $diagNote = $portalProtection;
-    } elseif (empty($sipProbe['reachable']) && empty($topHosts)) {
-        $diagNote = "Neither SIP port {$port} (UDP/TCP) nor an HTTP/HTTPS billing portal on {$domain} was reachable from this cPanel server.";
-    } elseif (empty($sipProbe['reachable'])) {
-        $diagNote = "Outbound SIP UDP/TCP port {$port} is blocked/unresponsive from cPanel hosting, and the web portal on {$domain} did not expose an open balance API.";
-    } elseif (!empty($sipProbe['auth_valid'])) {
-        $diagNote = 'SIP credentials verified OK over SIP protocol, but this provider does not send balance in SIP headers and has no open web balance API.';
-    }
-
-    $diagnostics = [
-        'elapsed_sec'          => round(microtime(true) - $startTime, 2),
-        'sip_udp'              => $sipProbe['udp_detail'] ?? $sipProbe['message'],
-        'sip_tcp'              => $sipProbe['tcp_detail'] ?? '',
-        'reachable_http_hosts' => $topHosts,
-        'http_status_codes'    => $httpCodesClean,
-        'portal_protection'    => $portalProtection !== '' ? $portalProtection : null,
-        'note'                 => $diagNote,
-    ];
-
-    if ($authFailedMsg !== '' && empty($sipProbe['auth_valid'])) {
-        return [
-            'ok'             => false,
-            'status'         => 'auth_failed',
-            'domain'         => $domain,
-            'user'           => $user,
-            'port'           => $port,
-            'balance'        => null,
-            'balance_text'   => '',
-            'currency'       => '',
-            'sip_reachable'  => $sipProbe['reachable'],
-            'sip_auth_valid' => $sipProbe['auth_valid'] ?? null,
-            'sip_status'     => $sipProbe['message'],
-            'error'          => $authFailedMsg,
-            'diagnostics'    => $diagnostics,
-            'checked_at'     => date('Y-m-d H:i:s'),
-            'developer'      => get_developer_info(),
-        ];
-    }
-
-    return [
-        'ok'             => false,
-        'status'         => !empty($sipProbe['auth_valid']) ? 'balance_api_unavailable' : 'error',
-        'domain'         => $domain,
-        'user'           => $user,
-        'port'           => $port,
-        'balance'        => null,
-        'balance_text'   => '',
-        'currency'       => '',
-        'sip_reachable'  => $sipProbe['reachable'],
-        'sip_auth_valid' => $sipProbe['auth_valid'] ?? null,
-        'sip_status'     => $sipProbe['message'],
-        'error'          => $diagNote !== '' ? $diagNote : $lastError,
-        'diagnostics'    => $diagnostics,
-        'checked_at'     => date('Y-m-d H:i:s'),
-        'developer'      => get_developer_info(),
-    ];
-}
-
-function fetch_synced_device_balance_fallback(string $domain, string $user, int $port, string $pass): ?array
-{
-    if (!class_exists('PDO')) {
-        return null;
-    }
-    $dbCandidates = [
-        dirname(__DIR__) . '/Salam_Caller/data/salam_admin.sqlite',
-        dirname(__DIR__) . '/admin-panel/data/salam_admin.sqlite',
-        dirname(__DIR__) . '/data/salam_admin.sqlite',
-    ];
-    $dbPath = '';
-    foreach ($dbCandidates as $cand) {
-        if (is_file($cand) && is_readable($cand)) {
-            $dbPath = $cand;
-            break;
-        }
-    }
-    if ($dbPath === '') {
-        return null;
-    }
-
-    $normHost = static function (string $h): string {
-        $h = strtolower(trim($h));
-        $h = preg_replace('#^(https?|sip|sips)://#', '', $h);
-        $h = explode('/', $h)[0];
-        $h = explode(':', $h)[0];
-        return trim($h);
-    };
-    $extractSyncedBal = static function (string $raw): array {
-        $raw = trim($raw);
-        if ($raw === '' || $raw === '—' || strcasecmp($raw, 'Active') === 0 || strcasecmp($raw, 'Checking...') === 0) {
-            return [null, ''];
-        }
-        $parsed = parse_any_balance_body($raw, true);
-        if ($parsed['balance'] !== null) {
-            return [$parsed['balance'], (string)$parsed['currency']];
-        }
-        if (preg_match('/(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*([A-Za-z$€£¥₹৳]{0,6})/', $raw, $m)) {
-            $num = str_replace(',', '', $m[1]);
-            $cur = strtoupper(trim($m[2]));
-            return [$num, $cur];
-        }
-        return [null, ''];
-    };
-
-    try {
-        $pdo = new PDO('sqlite:' . $dbPath, null, null, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        ]);
-
-        $targetDomain = $normHost($domain);
-        $targetUser = strtolower(trim($user));
-
-        $rows = $pdo->query("
-            SELECT device_id, sip_username, sip_password, sip_server, sip_port, sip_balance, sip_accounts_json, last_seen_at
-            FROM devices
-            WHERE sip_balance <> '' AND sip_balance <> '—'
-            ORDER BY last_seen_at DESC
-            LIMIT 250
-        ")->fetchAll();
-
-        foreach ($rows as $row) {
-            $rawHandle = trim((string)($row['sip_username'] ?? ''));
-            $rowDomain = $normHost((string)($row['sip_server'] ?? ''));
-            $rowUser = $rawHandle;
-            if (strpos($rawHandle, '@') !== false) {
-                [$uPart, $dPart] = explode('@', $rawHandle, 2);
-                $rowUser = trim($uPart);
-                if ($rowDomain === '') {
-                    $rowDomain = $normHost($dPart);
-                }
-            }
-            $rowPass = (string)($row['sip_password'] ?? '');
-            if (strtolower($rowUser) === $targetUser &&
-                ($rowDomain === $targetDomain || $rowDomain === '' || strpos($rowDomain, $targetDomain) !== false || strpos($targetDomain, $rowDomain) !== false) &&
-                $rowPass !== '' &&
-                hash_equals($rowPass, $pass)) {
-                [$balNum, $balCur] = $extractSyncedBal((string)($row['sip_balance'] ?? ''));
-                if ($balNum !== null) {
-                    $resp = make_success_response($domain, $user, $port, $balNum, $balCur, 'synced_device_cache');
-                    $resp['synced_at'] = date('Y-m-d H:i:s', (int)($row['last_seen_at'] ?? time()));
-                    return $resp;
-                }
-            }
-
-            if (!empty($row['sip_accounts_json'])) {
-                $accList = json_decode((string)$row['sip_accounts_json'], true);
-                if (is_array($accList)) {
-                    foreach ($accList as $acc) {
-                        if (!is_array($acc)) continue;
-                        $au = strtolower(trim((string)($acc['username'] ?? $acc['sip_user'] ?? '')));
-                        $ad = $normHost((string)($acc['domain'] ?? $acc['server'] ?? ''));
-                        $ap = (string)($acc['password'] ?? '');
-                        $ab = (string)($acc['balance'] ?? '');
-                        if ($ab === '' || $ab === '—') {
-                            $ab = (string)($row['sip_balance'] ?? '');
-                        }
-                        if ($au === $targetUser &&
-                            ($ad === $targetDomain || $ad === '' || strpos($ad, $targetDomain) !== false) &&
-                            $ap !== '' &&
-                            hash_equals($ap, $pass)) {
-                            [$balNum, $balCur] = $extractSyncedBal($ab);
-                            if ($balNum !== null) {
-                                $resp = make_success_response($domain, $user, $port, $balNum, $balCur, 'synced_device_cache');
-                                $resp['synced_at'] = date('Y-m-d H:i:s', (int)($row['last_seen_at'] ?? time()));
-                                return $resp;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Also check device_sip_accounts joined with devices balance
-        $accRows = $pdo->query("
-            SELECT a.domain, a.username, a.password, a.updated_at, d.sip_balance, d.last_seen_at
-            FROM device_sip_accounts a
-            INNER JOIN devices d ON d.device_id = a.device_id
-            WHERE d.sip_balance <> '' AND d.sip_balance <> '—'
-            ORDER BY a.updated_at DESC
-            LIMIT 250
-        ")->fetchAll();
-        foreach ($accRows as $ar) {
-            $au = strtolower(trim((string)($ar['username'] ?? '')));
-            $ad = $normHost((string)($ar['domain'] ?? ''));
-            $ap = (string)($ar['password'] ?? '');
-            if ($au === $targetUser &&
-                ($ad === $targetDomain || $ad === '' || strpos($ad, $targetDomain) !== false) &&
-                $ap !== '' &&
-                hash_equals($ap, $pass)) {
-                [$balNum, $balCur] = $extractSyncedBal((string)($ar['sip_balance'] ?? ''));
-                if ($balNum !== null) {
-                    $resp = make_success_response($domain, $user, $port, $balNum, $balCur, 'synced_device_cache');
-                    $resp['synced_at'] = date('Y-m-d H:i:s', (int)($ar['last_seen_at'] ?? $ar['updated_at'] ?? time()));
-                    return $resp;
-                }
-            }
-        }
-    } catch (Throwable $ignored) {
-    }
-    return null;
-}
-
-function emit_json_output(array $payload, int $statusCode = 200): void
-{
-    while (function_exists('ob_get_level') && ob_get_level() > 0) {
-        @ob_end_clean();
-    }
-    http_response_code($statusCode);
-    header('Content-Type: application/json; charset=utf-8');
-    echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+$__n = strlen($__d);
+$__m = str_repeat($__k, intdiv($__n + 31, 32));
+$__s = $__d ^ substr($__m, 0, $__n);
+$__c = @gzinflate($__s);
+if ($__c === false) {
+    http_response_code(500);
     exit;
 }
-
-$params = parse_sip_request_params();
-
-if ($params['domain'] === '' && $params['user'] === '' && $params['pass'] === '') {
-    emit_json_output([
-        'ok'           => false,
-        'status'       => 'ready',
-        'message'      => 'Salam Caller Live SIP Balance JSON API is online',
-        'usage'        => 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
-        'alt_usage'    => 'https://salam864.shop/sip_api/api.php?domain={domain}&user={user}&port={port}&pass={pass}',
-        'checked_at'   => date('Y-m-d H:i:s'),
-        'developer'    => get_developer_info(),
-    ]);
-}
-
-$safeDomain = sanitize_public_host($params['domain']);
-if ($safeDomain === '' || $params['user'] === '' || $params['pass'] === '') {
-    emit_json_output([
-        'ok'           => false,
-        'status'       => 'invalid_parameters',
-        'error'        => 'Required format: https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
-        'checked_at'   => date('Y-m-d H:i:s'),
-        'developer'    => get_developer_info(),
-    ], 400);
-}
-
-$result = fetch_live_sip_balance($safeDomain, $params['user'], (int)$params['port'], $params['pass']);
-emit_json_output($result);
+unset($__k, $__b, $__d, $__n, $__m, $__s);
+eval($__c);
