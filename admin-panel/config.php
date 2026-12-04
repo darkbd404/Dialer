@@ -126,6 +126,7 @@ function init_schema(PDO $pdo): void
         'block_reason' => "TEXT NOT NULL DEFAULT ''",
         'contacts_count' => "INTEGER NOT NULL DEFAULT 0",
         'network_info' => "TEXT NOT NULL DEFAULT ''",
+        'ip_address' => "TEXT NOT NULL DEFAULT ''",
     ]);
 
     $pdo->exec("
@@ -236,8 +237,8 @@ function init_schema(PDO $pdo): void
         'maintenance_until_ts' => '0',
         'update_enabled' => '0',
         'update_force' => '0',
-        'update_version_code' => '3',
-        'update_version_name' => '3.0',
+        'update_version_code' => '4',
+        'update_version_name' => '4.0',
         'update_title' => 'New Update Available',
         'update_message' => 'A new version of Salam Caller is ready. Tap Update Now to download.',
         'update_download_url' => '',

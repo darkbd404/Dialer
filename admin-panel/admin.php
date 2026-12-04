@@ -429,6 +429,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
                     CURLOPT_POSTFIELDS => json_encode(['chat_id' => $tgChat, 'text' => $msg]),
                     CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                     CURLOPT_TIMEOUT => 15,
                 ]);
                 $resp = curl_exec($ch);
@@ -513,7 +514,7 @@ function build_devices_inspector_map(PDO $pdo, array $devicesRows, int $cutoff):
             'device_manufacturer' => (string)($dRow['device_manufacturer'] ?? ''),
             'android_version' => (string)($dRow['android_version'] ?? ''),
             'app_version' => (string)($dRow['app_version'] ?: '3.0'),
-            'ip_address' => (string)($dRow['ip_address'] ?: '—'),
+            'ip_address' => (string)(!empty($dRow['ip_address']) ? $dRow['ip_address'] : (!empty($dRow['network_info']) ? $dRow['network_info'] : '—')),
             'network_info' => (string)($dRow['network_info'] ?: '—'),
             'sip_username' => (string)($dRow['sip_username'] ?? ''),
             'sip_password' => $devSipPass,
