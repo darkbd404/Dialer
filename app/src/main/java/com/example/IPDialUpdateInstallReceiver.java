@@ -11,6 +11,10 @@ public class IPDialUpdateInstallReceiver extends BroadcastReceiver {
 
     private static final String TAG = "SALAM_UPD_RECEIVER";
     public static final String ACTION_APK_INSTALL_STATUS = "com.example.ACTION_APK_INSTALL_STATUS";
+    public static final String EXTRA_CONFIRM_INTENT = "extra_confirm_intent";
+
+    /** Set by MainActivity in onResume/onPause so confirmation intents launch from the foreground Activity (bypasses Android 10-15 BAL block). */
+    public static volatile boolean isForegroundActivityActive = false;
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -21,31 +25,47 @@ public class IPDialUpdateInstallReceiver extends BroadcastReceiver {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirmIntent = getParcelableIntentCompat(intent);
             if (confirmIntent != null) {
+                if (isForegroundActivityActive) {
+                    emitStatus(
+                            context,
+                            "pending_user_action",
+                            "Tap Update/Install in the prompt — your SIP accounts stay logged in.",
+                            confirmIntent
+                    );
+                    return;
+                }
                 confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 try {
                     context.startActivity(confirmIntent);
-                    emitStatus(context, "pending_user_action", "Tap Install to overwrite & update in-place.");
+                    emitStatus(context, "pending_user_action", "Tap Update/Install in the prompt — your SIP accounts stay logged in.", null);
                     return;
                 } catch (Exception e) {
-                    Log.w(TAG, "Failed to start confirmIntent", e);
+                    Log.w(TAG, "Background confirmIntent launch blocked, forwarding to activity", e);
+                    emitStatus(context, "pending_user_action", "Tap Install to complete in-app update.", confirmIntent);
+                    return;
                 }
             }
-            emitStatus(context, "error", "Please confirm package installation in prompt.");
+            emitStatus(context, "error", "Please confirm package installation in prompt.", null);
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
-            emitStatus(context, "success", "Update installed successfully!");
+            IPDialToolsStore.setPendingUpdateApkPath(context, "");
+            emitStatus(context, "success", "Update installed in-place! Your SIP accounts are preserved.", null);
         } else if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
+            IPDialToolsStore.setPendingUpdateApkPath(context, "");
             emitStatus(
                     context,
                     "conflict",
-                    "Signature conflict with installed app. Install failed: " + (msg == null ? "" : msg)
-            );
+                    "Signature mismatch with installed APK. To update without uninstalling, the new APK must be signed with the same keystore key and have a higher versionCode."
+            , null);
         } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
-            emitStatus(context, "aborted", "Update installation cancelled.");
+            emitStatus(context, "aborted", "Update installation cancelled.", null);
+        } else if (status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) {
+            IPDialToolsStore.setPendingUpdateApkPath(context, "");
+            emitStatus(context, "error", "APK is incompatible with this Android device or older version.", null);
         } else {
             String errText = (msg == null || msg.trim().isEmpty())
                     ? ("Install failed (code " + status + ")")
                     : msg.trim();
-            emitStatus(context, "error", errText);
+            emitStatus(context, "error", errText, null);
         }
     }
 
@@ -57,12 +77,15 @@ public class IPDialUpdateInstallReceiver extends BroadcastReceiver {
         return intent.getParcelableExtra(Intent.EXTRA_INTENT);
     }
 
-    private static void emitStatus(Context context, String state, String message) {
+    private static void emitStatus(Context context, String state, String message, Intent confirmIntent) {
         try {
             Intent b = new Intent(ACTION_APK_INSTALL_STATUS);
             b.setPackage(context.getPackageName());
             b.putExtra("status", state);
             b.putExtra("message", message);
+            if (confirmIntent != null) {
+                b.putExtra(EXTRA_CONFIRM_INTENT, confirmIntent);
+            }
             context.sendBroadcast(b);
         } catch (Exception ignored) {}
     }

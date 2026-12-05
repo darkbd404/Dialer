@@ -76,12 +76,15 @@ public final class IPDialRemoteConfigManager {
         public final String sipApiAppKey;
         public final JSONArray soundPresets;
         public final JSONObject ringtoneControls;
+        public final String imageUrl;
+        public final String sipApiAccessMode;
+        public final JSONArray callTariffs;
 
         public MaintenanceConfig(boolean enabled, boolean blocking, String title, String message, String eta) {
             this(enabled, blocking, title, message, eta, 0L, true, true, true, false,
                     true, true, true, true, true, true, true, true, true, true,
                     new JSONObject(), new JSONArray(), "", "", true, "",
-                    new JSONArray(), new JSONObject());
+                    new JSONArray(), new JSONObject(), "", "private_key", new JSONArray());
         }
 
         public MaintenanceConfig(
@@ -233,6 +236,48 @@ public final class IPDialRemoteConfigManager {
                 JSONArray soundPresets,
                 JSONObject ringtoneControls
         ) {
+            this(enabled, blocking, title, message, eta, untilTimestamp,
+                    sipEnabled, simEnabled, messagingEnabled, forceRecord,
+                    devAboutEnabled, devMobileCall, devIpCall1, devIpCall2,
+                    devMail, devGmail, devFacebook, devMessenger, devTgChannel, devTgId,
+                    featureControls, dynamicItems, balanceApiTemplate, rechargeUrlTemplate,
+                    sipApiEnabled, sipApiAppKey, soundPresets, ringtoneControls,
+                    "", "private_key", new JSONArray());
+        }
+
+        public MaintenanceConfig(
+                boolean enabled,
+                boolean blocking,
+                String title,
+                String message,
+                String eta,
+                long untilTimestamp,
+                boolean sipEnabled,
+                boolean simEnabled,
+                boolean messagingEnabled,
+                boolean forceRecord,
+                boolean devAboutEnabled,
+                boolean devMobileCall,
+                boolean devIpCall1,
+                boolean devIpCall2,
+                boolean devMail,
+                boolean devGmail,
+                boolean devFacebook,
+                boolean devMessenger,
+                boolean devTgChannel,
+                boolean devTgId,
+                JSONObject featureControls,
+                JSONArray dynamicItems,
+                String balanceApiTemplate,
+                String rechargeUrlTemplate,
+                boolean sipApiEnabled,
+                String sipApiAppKey,
+                JSONArray soundPresets,
+                JSONObject ringtoneControls,
+                String imageUrl,
+                String sipApiAccessMode,
+                JSONArray callTariffs
+        ) {
             this.enabled = enabled;
             this.blocking = blocking;
             this.title = title == null ? "" : title.trim();
@@ -261,6 +306,10 @@ public final class IPDialRemoteConfigManager {
             this.sipApiAppKey = sipApiAppKey == null ? "" : sipApiAppKey.trim();
             this.soundPresets = soundPresets != null ? soundPresets : new JSONArray();
             this.ringtoneControls = ringtoneControls != null ? ringtoneControls : new JSONObject();
+            this.imageUrl = imageUrl == null ? "" : imageUrl.trim();
+            String m = sipApiAccessMode == null ? "private_key" : sipApiAccessMode.trim().toLowerCase(Locale.US);
+            this.sipApiAccessMode = ("public_free".equals(m) || "locked".equals(m)) ? m : "private_key";
+            this.callTariffs = callTariffs != null ? callTariffs : new JSONArray();
         }
     }
 
@@ -273,6 +322,7 @@ public final class IPDialRemoteConfigManager {
         public final String message;
         public final String downloadUrl;
         public final long untilTimestamp;
+        public final String imageUrl;
 
         public UpdateConfig(
                 boolean updateAvailable,
@@ -283,7 +333,7 @@ public final class IPDialRemoteConfigManager {
                 String message,
                 String downloadUrl
         ) {
-            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, 0L);
+            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, 0L, "");
         }
 
         public UpdateConfig(
@@ -296,6 +346,20 @@ public final class IPDialRemoteConfigManager {
                 String downloadUrl,
                 long untilTimestamp
         ) {
+            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, untilTimestamp, "");
+        }
+
+        public UpdateConfig(
+                boolean updateAvailable,
+                boolean forceUpdate,
+                int latestVersionCode,
+                String latestVersionName,
+                String title,
+                String message,
+                String downloadUrl,
+                long untilTimestamp,
+                String imageUrl
+        ) {
             this.updateAvailable = updateAvailable;
             this.forceUpdate = forceUpdate;
             this.latestVersionCode = latestVersionCode;
@@ -304,6 +368,7 @@ public final class IPDialRemoteConfigManager {
             this.message = message == null ? "" : message.trim();
             this.downloadUrl = downloadUrl == null ? "" : downloadUrl.trim();
             this.untilTimestamp = Math.max(0L, untilTimestamp);
+            this.imageUrl = imageUrl == null ? "" : imageUrl.trim();
         }
     }
 
@@ -312,6 +377,7 @@ public final class IPDialRemoteConfigManager {
         public final String title;
         public final String message;
         public final String actionUrl;
+        public final String imageUrl;
         public final boolean isActive;
         public final long createdAt;
 
@@ -323,10 +389,23 @@ public final class IPDialRemoteConfigManager {
                 boolean isActive,
                 long createdAt
         ) {
+            this(id, title, message, actionUrl, "", isActive, createdAt);
+        }
+
+        public NotificationHistoryItem(
+                int id,
+                String title,
+                String message,
+                String actionUrl,
+                String imageUrl,
+                boolean isActive,
+                long createdAt
+        ) {
             this.id = id;
             this.title = title == null ? "" : title.trim();
             this.message = message == null ? "" : message.trim();
             this.actionUrl = actionUrl == null ? "" : actionUrl.trim();
+            this.imageUrl = imageUrl == null ? "" : imageUrl.trim();
             this.isActive = isActive;
             this.createdAt = createdAt;
         }
@@ -338,6 +417,7 @@ public final class IPDialRemoteConfigManager {
         public final String title;
         public final String message;
         public final String actionUrl;
+        public final String imageUrl;
         public final long createdAt;
         public final List<NotificationHistoryItem> history;
 
@@ -349,7 +429,7 @@ public final class IPDialRemoteConfigManager {
                 String actionUrl,
                 long createdAt
         ) {
-            this(enabled, id, title, message, actionUrl, createdAt, Collections.emptyList());
+            this(enabled, id, title, message, actionUrl, "", createdAt, Collections.emptyList());
         }
 
         public NotificationConfig(
@@ -361,11 +441,25 @@ public final class IPDialRemoteConfigManager {
                 long createdAt,
                 List<NotificationHistoryItem> history
         ) {
+            this(enabled, id, title, message, actionUrl, "", createdAt, history);
+        }
+
+        public NotificationConfig(
+                boolean enabled,
+                int id,
+                String title,
+                String message,
+                String actionUrl,
+                String imageUrl,
+                long createdAt,
+                List<NotificationHistoryItem> history
+        ) {
             this.enabled = enabled;
             this.id = id;
             this.title = title == null ? "" : title.trim();
             this.message = message == null ? "" : message.trim();
             this.actionUrl = actionUrl == null ? "" : actionUrl.trim();
+            this.imageUrl = imageUrl == null ? "" : imageUrl.trim();
             this.createdAt = createdAt;
             this.history = history == null
                     ? Collections.emptyList()
@@ -443,6 +537,7 @@ public final class IPDialRemoteConfigManager {
             String title = readFirstString(json, "", "title", "heading");
             String message = readFirstString(json, "", "message", "body", "text");
             String actionUrl = sanitizeHttpUrl(readFirstString(json, "", "action_url", "url", "link"));
+            String imageUrl = sanitizeHttpUrl(readFirstString(json, "", "image_url", "banner_url", "image"));
             long createdAt = json.optLong("created_at", 0L);
 
             List<NotificationHistoryItem> history = new ArrayList<>();
@@ -456,20 +551,21 @@ public final class IPDialRemoteConfigManager {
                     String hMsg = readFirstString(item, "", "message", "body", "text");
                     if (hTitle.isEmpty() && hMsg.isEmpty()) continue;
                     String hUrl = sanitizeHttpUrl(readFirstString(item, "", "action_url", "url", "link"));
+                    String hImg = sanitizeHttpUrl(readFirstString(item, "", "image_url", "banner_url", "image"));
                     boolean hActive = readFlag(item, false, "is_active", "active", "enabled");
                     long hCreated = item.optLong("created_at", 0L);
-                    history.add(new NotificationHistoryItem(hId, hTitle, hMsg, hUrl, hActive, hCreated));
+                    history.add(new NotificationHistoryItem(hId, hTitle, hMsg, hUrl, hImg, hActive, hCreated));
                 }
             }
 
             boolean validActive = enabled && id > 0 && (!title.isEmpty() || !message.isEmpty());
             if (history.isEmpty() && validActive) {
-                history.add(new NotificationHistoryItem(id, title, message, actionUrl, true, createdAt));
+                history.add(new NotificationHistoryItem(id, title, message, actionUrl, imageUrl, true, createdAt));
             }
             if (!validActive) {
-                return new NotificationConfig(false, 0, "", "", "", 0L, history);
+                return new NotificationConfig(false, 0, "", "", "", "", 0L, history);
             }
-            return new NotificationConfig(true, id, title, message, actionUrl, createdAt, history);
+            return new NotificationConfig(true, id, title, message, actionUrl, imageUrl, createdAt, history);
         } catch (Exception e) {
             Log.w(TAG, "Notification JSON parse failed", e);
             return new NotificationConfig(false, 0, "", "", "", 0L);
@@ -482,7 +578,7 @@ public final class IPDialRemoteConfigManager {
         if (nc.enabled && nc.id > IPDialFeatureStore.getLastSeenAdminNotifId(context)) {
             IPDialFeatureStore.setLastSeenAdminNotifId(context, nc.id);
             IPDialCallNotificationManager.showAdminPushNotification(
-                    context, nc.id, nc.title, nc.message, nc.actionUrl
+                    context, nc.id, nc.title, nc.message, nc.actionUrl, nc.imageUrl
             );
         }
     }
@@ -627,8 +723,21 @@ public final class IPDialRemoteConfigManager {
                 if (resp.has("sip_api_enabled")) {
                     IPDialToolsStore.setRemoteSipApiEnabled(context, readFlag(resp, true, "sip_api_enabled"));
                 }
+                if (resp.has("sip_api_access_mode")) {
+                    IPDialToolsStore.setRemoteSipApiAccessMode(context, resp.optString("sip_api_access_mode", "private_key"));
+                }
                 if (resp.has("sip_api_app_key")) {
                     IPDialToolsStore.setRemoteSipApiAppKey(context, resp.optString("sip_api_app_key", ""));
+                }
+                if (resp.has("maintenance_image_url")) {
+                    IPDialToolsStore.setMaintenanceImageUrl(context, sanitizeHttpUrl(resp.optString("maintenance_image_url", "")));
+                }
+                if (resp.has("update_image_url")) {
+                    IPDialToolsStore.setUpdateImageUrl(context, sanitizeHttpUrl(resp.optString("update_image_url", "")));
+                }
+                if (resp.has("call_tariffs")) {
+                    JSONArray ct = resp.optJSONArray("call_tariffs");
+                    if (ct != null) IPDialToolsStore.setCachedCallTariffsJson(context, ct.toString());
                 }
                 if (resp.has("sip_recharge_url_template")) {
                     IPDialToolsStore.setRemoteRechargeUrlTemplate(context, resp.optString("sip_recharge_url_template", ""));
@@ -1340,9 +1449,12 @@ public final class IPDialRemoteConfigManager {
                 String balTpl = readFirstString(json, "", "balance_api_template");
                 String rechTpl = readFirstString(json, "", "sip_recharge_url_template");
                 boolean sipApiOk = readFlag(json, true, "sip_api_enabled");
+                String sipApiAccessMode = readFirstString(json, "private_key", "sip_api_access_mode");
                 String sipApiAppKey = json.has("sip_api_app_key") ? json.optString("sip_api_app_key", "").trim() : "";
+                String imageUrl = sanitizeHttpUrl(readFirstString(json, "", "image_url", "banner_url", "image"));
                 JSONArray soundPresets = json.optJSONArray("sound_presets");
                 JSONObject ringtoneCtrls = json.optJSONObject("ringtone_controls");
+                JSONArray callTariffs = json.optJSONArray("call_tariffs");
                 return new MaintenanceConfig(
                         enabled, blocking, title, message, eta, untilTs,
                         sipOk, simOk, msgOk, forceRec,
@@ -1363,7 +1475,10 @@ public final class IPDialRemoteConfigManager {
                         sipApiOk,
                         sipApiAppKey,
                         soundPresets,
-                        ringtoneCtrls
+                        ringtoneCtrls,
+                        imageUrl,
+                        sipApiAccessMode,
+                        callTariffs
                 );
             } catch (Exception e) {
                 Log.w(TAG, "Maintenance JSON parse failed", e);
@@ -1438,6 +1553,7 @@ public final class IPDialRemoteConfigManager {
                         "message", "changelog", "release_notes", "notes", "description", "body"
                 );
                 long untilTs = readLong(json, 0L, "until_ts", "release_ts", "countdown_ts");
+                String imageUrl = sanitizeHttpUrl(readFirstString(json, "", "image_url", "banner_url", "image"));
 
                 boolean versionIsNewer = false;
                 if (latestCode > 0 && currentVersionCode > 0) {
@@ -1467,7 +1583,7 @@ public final class IPDialRemoteConfigManager {
                     available = explicitFlag == null || explicitFlag;
                 }
 
-                return new UpdateConfig(available, force, latestCode, latestName, title, message, downloadUrl, untilTs);
+                return new UpdateConfig(available, force, latestCode, latestName, title, message, downloadUrl, untilTs, imageUrl);
             } catch (Exception e) {
                 Log.w(TAG, "Update JSON parse failed", e);
                 return new UpdateConfig(false, false, 0, "", "", "", "");
@@ -1582,6 +1698,45 @@ public final class IPDialRemoteConfigManager {
             if (rv != lv) return Integer.compare(rv, lv);
         }
         return 0;
+    }
+
+    public static JSONObject fetchBalanceHistory(Context context, String filter) {
+        if (context == null) return new JSONObject();
+        try {
+            JSONObject payload = buildDeviceTelemetryBase(context, "get_balance_history");
+            payload.put("filter", filter == null || filter.trim().isEmpty() ? "all" : filter.trim());
+            String respText = postJson(API_URL, payload);
+            if (respText != null && respText.trim().startsWith("{")) {
+                JSONObject jo = new JSONObject(respText.trim());
+                if (jo.optBoolean("ok", false)) {
+                    IPDialToolsStore.setCachedBalanceHistoryJson(context, jo.toString());
+                    return jo;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "fetchBalanceHistory failed: " + e.getMessage());
+        }
+        return IPDialToolsStore.getCachedBalanceHistoryJson(context);
+    }
+
+    public static JSONArray fetchCallTariffs(Context context) {
+        if (context == null) return new JSONArray();
+        try {
+            JSONObject payload = buildDeviceTelemetryBase(context, "get_call_tariffs");
+            payload.put("sip_domain", IPDialFeatureStore.getSipServer(context).trim());
+            String respText = postJson(API_URL, payload);
+            if (respText != null && respText.trim().startsWith("{")) {
+                JSONObject jo = new JSONObject(respText.trim());
+                JSONArray arr = jo.optJSONArray("tariffs");
+                if (jo.optBoolean("ok", false) && arr != null) {
+                    IPDialToolsStore.setCachedCallTariffsJson(context, arr.toString());
+                    return arr;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "fetchCallTariffs failed: " + e.getMessage());
+        }
+        return IPDialToolsStore.getCachedCallTariffsJson(context);
     }
 
     private IPDialRemoteConfigManager() {}

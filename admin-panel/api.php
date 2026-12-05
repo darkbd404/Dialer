@@ -2,6 +2,90 @@
 declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    $getAction = trim((string)($_GET['action'] ?? ''));
+    if ($getAction === 'download_apk') {
+        $reqFile = basename(trim((string)($_GET['file'] ?? '')));
+        if ($reqFile === '' || !preg_match('/^[a-zA-Z0-9._-]+\.apk$/', $reqFile)) {
+            http_response_code(400);
+            header('Content-Type: text/plain; charset=utf-8');
+            echo 'Invalid APK filename';
+            exit;
+        }
+        $apkDir = realpath(get_admin_upload_dir('apk'));
+        $fullPath = $apkDir !== false ? realpath($apkDir . DIRECTORY_SEPARATOR . $reqFile) : false;
+        if ($apkDir === false || $fullPath === false || strpos($fullPath, $apkDir . DIRECTORY_SEPARATOR) !== 0 || !is_file($fullPath)) {
+            http_response_code(404);
+            header('Content-Type: text/plain; charset=utf-8');
+            echo 'APK not found';
+            exit;
+        }
+        $size = (int)filesize($fullPath);
+        while (ob_get_level() > 0) {
+            @ob_end_clean();
+        }
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Type: application/vnd.android.package-archive');
+        header('Content-Disposition: attachment; filename="SalamCaller_update.apk"');
+        header('Accept-Ranges: bytes');
+        header('Cache-Control: no-cache, must-revalidate');
+        $start = 0;
+        $end = $size - 1;
+        if (!empty($_SERVER['HTTP_RANGE']) && preg_match('/bytes=(\d*)-(\d*)/i', (string)$_SERVER['HTTP_RANGE'], $rm)) {
+            if ($rm[1] !== '') $start = (int)$rm[1];
+            if ($rm[2] !== '') $end = min($end, (int)$rm[2]);
+            if ($start > $end || $start >= $size) {
+                http_response_code(416);
+                header("Content-Range: bytes */{$size}");
+                exit;
+            }
+            http_response_code(206);
+            header("Content-Range: bytes {$start}-{$end}/{$size}");
+        }
+        $length = max(0, $end - $start + 1);
+        header('Content-Length: ' . $length);
+        $fp = fopen($fullPath, 'rb');
+        if ($fp !== false) {
+            if ($start > 0) fseek($fp, $start);
+            $remain = $length;
+            while ($remain > 0 && !feof($fp)) {
+                $chunk = fread($fp, min(65536, $remain));
+                if ($chunk === false) break;
+                echo $chunk;
+                flush();
+                $remain -= strlen($chunk);
+            }
+            fclose($fp);
+        }
+        exit;
+    }
+    if ($getAction === 'download_image') {
+        $reqImg = basename(trim((string)($_GET['file'] ?? '')));
+        if ($reqImg === '' || !preg_match('/^[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp)$/i', $reqImg)) {
+            http_response_code(400);
+            exit;
+        }
+        $imgDir = realpath(get_admin_upload_dir('images'));
+        $fullPath = $imgDir !== false ? realpath($imgDir . DIRECTORY_SEPARATOR . $reqImg) : false;
+        if ($imgDir === false || $fullPath === false || strpos($fullPath, $imgDir . DIRECTORY_SEPARATOR) !== 0 || !is_file($fullPath)) {
+            http_response_code(404);
+            exit;
+        }
+        $ext = strtolower((string)pathinfo($fullPath, PATHINFO_EXTENSION));
+        $mimeMap = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp'];
+        while (ob_get_level() > 0) {
+            @ob_end_clean();
+        }
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Type: ' . ($mimeMap[$ext] ?? 'application/octet-stream'));
+        header('Content-Length: ' . (int)filesize($fullPath));
+        header('Cache-Control: public, max-age=86400');
+        readfile($fullPath);
+        exit;
+    }
+    json_response(['ok' => false, 'error' => 'Method not allowed'], 405);
+}
+
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     json_response(['ok' => false, 'error' => 'Method not allowed'], 405);
 }
@@ -510,18 +594,24 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'dynamic_items' => get_dynamic_items($pdo),
         'sound_presets' => get_sound_presets($pdo, true),
         'ringtone_controls' => get_ringtone_controls($pdo),
+        'call_tariffs' => get_call_tariffs($pdo, true),
         'balance_api_template' => build_effective_balance_api_template($pdo),
-        'sip_api_enabled' => get_setting($pdo, 'sip_api_enabled', '1') === '1',
-        'sip_api_require_key' => get_setting($pdo, 'sip_api_require_key', '0') === '1',
+        'sip_api_enabled' => get_setting($pdo, 'sip_api_enabled', '1') === '1' && get_sip_api_access_mode($pdo) !== 'locked',
+        'sip_api_access_mode' => get_sip_api_access_mode($pdo),
+        'sip_api_require_key' => get_sip_api_access_mode($pdo) === 'private_key',
+        'sip_api_has_key' => trim(get_setting($pdo, 'sip_api_app_key', '')) !== '',
         'sip_api_app_key' => trim(get_setting($pdo, 'sip_api_app_key', '')),
         'sip_recharge_url_template' => trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge')),
+        'maintenance_image_url' => sanitize_http_url(get_setting($pdo, 'maintenance_image_url', '')),
         'update_available' => get_setting($pdo, 'update_enabled', '0') === '1' && trim(get_setting($pdo, 'update_download_url', '')) !== '',
         'update_force' => get_setting($pdo, 'update_force', '0') === '1',
-        'update_version_code' => (int)get_setting($pdo, 'update_version_code', '4'),
-        'update_version_name' => get_setting($pdo, 'update_version_name', '4.0'),
+        'update_version_code' => (int)get_setting($pdo, 'update_version_code', '5'),
+        'update_version_name' => get_setting($pdo, 'update_version_name', '4.1'),
         'update_download_url' => sanitize_http_url(get_setting($pdo, 'update_download_url', '')),
+        'update_image_url' => sanitize_http_url(get_setting($pdo, 'update_image_url', '')),
         'update_title' => get_setting($pdo, 'update_title', 'New Update Available'),
         'update_message' => get_setting($pdo, 'update_message', 'A new version of Salam Caller is ready.'),
+        'panel_version' => '4.1',
         'chat_unread_count' => $chatUnread,
         'latest_admin_chat' => $latestAdminChat,
         'incoming_sip_messages' => $incomingP2p,
@@ -823,8 +913,28 @@ if ($action === 'balance_transfer') {
         }
     }
 
+    $txId = 0;
+    try {
+        $txId = record_balance_transaction($pdo, [
+            'device_id' => $deviceId,
+            'sip_username' => $senderSip,
+            'sip_server' => trim((string)($input['sip_server'] ?? '')),
+            'tx_type' => 'transfer_out',
+            'method' => 'SIP Transfer',
+            'recipient_or_ref' => $recipient,
+            'amount' => $amount,
+            'currency' => $currency !== '' ? $currency : 'BDT',
+            'balance_before' => trim((string)($input['balance_before'] ?? $input['sip_balance'] ?? '')),
+            'balance_after' => trim((string)($input['balance_after'] ?? '')),
+            'status' => trim((string)($input['status'] ?? 'Submitted')) ?: 'Submitted',
+            'note' => $note,
+            'created_at' => $now,
+        ]);
+    } catch (Throwable $ignored) {}
+
     json_response([
         'ok' => true,
+        'tx_id' => $txId,
         'device_serial' => $devInfo['device_serial'],
         'telegram_relayed' => $tgRelayed,
     ]);
@@ -875,10 +985,53 @@ if ($action === 'balance_recharge') {
         }
     }
 
+    $txId = 0;
+    try {
+        $txId = record_balance_transaction($pdo, [
+            'device_id' => $deviceId,
+            'sip_username' => $sipAccount,
+            'sip_server' => trim((string)($input['sip_server'] ?? '')),
+            'tx_type' => 'recharge',
+            'method' => $method,
+            'recipient_or_ref' => $voucherRef,
+            'amount' => $amount,
+            'currency' => $currency !== '' ? $currency : 'BDT',
+            'balance_before' => trim((string)($input['balance_before'] ?? $input['sip_balance'] ?? '')),
+            'balance_after' => trim((string)($input['balance_after'] ?? '')),
+            'status' => trim((string)($input['status'] ?? 'Submitted')) ?: 'Submitted',
+            'note' => $note,
+            'created_at' => $now,
+        ]);
+    } catch (Throwable $ignored) {}
+
     json_response([
         'ok' => true,
+        'tx_id' => $txId,
         'device_serial' => $devInfo['device_serial'],
         'telegram_relayed' => $tgRelayed,
+    ]);
+}
+
+if ($action === 'get_balance_history') {
+    $filter = strtolower(trim((string)($input['filter'] ?? 'all')));
+    $handles = resolve_device_sip_handles($pdo, $deviceId, $input);
+    $res = query_balance_history($pdo, $deviceId, $handles, $filter, 200);
+    json_response([
+        'ok' => true,
+        'items' => $res['items'],
+        'total_recharged' => $res['total_recharged'],
+        'total_transferred' => $res['total_transferred'],
+        'count' => $res['count'],
+        'server_time' => $now,
+    ]);
+}
+
+if ($action === 'get_call_tariffs') {
+    $sipDomain = trim((string)($input['sip_domain'] ?? $input['sip_server'] ?? ''));
+    json_response([
+        'ok' => true,
+        'tariffs' => get_call_tariffs($pdo, true, $sipDomain),
+        'server_time' => $now,
     ]);
 }
 

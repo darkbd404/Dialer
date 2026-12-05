@@ -311,6 +311,7 @@ fun RemotePushBannersColumn(
             MaintenanceBannerCard(
                 title = state.maintenanceTitle.ifBlank { "App Maintenance" },
                 message = state.maintenanceMessage,
+                imageUrl = state.maintenanceImageUrl,
                 eta = state.maintenanceEta,
                 untilTs = state.maintenanceUntilTs,
                 isChecking = state.isCheckingRemoteStatus,
@@ -328,6 +329,7 @@ fun RemotePushBannersColumn(
                 versionName = state.updateVersionName,
                 title = state.updateTitle.ifBlank { "New Update Available" },
                 message = state.updateMessage,
+                imageUrl = state.updateImageUrl,
                 untilTs = state.updateUntilTs,
                 isForce = state.updateForce,
                 isDownloadingUpdate = state.isDownloadingUpdate,
@@ -345,6 +347,7 @@ fun RemotePushBannersColumn(
             AdminNotificationBannerCard(
                 title = state.adminNotifTitle.ifBlank { "Announcement" },
                 message = state.adminNotifMessage,
+                imageUrl = state.adminNotifImageUrl,
                 hasActionUrl = state.adminNotifUrl.isNotBlank(),
                 onOpenLink = onOpenAdminNotificationLink,
                 onDismiss = onDismissAdminNotification
@@ -357,6 +360,7 @@ fun RemotePushBannersColumn(
 private fun AdminNotificationBannerCard(
     title: String,
     message: String,
+    imageUrl: String = "",
     hasActionUrl: Boolean,
     onOpenLink: () -> Unit,
     onDismiss: () -> Unit
@@ -370,67 +374,78 @@ private fun AdminNotificationBannerCard(
         color = MaterialTheme.colorScheme.secondaryContainer,
         tonalElevation = 2.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.NotificationsActive,
-                    contentDescription = "Announcement",
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(22.dp)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (imageUrl.isNotBlank()) {
+                RemoteBannerImage(
+                    url = imageUrl,
+                    contentDescription = title,
+                    maxHeight = 140.dp,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)
                 )
             }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (message.isNotBlank()) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = "Announcement",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
-            }
 
-            if (hasActionUrl) {
-                Spacer(modifier = Modifier.width(6.dp))
-                TextButton(
-                    onClick = onOpenLink,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text("Open")
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (message.isNotBlank()) {
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-            }
 
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.minimumInteractiveComponentSize()
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Dismiss notification",
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer
-                )
+                if (hasActionUrl) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    TextButton(
+                        onClick = onOpenLink,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Open")
+                    }
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dismiss notification",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
             }
         }
     }
@@ -440,6 +455,7 @@ private fun AdminNotificationBannerCard(
 private fun MaintenanceBannerCard(
     title: String,
     message: String,
+    imageUrl: String = "",
     eta: String,
     untilTs: Long,
     isChecking: Boolean,
@@ -468,13 +484,23 @@ private fun MaintenanceBannerCard(
         color = AmberSim2.copy(alpha = 0.14f),
         tonalElevation = 1.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnimatedStatusOrb(icon = Icons.Rounded.Engineering, accentColor = AmberSim2, size = 44.dp, spinIcon = true)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (imageUrl.isNotBlank()) {
+                RemoteBannerImage(
+                    url = imageUrl,
+                    contentDescription = title,
+                    maxHeight = 140.dp,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimatedStatusOrb(icon = Icons.Rounded.Engineering, accentColor = AmberSim2, size = 44.dp, spinIcon = true)
 
             Spacer(modifier = Modifier.width(10.dp))
 
@@ -531,6 +557,7 @@ private fun MaintenanceBannerCard(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            }
         }
     }
 }
@@ -540,6 +567,7 @@ private fun UpdateBannerCard(
     versionName: String,
     title: String,
     message: String,
+    imageUrl: String = "",
     untilTs: Long,
     isForce: Boolean,
     isDownloadingUpdate: Boolean,
@@ -565,13 +593,23 @@ private fun UpdateBannerCard(
         color = MaterialTheme.colorScheme.primaryContainer,
         tonalElevation = 2.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnimatedStatusOrb(icon = Icons.Rounded.SystemUpdate, accentColor = GoogleBlue, size = 44.dp, spinIcon = isDownloadingUpdate)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (imageUrl.isNotBlank()) {
+                RemoteBannerImage(
+                    url = imageUrl,
+                    contentDescription = title,
+                    maxHeight = 140.dp,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimatedStatusOrb(icon = Icons.Rounded.SystemUpdate, accentColor = GoogleBlue, size = 44.dp, spinIcon = isDownloadingUpdate)
 
             Spacer(modifier = Modifier.width(10.dp))
 
@@ -652,6 +690,7 @@ private fun UpdateBannerCard(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -701,6 +740,15 @@ fun BlockingMaintenanceScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
+
+                if (state.maintenanceImageUrl.isNotBlank()) {
+                    RemoteBannerImage(
+                        url = state.maintenanceImageUrl,
+                        contentDescription = state.maintenanceTitle.ifBlank { "Maintenance banner" },
+                        maxHeight = 190.dp,
+                        cornerRadius = 18.dp
+                    )
+                }
 
                 Text(
                     text = state.maintenanceMessage.ifBlank {
@@ -777,6 +825,14 @@ fun MaintenanceNoticeDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (state.maintenanceImageUrl.isNotBlank()) {
+                    RemoteBannerImage(
+                        url = state.maintenanceImageUrl,
+                        contentDescription = state.maintenanceTitle.ifBlank { "Maintenance image" },
+                        maxHeight = 160.dp,
+                        cornerRadius = 14.dp
+                    )
+                }
                 Text(
                     text = state.maintenanceMessage.ifBlank {
                         "App maintenance work is currently running. Some services may be temporarily interrupted."
@@ -817,6 +873,7 @@ fun MaintenanceNoticeDialog(
 fun AppUpdateDialog(
     state: DialerUiState,
     onUpdateNow: () -> Unit,
+    onInstallPendingApk: () -> Unit = onUpdateNow,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -864,9 +921,40 @@ fun AppUpdateDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (state.updateImageUrl.isNotBlank()) {
+                    RemoteBannerImage(
+                        url = state.updateImageUrl,
+                        contentDescription = state.updateTitle.ifBlank { "App update banner" },
+                        maxHeight = 165.dp,
+                        cornerRadius = 14.dp
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = EmeraldCall.copy(alpha = 0.12f),
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = EmeraldCall,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "In-app direct update • SIP accounts stay logged in",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = EmeraldCall
+                        )
+                    }
+                }
                 Text(
                     text = state.updateMessage.ifBlank {
-                        "A new version of Salam Caller is ready. Tap Update Now to download and install inside the app."
+                        "A new version of Salam Caller is ready. Tap Update Now to download and install inside the app without uninstalling."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -922,6 +1010,19 @@ fun AppUpdateDialog(
                             modifier = Modifier.padding(10.dp)
                         )
                     }
+                } else if (state.updateDownloadStatus.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = EmeraldCall.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.updateDownloadStatus,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = EmeraldCall,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 }
                 LiveClockAndCountdownCard(
                     untilTimestampSec = state.updateUntilTs,
@@ -932,25 +1033,43 @@ fun AppUpdateDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = onUpdateNow,
-                enabled = !state.isDownloadingUpdate,
-                shape = CircleShape,
-                modifier = Modifier.testTag("update_now_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Download,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    when {
-                        state.isDownloadingUpdate -> "Downloading..."
-                        state.updateDownloadError.isNotBlank() -> "Retry Install"
-                        else -> "Update Now"
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (state.hasPendingUpdateApk && !state.isDownloadingUpdate) {
+                    FilledTonalButton(
+                        onClick = onInstallPendingApk,
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("update_install_downloaded_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.InstallMobile,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Install APK")
                     }
-                )
+                }
+                Button(
+                    onClick = onUpdateNow,
+                    enabled = !state.isDownloadingUpdate,
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("update_now_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        when {
+                            state.isDownloadingUpdate -> "Downloading..."
+                            state.hasPendingUpdateApk -> "Re-download"
+                            state.updateDownloadError.isNotBlank() -> "Retry"
+                            else -> "Update Now"
+                        }
+                    )
+                }
             }
         },
         dismissButton = if (!state.isDownloadingUpdate) {
@@ -1342,6 +1461,15 @@ fun NotificationCenterSheet(
                                         }
                                     }
 
+                                    if (state.updateImageUrl.isNotBlank()) {
+                                        RemoteBannerImage(
+                                            url = state.updateImageUrl,
+                                            contentDescription = state.updateTitle.ifBlank { "Update banner" },
+                                            maxHeight = 160.dp,
+                                            cornerRadius = 14.dp
+                                        )
+                                    }
+
                                     if (state.updateMessage.isNotBlank()) {
                                         Text(
                                             text = state.updateMessage,
@@ -1475,6 +1603,14 @@ fun NotificationCenterSheet(
                                             )
                                         }
                                     }
+                                    if (state.maintenanceImageUrl.isNotBlank()) {
+                                        RemoteBannerImage(
+                                            url = state.maintenanceImageUrl,
+                                            contentDescription = state.maintenanceTitle.ifBlank { "Maintenance banner" },
+                                            maxHeight = 160.dp,
+                                            cornerRadius = 14.dp
+                                        )
+                                    }
                                     if (state.maintenanceMessage.isNotBlank()) {
                                         Text(
                                             text = state.maintenanceMessage,
@@ -1557,6 +1693,15 @@ fun NotificationCenterSheet(
                                             )
                                         }
                                     }
+                                }
+
+                                if (item.imageUrl.isNotBlank()) {
+                                    RemoteBannerImage(
+                                        url = item.imageUrl,
+                                        contentDescription = item.title.ifBlank { "Notification image" },
+                                        maxHeight = 175.dp,
+                                        cornerRadius = 14.dp
+                                    )
                                 }
 
                                 if (item.message.isNotBlank()) {

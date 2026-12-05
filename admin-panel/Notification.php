@@ -7,7 +7,7 @@ $pdo = get_db();
 $deviceId = preg_replace('/[^a-zA-Z0-9._:-]/', '', trim((string)($_REQUEST['device_id'] ?? '')));
 $ackId = max(0, (int)($_REQUEST['ack_id'] ?? 0));
 
-$stmt = $pdo->query('SELECT id, title, message, action_url, is_active, created_at FROM notifications ORDER BY id DESC LIMIT 30');
+$stmt = $pdo->query('SELECT id, title, message, action_url, image_url, is_active, created_at FROM notifications ORDER BY id DESC LIMIT 30');
 $rows = $stmt ? $stmt->fetchAll() : [];
 
 $history = [];
@@ -19,6 +19,7 @@ foreach ($rows as $r) {
         'title' => (string)$r['title'],
         'message' => (string)$r['message'],
         'action_url' => sanitize_http_url((string)($r['action_url'] ?? '')),
+        'image_url' => sanitize_http_url((string)($r['image_url'] ?? '')),
         'is_active' => $isActive,
         'created_at' => (int)$r['created_at'],
         'delivered_count' => 0,
@@ -66,6 +67,7 @@ if ($activeRow === null) {
         'title' => '',
         'message' => '',
         'action_url' => '',
+        'image_url' => '',
         'created_at' => 0,
         'delivered_count' => 0,
         'total_devices' => $totalDevices,
@@ -79,6 +81,7 @@ json_response([
     'title' => $activeRow['title'],
     'message' => $activeRow['message'],
     'action_url' => $activeRow['action_url'],
+    'image_url' => $activeRow['image_url'],
     'created_at' => $activeRow['created_at'],
     'delivered_count' => $activeRow['delivered_count'],
     'total_devices' => $totalDevices,

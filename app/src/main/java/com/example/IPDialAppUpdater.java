@@ -1,9 +1,12 @@
 package com.example;
 
+import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -32,15 +35,21 @@ public final class IPDialAppUpdater {
     private static final Pattern DRIVE_ID_PATH_PATTERN =
             Pattern.compile("drive\\.google\\.com/(?:file/d/|open\\?id=|uc\\?(?:[^#]*&)?id=)([a-zA-Z0-9_-]{12,})");
     private static final Pattern HTML_APK_HREF_PATTERN =
-            Pattern.compile("href\\s*=\\s*[\"']([^\"']+\\.apk(?:\\?[^\"']*)?)[\"']", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("href\\s*=\\s*[\"']([^\"']+(?:\\.apk(?:\\?[^\"']*)?|action=download_apk[^\"']*))[\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MEDIAFIRE_DIRECT_PATTERN =
+            Pattern.compile("[\"'](https?://download\\d*\\.mediafire\\.com/[^\"'\\s<>]+)[\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern META_REFRESH_PATTERN =
+            Pattern.compile("http-equiv\\s*=\\s*[\"']?refresh[\"']?[^>]*content\\s*=\\s*[\"'][^\"']*url\\s*=\\s*([^\"';>\\s]+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern JS_LOCATION_PATTERN =
+            Pattern.compile("window\\.location(?:\\.href)?\\s*=\\s*[\"'](https?://[^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
     private static final Pattern DRIVE_CONFIRM_PATTERN =
             Pattern.compile("name=\"confirm\"\\s+value=\"([^\"]+)\"");
     private static final Pattern DRIVE_UUID_PATTERN =
             Pattern.compile("name=\"uuid\"\\s+value=\"([^\"]+)\"");
 
     private static final OkHttpClient DOWNLOAD_CLIENT = new OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -56,6 +65,9 @@ public final class IPDialAppUpdater {
     public static String resolveDirectDownloadUrl(String rawUrl) {
         String clean = IPDialRemoteConfigManager.sanitizeHttpUrl(rawUrl);
         if (clean.isEmpty()) return "";
+        String lower = clean.toLowerCase(Locale.US);
+
+        // Google Drive direct download
         Matcher m = DRIVE_ID_PATH_PATTERN.matcher(clean);
         if (m.find()) {
             String fileId = m.group(1);
@@ -63,9 +75,27 @@ public final class IPDialAppUpdater {
                 return "https://drive.usercontent.google.com/download?id=" + fileId + "&export=download&confirm=t";
             }
         }
-        if (clean.contains("drive.google.com/uc") && !clean.contains("confirm=")) {
+        if (lower.contains("drive.google.com/uc") && !lower.contains("confirm=")) {
             return clean + (clean.contains("?") ? "&" : "?") + "export=download&confirm=t";
         }
+
+        // Dropbox direct binary download (?dl=1)
+        if (lower.contains("dropbox.com/")) {
+            String updated = clean.replace("www.dropbox.com", "dl.dropboxusercontent.com");
+            if (updated.contains("dl=0")) {
+                return updated.replace("dl=0", "dl=1");
+            }
+            if (!updated.contains("dl=1")) {
+                return updated + (updated.contains("?") ? "&dl=1" : "?dl=1");
+            }
+            return updated;
+        }
+
+        // GitHub blob link -> raw download
+        if (lower.contains("github.com/") && lower.contains("/blob/")) {
+            return clean.replace("github.com/", "raw.githubusercontent.com/").replace("/blob/", "/");
+        }
+
         return clean;
     }
 
@@ -80,7 +110,7 @@ public final class IPDialAppUpdater {
         }
         final String originalUrl = IPDialRemoteConfigManager.sanitizeHttpUrl(rawUrl);
         if (originalUrl.isEmpty()) {
-            if (callback != null) callback.onError("Download link is not configured");
+            if (callback != null) callback.onError("Download link is not configured in Admin Panel.");
             return;
         }
         final Context appCtx = context.getApplicationContext();
@@ -89,7 +119,7 @@ public final class IPDialAppUpdater {
             public void run() {
                 File updatesDir = new File(appCtx.getCacheDir(), "updates");
                 if (!updatesDir.exists() && !updatesDir.mkdirs()) {
-                    if (callback != null) callback.onError("Unable to prepare download cache");
+                    if (callback != null) callback.onError("Unable to prepare download cache.");
                     return;
                 }
                 File targetApk = new File(updatesDir, "SalamCaller_update.apk");
@@ -105,7 +135,7 @@ public final class IPDialAppUpdater {
 
                 try {
                     String activeUrl = resolveDirectDownloadUrl(originalUrl);
-                    downloadWithOptionalHtmlRedirect(activeUrl, originalUrl, partFile, targetApk, callback, 0);
+                    downloadWithOptionalHtmlRedirect(appCtx, activeUrl, originalUrl, partFile, targetApk, callback, 0);
                 } catch (Exception e) {
                     Log.w(TAG, "APK download failed: " + e.getMessage());
                     if (partFile.exists()) {
@@ -113,7 +143,7 @@ public final class IPDialAppUpdater {
                         partFile.delete();
                     }
                     if (callback != null) {
-                        callback.onError(e.getMessage() == null ? "Download failed" : e.getMessage());
+                        callback.onError(e.getMessage() == null ? "Download failed. Check internet connection." : e.getMessage());
                     }
                 }
             }
@@ -121,6 +151,7 @@ public final class IPDialAppUpdater {
     }
 
     private static void downloadWithOptionalHtmlRedirect(
+            Context appCtx,
             String url,
             String originalUrl,
             File partFile,
@@ -131,42 +162,46 @@ public final class IPDialAppUpdater {
         Request req = new Request.Builder()
                 .url(url)
                 .get()
-                .header("User-Agent", "SalamCaller-Updater/4.0 Android")
+                .header("User-Agent", "SalamCaller-Updater/4.1 Android")
+                .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
                 .header("Cache-Control", "no-cache")
                 .build();
 
         try (Response resp = DOWNLOAD_CLIENT.newCall(req).execute()) {
             if (!resp.isSuccessful()) {
                 if (callback != null) {
-                    callback.onError("Download failed (HTTP " + resp.code() + ")");
+                    callback.onError("Download failed (HTTP " + resp.code() + "). Verify APK link in Admin Panel.");
                 }
                 return;
             }
             ResponseBody body = resp.body();
             if (body == null) {
-                if (callback != null) callback.onError("Empty response from server");
+                if (callback != null) callback.onError("Empty response from server.");
                 return;
             }
             String contentType = resp.header("Content-Type", "");
+            String contentDisp = resp.header("Content-Disposition", "");
             String lowerCt = contentType == null ? "" : contentType.toLowerCase(Locale.US);
-            if (lowerCt.contains("text/html") && depth < 2) {
+            boolean looksLikeAttachment = contentDisp != null && contentDisp.toLowerCase(Locale.US).contains(".apk");
+
+            if (!looksLikeAttachment && lowerCt.contains("text/html") && depth < 3) {
                 String html = body.string();
                 String resolvedNext = extractDirectUrlFromHtml(url, html);
                 if (!resolvedNext.isEmpty() && !resolvedNext.equals(url)) {
                     if (callback != null) {
                         callback.onProgress(-1f, "Resolving direct APK stream...");
                     }
-                    downloadWithOptionalHtmlRedirect(resolvedNext, originalUrl, partFile, targetApk, callback, depth + 1);
+                    downloadWithOptionalHtmlRedirect(appCtx, resolvedNext, originalUrl, partFile, targetApk, callback, depth + 1);
                     return;
                 }
                 if (callback != null) {
-                    callback.onError("Direct APK file not found at update link. Set a direct .apk URL in Admin Panel.");
+                    callback.onError("Link returned a web page instead of a direct .apk file. Upload the APK directly inside Admin Panel → App Update Control.");
                 }
                 return;
             }
-            if (lowerCt.contains("text/html")) {
+            if (!looksLikeAttachment && lowerCt.contains("text/html")) {
                 if (callback != null) {
-                    callback.onError("Server returned a web page instead of an APK file.");
+                    callback.onError("Server returned HTML instead of an APK file.");
                 }
                 return;
             }
@@ -178,7 +213,7 @@ public final class IPDialAppUpdater {
 
             try (InputStream in = body.byteStream();
                  FileOutputStream out = new FileOutputStream(partFile)) {
-                byte[] buffer = new byte[16384];
+                byte[] buffer = new byte[32768];
                 int read;
                 long lastNotify = 0L;
                 while ((read = in.read(buffer)) != -1) {
@@ -191,25 +226,29 @@ public final class IPDialAppUpdater {
                     downloaded += read;
 
                     long now = System.currentTimeMillis();
-                    if (callback != null && (now - lastNotify >= 120L || (totalBytes > 0 && downloaded >= totalBytes))) {
+                    if (callback != null && (now - lastNotify >= 110L || (totalBytes > 0 && downloaded >= totalBytes))) {
                         lastNotify = now;
                         if (totalBytes > 0L) {
                             float pct = Math.min(1f, Math.max(0f, (float) downloaded / (float) totalBytes));
                             double mbDone = downloaded / (1024.0 * 1024.0);
                             double mbTotal = totalBytes / (1024.0 * 1024.0);
-                            callback.onProgress(pct, String.format(Locale.US, "Downloading %d%% (%.1f/%.1f MB)", (int) (pct * 100f), mbDone, mbTotal));
+                            callback.onProgress(pct, String.format(Locale.US, "Downloading in-app %d%% (%.1f / %.1f MB)", (int) (pct * 100f), mbDone, mbTotal));
                         } else {
                             double mbDone = downloaded / (1024.0 * 1024.0);
-                            callback.onProgress(-1f, String.format(Locale.US, "Downloading update (%.1f MB)...", mbDone));
+                            callback.onProgress(-1f, String.format(Locale.US, "Downloading in-app (%.1f MB)...", mbDone));
                         }
                     }
                 }
                 out.flush();
             }
 
-            // Verify APK ZIP magic bytes ('P','K', 0x03, 0x04) and minimum sensible size
-            boolean isZipApk = headerRead >= 2 && headerProbe[0] == 0x50 && headerProbe[1] == 0x4B;
-            if (!isZipApk || downloaded < 50_000L) {
+            // Strict APK ZIP magic bytes ('P','K', 0x03, 0x04) and minimum size check
+            boolean isZipApk = headerRead >= 4
+                    && headerProbe[0] == 0x50
+                    && headerProbe[1] == 0x4B
+                    && headerProbe[2] == 0x03
+                    && headerProbe[3] == 0x04;
+            if (!isZipApk || downloaded < 100_000L) {
                 //noinspection ResultOfMethodCallIgnored
                 partFile.delete();
                 if (callback != null) {
@@ -223,19 +262,67 @@ public final class IPDialAppUpdater {
                 targetApk.delete();
             }
             if (!partFile.renameTo(targetApk)) {
-                if (callback != null) callback.onError("Could not save APK file");
+                if (callback != null) callback.onError("Could not save downloaded APK.");
                 return;
             }
 
             if (callback != null) {
-                callback.onProgress(1f, "Installing update inside app...");
+                callback.onProgress(1f, "Verifying APK package...");
+            }
+            String validationErr = validateDownloadedApk(appCtx, targetApk);
+            if (!validationErr.isEmpty()) {
+                //noinspection ResultOfMethodCallIgnored
+                targetApk.delete();
+                if (callback != null) callback.onError(validationErr);
+                return;
+            }
+
+            if (callback != null) {
+                callback.onProgress(1f, "Ready to update in-place (SIP accounts preserved)...");
                 callback.onReadyToInstall(targetApk);
             }
         }
     }
 
+    /**
+     * Validates that the downloaded APK belongs to the exact same applicationId and is not a downgrade,
+     * guaranteeing an in-place upgrade without uninstalling or wiping SIP accounts.
+     */
+    public static String validateDownloadedApk(Context context, File apkFile) {
+        if (context == null || apkFile == null || !apkFile.exists()) {
+            return "APK file missing.";
+        }
+        try {
+            PackageManager pm = context.getPackageManager();
+            PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+            if (archiveInfo == null || archiveInfo.packageName == null) {
+                return "Downloaded APK is corrupted or unreadable.";
+            }
+            String myPkg = context.getPackageName();
+            if (!myPkg.equals(archiveInfo.packageName)) {
+                return "Wrong APK package (" + archiveInfo.packageName + "). Expected " + myPkg + " for in-place update.";
+            }
+            long newVerCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? archiveInfo.getLongVersionCode()
+                    : archiveInfo.versionCode;
+            PackageInfo curInfo = pm.getPackageInfo(myPkg, 0);
+            long curVerCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? curInfo.getLongVersionCode()
+                    : curInfo.versionCode;
+            if (newVerCode < curVerCode) {
+                return "Downloaded APK versionCode (" + newVerCode + ") is older than installed (" + curVerCode + "). Upload a newer build to update without uninstalling.";
+            }
+            return "";
+        } catch (Exception e) {
+            Log.w(TAG, "APK validation warning: " + e.getMessage());
+            return "";
+        }
+    }
+
     private static String extractDirectUrlFromHtml(String currentUrl, String html) {
         if (html == null || html.isEmpty()) return "";
+
+        // 1. Google Drive large-file virus-scan confirmation page
         Matcher driveId = DRIVE_ID_PATH_PATTERN.matcher(currentUrl);
         if (driveId.find()) {
             String id = driveId.group(1);
@@ -247,10 +334,20 @@ public final class IPDialAppUpdater {
             if (uuid != null && !uuid.isEmpty()) built += "&uuid=" + uuid;
             return built;
         }
+
+        // 2. MediaFire direct download link
+        Matcher mf = MEDIAFIRE_DIRECT_PATTERN.matcher(html);
+        if (mf.find()) {
+            String found = mf.group(1);
+            if (found != null && !found.isEmpty()) return found;
+        }
+
+        // 3. Explicit .apk or action=download_apk anchor link
         Matcher hrefM = HTML_APK_HREF_PATTERN.matcher(html);
         if (hrefM.find()) {
             String found = hrefM.group(1);
             if (found != null) {
+                found = found.replace("&amp;", "&");
                 if (found.startsWith("http://") || found.startsWith("https://")) {
                     return found;
                 }
@@ -260,19 +357,51 @@ public final class IPDialAppUpdater {
                 } catch (Exception ignored) {}
             }
         }
+
+        // 4. Meta-refresh redirect
+        Matcher mr = META_REFRESH_PATTERN.matcher(html);
+        if (mr.find()) {
+            String found = mr.group(1);
+            if (found != null) {
+                found = found.replace("&amp;", "&");
+                if (found.startsWith("http://") || found.startsWith("https://")) return found;
+            }
+        }
+
+        // 5. JS window.location redirect to apk
+        Matcher jl = JS_LOCATION_PATTERN.matcher(html);
+        if (jl.find()) {
+            String found = jl.group(1);
+            if (found != null && (found.toLowerCase(Locale.US).contains(".apk") || found.contains("download"))) {
+                return found;
+            }
+        }
+
         return "";
     }
 
-    /**
-     * Installs downloaded APK directly inside the app via Android PackageInstaller session API
-     * (in-place overwrite install preserving existing user data without uninstalling first).
-     * Falls back to FileProvider ACTION_VIEW if session creation fails.
-     * Returns true if install prompt/session launched; false if unknown-app permission needs user toggle first.
-     */
+    public static File getPendingInstallApk(Context context) {
+        if (context == null) return null;
+        String path = IPDialToolsStore.getPendingUpdateApkPath(context);
+        if (path.isEmpty()) return null;
+        File f = new File(path);
+        if (f.exists() && f.isFile() && f.length() >= 100_000L) {
+            return f;
+        }
+        IPDialToolsStore.setPendingUpdateApkPath(context, "");
+        return null;
+    }
+
     public static boolean launchPackageInstaller(Context context, File apkFile) {
         return installApkInApp(context, apkFile);
     }
 
+    /**
+     * Installs downloaded APK directly inside the app via Android PackageInstaller session API
+     * (in-place overwrite install preserving all SIP accounts & user data without uninstalling).
+     * Never redirects to an external browser!
+     * Returns true if install prompt/session launched; false if unknown-app permission needs user toggle first.
+     */
     public static boolean installApkInApp(Context context, File apkFile) {
         if (context == null || apkFile == null || !apkFile.exists()) return false;
         Context appCtx = context.getApplicationContext();
@@ -280,18 +409,25 @@ public final class IPDialAppUpdater {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 if (!appCtx.getPackageManager().canRequestPackageInstalls()) {
+                    // Save pending APK so MainActivity.onResume() auto-resumes right after user toggles Allow!
+                    IPDialToolsStore.setPendingUpdateApkPath(appCtx, apkFile.getAbsolutePath());
                     Intent settingsIntent = new Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + appCtx.getPackageName())
                     );
-                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    appCtx.startActivity(settingsIntent);
+                    if (!(context instanceof Activity)) {
+                        settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    }
+                    context.startActivity(settingsIntent);
                     return false;
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Package install permission check error: " + e.getMessage());
             }
         }
+
+        // Permission granted — clear pending marker once session begins
+        IPDialToolsStore.setPendingUpdateApkPath(appCtx, "");
 
         PackageInstaller.Session session = null;
         try {
@@ -303,13 +439,16 @@ public final class IPDialAppUpdater {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                params.setInstallReason(PackageManager.INSTALL_REASON_USER);
+            }
             int sessionId = installer.createSession(params);
             session = installer.openSession(sessionId);
 
             long length = apkFile.length();
             try (InputStream in = new FileInputStream(apkFile);
                  OutputStream out = session.openWrite("base.apk", 0, length)) {
-                byte[] buffer = new byte[16384];
+                byte[] buffer = new byte[32768];
                 int c;
                 while ((c = in.read(buffer)) != -1) {
                     out.write(buffer, 0, c);
@@ -332,6 +471,12 @@ public final class IPDialAppUpdater {
             }
         }
 
+        return launchFileProviderInstall(context, apkFile);
+    }
+
+    public static boolean launchFileProviderInstall(Context context, File apkFile) {
+        if (context == null || apkFile == null || !apkFile.exists()) return false;
+        Context appCtx = context.getApplicationContext();
         try {
             Uri apkUri = FileProvider.getUriForFile(
                     appCtx,
@@ -340,17 +485,18 @@ public final class IPDialAppUpdater {
             );
             Intent installIntent = new Intent(Intent.ACTION_VIEW);
             installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (!(context instanceof Activity)) {
+                installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
             installIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
-            installIntent.putExtra(Intent.EXTRA_RETURN_RESULT, true);
-            appCtx.startActivity(installIntent);
+            context.startActivity(installIntent);
             return true;
         } catch (Exception e) {
-            Log.e(TAG, "Fallback FileProvider install failed: " + e.getMessage());
+            Log.e(TAG, "FileProvider install failed: " + e.getMessage());
             return false;
         }
     }
 
     private IPDialAppUpdater() {}
 }
-

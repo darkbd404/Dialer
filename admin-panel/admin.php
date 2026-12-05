@@ -111,6 +111,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $title = trim((string)($_POST['maintenance_title'] ?? 'App Maintenance'));
             $message = trim((string)($_POST['maintenance_message'] ?? ''));
             $eta = trim((string)($_POST['maintenance_eta'] ?? ''));
+            $imgUrl = sanitize_http_url((string)($_POST['maintenance_image_url'] ?? ''));
+            if (!empty($_POST['remove_maintenance_image'])) {
+                $imgUrl = '';
+            }
+            $imgErr = null;
+            if (!empty($_FILES['maintenance_image_file']) && (int)($_FILES['maintenance_image_file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                $uploadedImg = save_admin_uploaded_image($_FILES['maintenance_image_file'], 'maint', $imgErr);
+                if ($uploadedImg !== '') {
+                    $imgUrl = $uploadedImg;
+                }
+            }
             $untilRaw = trim((string)($_POST['maintenance_until_dt'] ?? ''));
             $untilTs = 0;
             if ($untilRaw !== '') {
@@ -124,17 +135,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_setting($pdo, 'maintenance_title', $title !== '' ? $title : 'App Maintenance');
             set_setting($pdo, 'maintenance_message', $message !== '' ? $message : 'App maintenance is currently in progress.');
             set_setting($pdo, 'maintenance_eta', $eta);
+            set_setting($pdo, 'maintenance_image_url', $imgUrl);
             set_setting($pdo, 'maintenance_until_ts', (string)$untilTs);
-            $flash = $enabled === '1' ? 'Maintenance mode turned ON.' : 'Maintenance mode turned OFF.';
+            if ($imgErr !== null) {
+                $flash = 'Maintenance saved, but image upload failed: ' . $imgErr;
+                $flashType = 'err';
+            } else {
+                $flash = $enabled === '1' ? 'Maintenance mode turned ON (with banner synced).' : 'Maintenance mode turned OFF.';
+            }
         } elseif ($act === 'save_update') {
             $enabled = !empty($_POST['update_enabled']) ? '1' : '0';
             $force = !empty($_POST['update_force']) ? '1' : '0';
-            $verCode = max(1, (int)($_POST['update_version_code'] ?? 4));
-            $verName = trim((string)($_POST['update_version_name'] ?? '4.0'));
+            $verCode = max(1, (int)($_POST['update_version_code'] ?? 5));
+            $verName = trim((string)($_POST['update_version_name'] ?? '4.1'));
             $title = trim((string)($_POST['update_title'] ?? 'New Update Available'));
             $message = trim((string)($_POST['update_message'] ?? ''));
             $rawUrl = trim((string)($_POST['update_download_url'] ?? ''));
             $cleanUrl = sanitize_http_url($rawUrl);
+            $updImgUrl = sanitize_http_url((string)($_POST['update_image_url'] ?? ''));
+            if (!empty($_POST['remove_update_image'])) {
+                $updImgUrl = '';
+            }
+            $apkErr = null;
+            $apkUploadedInfo = null;
+            if (!empty($_FILES['update_apk_file']) && (int)($_FILES['update_apk_file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                $apkUploadedInfo = save_admin_uploaded_apk($_FILES['update_apk_file'], $apkErr);
+                if (is_array($apkUploadedInfo) && !empty($apkUploadedInfo['url'])) {
+                    $cleanUrl = (string)$apkUploadedInfo['url'];
+                }
+            }
+            $imgErr = null;
+            if (!empty($_FILES['update_image_file']) && (int)($_FILES['update_image_file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                $uploadedImg = save_admin_uploaded_image($_FILES['update_image_file'], 'update', $imgErr);
+                if ($uploadedImg !== '') {
+                    $updImgUrl = $uploadedImg;
+                }
+            }
             $untilRaw = trim((string)($_POST['update_until_dt'] ?? ''));
             $untilTs = 0;
             if ($untilRaw !== '') {
@@ -143,19 +179,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $untilTs = (int)$parsed;
                 }
             }
-            if ($enabled === '1' && $cleanUrl === '') {
-                $flash = 'Please enter a valid http:// or https:// download link to enable App Update.';
+            if ($apkErr !== null) {
+                $flash = 'APK Upload Error: ' . $apkErr;
+                $flashType = 'err';
+            } elseif ($enabled === '1' && $cleanUrl === '') {
+                $flash = 'Please upload an APK file or enter a valid http:// or https:// direct download link to enable App Update.';
                 $flashType = 'err';
             } else {
                 set_setting($pdo, 'update_enabled', $enabled);
                 set_setting($pdo, 'update_force', $force);
                 set_setting($pdo, 'update_version_code', (string)$verCode);
-                set_setting($pdo, 'update_version_name', $verName !== '' ? $verName : '1.0');
+                set_setting($pdo, 'update_version_name', $verName !== '' ? $verName : '4.1');
                 set_setting($pdo, 'update_title', $title !== '' ? $title : 'New Update Available');
                 set_setting($pdo, 'update_message', $message !== '' ? $message : 'A new version is available.');
                 set_setting($pdo, 'update_download_url', $cleanUrl);
+                set_setting($pdo, 'update_image_url', $updImgUrl);
                 set_setting($pdo, 'update_until_ts', (string)$untilTs);
-                $flash = $enabled === '1' ? 'App Update notice turned ON.' : 'App Update notice turned OFF.';
+                if ($imgErr !== null) {
+                    $flash = 'Update saved, but banner image failed: ' . $imgErr;
+                    $flashType = 'err';
+                } elseif (is_array($apkUploadedInfo)) {
+                    $mb = round(((int)$apkUploadedInfo['size']) / (1024 * 1024), 2);
+                    $flash = "Direct APK uploaded ({$mb} MB) & linked! In-app update ready for v{$verName} (code {$verCode}).";
+                } else {
+                    $flash = $enabled === '1' ? "App Update v{$verName} turned ON (direct in-app download)." : 'App Update notice turned OFF.';
+                }
             }
         } elseif ($act === 'save_features') {
             $sipOk = !empty($_POST['feature_sip_enabled']) ? '1' : '0';
@@ -466,14 +514,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $title = trim((string)($_POST['notif_title'] ?? ''));
             $message = trim((string)($_POST['notif_message'] ?? ''));
             $url = sanitize_http_url((string)($_POST['notif_url'] ?? ''));
+            $imgUrl = sanitize_http_url((string)($_POST['notif_image_url'] ?? ''));
+            $imgErr = null;
+            if (!empty($_FILES['notif_image_file']) && (int)($_FILES['notif_image_file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                $uploadedImg = save_admin_uploaded_image($_FILES['notif_image_file'], 'notif', $imgErr);
+                if ($uploadedImg !== '') {
+                    $imgUrl = $uploadedImg;
+                }
+            }
             if ($title === '' || $message === '') {
                 $flash = 'Notification title and message are required.';
                 $flashType = 'err';
+            } elseif ($imgErr !== null) {
+                $flash = 'Notification image error: ' . $imgErr;
+                $flashType = 'err';
             } else {
                 $pdo->exec('UPDATE notifications SET is_active = 0 WHERE is_active = 1');
-                $stmt = $pdo->prepare('INSERT INTO notifications (title, message, action_url, is_active, created_at) VALUES (?, ?, ?, 1, ?)');
-                $stmt->execute([$title, $message, $url, time()]);
-                $flash = 'Notification sent & added to users Notification Bell Inbox.';
+                $stmt = $pdo->prepare('INSERT INTO notifications (title, message, action_url, image_url, is_active, created_at) VALUES (?, ?, ?, ?, 1, ?)');
+                $stmt->execute([$title, $message, $url, $imgUrl, time()]);
+                $flash = $imgUrl !== ''
+                    ? 'Notification with banner image published to all users!'
+                    : 'Notification sent & added to users Notification Bell Inbox.';
             }
         } elseif ($act === 'clear_notification') {
             $pdo->exec('UPDATE notifications SET is_active = 0 WHERE is_active = 1');
@@ -577,22 +638,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $flash = 'All new device notifications marked as seen.';
         } elseif ($act === 'save_api_master') {
             $apiEnabled = !empty($_POST['sip_api_enabled']) ? '1' : '0';
-            $requireKey = !empty($_POST['sip_api_require_key']) ? '1' : '0';
+            $accessMode = strtolower(trim((string)($_POST['sip_api_access_mode'] ?? 'private_key')));
+            if (!in_array($accessMode, ['private_key', 'public_free', 'locked'], true)) {
+                $accessMode = 'private_key';
+            }
+            $requireKey = ($accessMode === 'private_key') ? '1' : '0';
             $globalLimit = min(1000000, max(0, (int)($_POST['sip_api_global_limit'] ?? 0)));
             $appKey = preg_replace('/[^a-zA-Z0-9._-]/', '', substr(trim((string)($_POST['sip_api_app_key'] ?? '')), 0, 64));
             $balTpl = trim((string)($_POST['balance_api_template'] ?? ''));
 
-            // If Require Key is ON and no app key entered, auto-pick the first enabled key if present
-            $autoPicked = false;
-            if ($requireKey === '1' && $appKey === '') {
-                $firstEnabled = (string)($pdo->query('SELECT api_key FROM sip_api_keys WHERE is_enabled = 1 ORDER BY id DESC LIMIT 1')->fetchColumn() ?: '');
-                if ($firstEnabled !== '') {
-                    $appKey = $firstEnabled;
-                    $autoPicked = true;
-                }
-            }
-
-            // Guarantee the Live App Master Key also exists & is enabled inside sip_api_keys (prevents invalid_api_key 403!)
+            // Guarantee the Live App Master Key also exists & is enabled inside sip_api_keys when set
             if ($appKey !== '') {
                 try {
                     $chkStmt = $pdo->prepare('SELECT id FROM sip_api_keys WHERE api_key = ? LIMIT 1');
@@ -608,6 +663,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             set_setting($pdo, 'sip_api_enabled', $apiEnabled);
+            set_setting($pdo, 'sip_api_access_mode', $accessMode);
             set_setting($pdo, 'sip_api_require_key', $requireKey);
             set_setting($pdo, 'sip_api_global_limit', (string)$globalLimit);
             set_setting($pdo, 'sip_api_app_key', $appKey);
@@ -617,14 +673,146 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!empty($_POST['reset_global_used'])) {
                 set_setting($pdo, 'sip_api_global_used', '0');
             }
-            if ($requireKey === '1' && $appKey === '') {
-                $flash = 'Saved — সতর্কতা: API Key চালু আছে কিন্তু কোনো Key সেট করা নেই! নিচে একটি নতুন API Key তৈরি করে "Use in App" চাপুন।';
-                $flashType = 'err';
-            } elseif ($autoPicked) {
-                $flash = "Balance API সেভ হয়েছে! স্বয়ংক্রিয়ভাবে চালু থাকা Key ({$appKey}) ইউজার অ্যাপে সিঙ্ক করা হয়েছে।";
+            if ($apiEnabled === '0' || $accessMode === 'locked') {
+                $flash = 'API সম্পূর্ণ লক (Authorities Unavailable) করা হয়েছে — কেউ ব্যবহার করতে পারবে না।';
+            } elseif ($accessMode === 'public_free') {
+                $flash = 'API এখন PUBLIC FREE মোডে চালু — Key ও লিমিট ছাড়াই সবাই ব্যালেন্স চেক করতে পারবে।';
+            } elseif ($appKey === '') {
+                $flash = 'Protected Mode (Key & Limit) চালু আছে, কিন্তু কোনো App Key সেট নেই — তাই Key ছাড়া সবাই "Authorities Unavailable" পাবে।';
             } else {
-                $flash = 'Balance API master controls saved & key synced live to all apps! (সফলভাবে সেভ হয়েছে)';
+                $flash = 'Protected Mode সেভ হয়েছে! Key ছাড়া কেউ API ব্যবহার করতে পারবে না (ইউজার অ্যাপে মূল API লিংক গোপন থাকবে)।';
             }
+        } elseif ($act === 'add_balance_tx') {
+            $txSip = trim((string)($_POST['tx_sip_username'] ?? ''));
+            $txServer = trim((string)($_POST['tx_sip_server'] ?? ''));
+            $txType = trim((string)($_POST['tx_type'] ?? 'recharge'));
+            $txMethod = trim((string)($_POST['tx_method'] ?? 'Admin Credit / Recharge'));
+            $txRef = trim((string)($_POST['tx_ref'] ?? ''));
+            $txAmount = trim((string)($_POST['tx_amount'] ?? ''));
+            $txCurr = trim((string)($_POST['tx_currency'] ?? 'BDT')) ?: 'BDT';
+            $txBalAfter = trim((string)($_POST['tx_balance_after'] ?? ''));
+            $txStatus = trim((string)($_POST['tx_status'] ?? 'Approved')) ?: 'Approved';
+            $txNote = trim((string)($_POST['tx_note'] ?? ''));
+            $txDateRaw = trim((string)($_POST['tx_date'] ?? ''));
+            $txTs = $txDateRaw !== '' && strtotime($txDateRaw) !== false ? (int)strtotime($txDateRaw) : time();
+            if ($txSip === '' || $txAmount === '') {
+                $flash = 'SIP Username and Amount are required to log a transaction.';
+                $flashType = 'err';
+            } else {
+                record_balance_transaction($pdo, [
+                    'device_id' => trim((string)($_POST['tx_device_id'] ?? '')),
+                    'sip_username' => $txSip,
+                    'sip_server' => $txServer,
+                    'tx_type' => $txType,
+                    'method' => $txMethod,
+                    'recipient_or_ref' => $txRef,
+                    'amount' => $txAmount,
+                    'currency' => $txCurr,
+                    'balance_after' => $txBalAfter,
+                    'status' => $txStatus,
+                    'note' => $txNote,
+                    'created_at' => $txTs,
+                ]);
+                $flash = "Transaction saved for {$txSip} ({$txAmount} {$txCurr}) — synced to user app history!";
+            }
+        } elseif ($act === 'update_balance_tx_status') {
+            $txId = max(0, (int)($_POST['tx_id'] ?? 0));
+            $newStatus = trim((string)($_POST['tx_status'] ?? 'Approved'));
+            if (!in_array($newStatus, ['Approved', 'Completed', 'Pending', 'Submitted', 'Failed'], true)) {
+                $newStatus = 'Approved';
+            }
+            if ($txId > 0) {
+                $pdo->prepare('UPDATE balance_transactions SET status = ? WHERE id = ?')->execute([$newStatus, $txId]);
+                $flash = "Transaction #{$txId} marked as {$newStatus}.";
+            }
+        } elseif ($act === 'delete_balance_tx') {
+            $txId = max(0, (int)($_POST['tx_id'] ?? 0));
+            if ($txId > 0) {
+                $pdo->prepare('DELETE FROM balance_transactions WHERE id = ?')->execute([$txId]);
+                $flash = "Transaction #{$txId} deleted.";
+            }
+        } elseif ($act === 'save_call_tariff') {
+            $tId = max(0, (int)($_POST['tariff_id'] ?? 0));
+            $tDom = strtolower(trim((string)($_POST['sip_domain'] ?? '*'))) ?: '*';
+            $tPref = preg_replace('/[^0-9+*]/', '', trim((string)($_POST['prefix'] ?? '')));
+            $tPref = ltrim((string)$tPref, '+');
+            $tDest = substr(trim((string)($_POST['destination'] ?? '')), 0, 100);
+            $tRate = max(0.0, (float)($_POST['rate_per_min'] ?? 0));
+            $tCurr = strtoupper(substr(trim((string)($_POST['currency'] ?? 'BDT')), 0, 12)) ?: 'BDT';
+            $tPulse = max(1, min(3600, (int)($_POST['billing_pulse_sec'] ?? 60)));
+            $tNotes = substr(trim((string)($_POST['notes'] ?? '')), 0, 140);
+            $tEn = !empty($_POST['is_enabled']) ? 1 : 0;
+            if ($tPref === '' || $tDest === '') {
+                $flash = 'Prefix and Destination name are required.';
+                $flashType = 'err';
+            } else {
+                if ($tId > 0) {
+                    $pdo->prepare('UPDATE call_tariffs SET sip_domain=?, prefix=?, destination=?, rate_per_min=?, currency=?, billing_pulse_sec=?, notes=?, is_enabled=?, updated_at=? WHERE id=?')
+                        ->execute([$tDom, $tPref, $tDest, $tRate, $tCurr, $tPulse, $tNotes, $tEn, time(), $tId]);
+                    $flash = "Updated tariff {$tPref} ({$tDest}).";
+                } else {
+                    $pdo->prepare('INSERT INTO call_tariffs (sip_domain, prefix, destination, rate_per_min, currency, billing_pulse_sec, notes, is_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+                        ->execute([$tDom, $tPref, $tDest, $tRate, $tCurr, $tPulse, $tNotes, $tEn, time()]);
+                    $flash = "Added tariff {$tPref} ({$tDest}) @ {$tRate} {$tCurr}/min for {$tDom}.";
+                }
+            }
+        } elseif ($act === 'delete_call_tariff') {
+            $tId = max(0, (int)($_POST['tariff_id'] ?? 0));
+            if ($tId > 0) {
+                $pdo->prepare('DELETE FROM call_tariffs WHERE id = ?')->execute([$tId]);
+                $flash = 'Call tariff deleted.';
+            }
+        } elseif ($act === 'seed_default_tariffs') {
+            $tDom = strtolower(trim((string)($_POST['seed_domain'] ?? '*'))) ?: '*';
+            $tCurr = strtoupper(substr(trim((string)($_POST['seed_currency'] ?? 'BDT')), 0, 12)) ?: 'BDT';
+            $starterRows = [
+                ['88017', 'Bangladesh Grameenphone', 0.40, 1],
+                ['88013', 'Bangladesh Grameenphone (013)', 0.40, 1],
+                ['88018', 'Bangladesh Robi', 0.40, 1],
+                ['88016', 'Bangladesh Airtel', 0.40, 1],
+                ['88019', 'Bangladesh Banglalink', 0.40, 1],
+                ['88014', 'Bangladesh Banglalink (014)', 0.40, 1],
+                ['88015', 'Bangladesh Teletalk', 0.38, 1],
+                ['88096', 'Bangladesh IPTSP / IP Phone', 0.30, 1],
+                ['880', 'Bangladesh Fixed / Other', 0.45, 60],
+                ['91', 'India All Networks', 1.20, 60],
+                ['1', 'USA / Canada', 1.50, 60],
+                ['44', 'United Kingdom', 2.20, 60],
+                ['966', 'Saudi Arabia', 6.50, 60],
+                ['971', 'UAE', 8.00, 60],
+                ['60', 'Malaysia', 2.80, 60],
+                ['65', 'Singapore', 2.50, 60],
+            ];
+            $chk = $pdo->prepare('SELECT id FROM call_tariffs WHERE lower(sip_domain) = ? AND prefix = ? LIMIT 1');
+            $ins = $pdo->prepare('INSERT INTO call_tariffs (sip_domain, prefix, destination, rate_per_min, currency, billing_pulse_sec, notes, is_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)');
+            $added = 0;
+            foreach ($starterRows as $sr) {
+                $chk->execute([$tDom, $sr[0]]);
+                if (!$chk->fetch()) {
+                    $ins->execute([$tDom, $sr[0], $sr[1], $sr[2], $tCurr, $sr[3], 'Editable template rate', time()]);
+                    $added++;
+                }
+            }
+            $flash = "Loaded {$added} starter tariff prefixes for {$tDom}. Edit rates to match your exact SIP provider!";
+        } elseif ($act === 'bulk_import_tariffs') {
+            $tDom = strtolower(trim((string)($_POST['bulk_domain'] ?? '*'))) ?: '*';
+            $tCurr = strtoupper(substr(trim((string)($_POST['bulk_currency'] ?? 'BDT')), 0, 12)) ?: 'BDT';
+            $lines = preg_split('/\r\n|\r|\n/', trim((string)($_POST['bulk_csv'] ?? ''))) ?: [];
+            $ins = $pdo->prepare('INSERT INTO call_tariffs (sip_domain, prefix, destination, rate_per_min, currency, billing_pulse_sec, notes, is_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)');
+            $added = 0;
+            foreach ($lines as $ln) {
+                $parts = array_map('trim', explode(',', $ln));
+                if (count($parts) < 3) continue;
+                $pf = ltrim((string)preg_replace('/[^0-9+*]/', '', $parts[0]), '+');
+                $dn = substr($parts[1], 0, 100);
+                $rt = max(0.0, (float)$parts[2]);
+                $pl = isset($parts[3]) && (int)$parts[3] > 0 ? min(3600, (int)$parts[3]) : 60;
+                if ($pf !== '' && $dn !== '') {
+                    $ins->execute([$tDom, $pf, $dn, $rt, $tCurr, $pl, '', time()]);
+                    $added++;
+                }
+            }
+            $flash = "Bulk imported {$added} call tariff rows for {$tDom}.";
         } elseif ($act === 'save_api_key') {
             $keyId = max(0, (int)($_POST['key_id'] ?? 0));
             $label = substr(trim((string)($_POST['key_label'] ?? 'App Client')), 0, 80) ?: 'App Client';
@@ -1217,7 +1405,7 @@ if ($isAuthed && isset($_GET['ajax']) && $_GET['ajax'] === 'live_state') {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Salam Caller • Admin Control Center v4.0</title>
+<title>Salam Caller • Admin Control Center v4.1</title>
 <style>
 :root {
     --bg: #eef3f9;
@@ -2471,9 +2659,9 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
             <div>
                 <h1 class="brand-title">
                     <span>Salam Caller • Control Center</span>
-                    <span class="pill-v4">v4.0</span>
+                    <span class="pill-v4">v4.1</span>
                 </h1>
-                <div class="brand-sub">Mobile Grid Console v4.0 • Daily Activity, SIP Accounts, Permissions &amp; Bot Relay</div>
+                <div class="brand-sub">Mobile Grid Console v4.1 • In-App APK, API Lock, Transfers, Tariffs &amp; Bot Relay</div>
             </div>
         </div>
         <div class="appbar-actions">
@@ -2580,16 +2768,18 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
         $maintTitle = get_setting($pdo, 'maintenance_title', 'App Maintenance');
         $maintMsg = get_setting($pdo, 'maintenance_message', '');
         $maintEta = get_setting($pdo, 'maintenance_eta', '');
+        $maintImageUrl = sanitize_http_url(get_setting($pdo, 'maintenance_image_url', ''));
         $maintUntilTs = max(0, (int)get_setting($pdo, 'maintenance_until_ts', '0'));
         $maintUntilInput = $maintUntilTs > 0 ? date('Y-m-d\TH:i', $maintUntilTs) : '';
 
         $updEnabled = get_setting($pdo, 'update_enabled', '0') === '1';
         $updForce = get_setting($pdo, 'update_force', '0') === '1';
-        $updCode = get_setting($pdo, 'update_version_code', '4');
-        $updName = get_setting($pdo, 'update_version_name', '4.0');
+        $updCode = get_setting($pdo, 'update_version_code', '5');
+        $updName = get_setting($pdo, 'update_version_name', '4.1');
         $updTitle = get_setting($pdo, 'update_title', 'New Update Available');
         $updMsg = get_setting($pdo, 'update_message', '');
         $updUrl = get_setting($pdo, 'update_download_url', '');
+        $updImageUrl = sanitize_http_url(get_setting($pdo, 'update_image_url', ''));
         $updUntilTs = max(0, (int)get_setting($pdo, 'update_until_ts', '0'));
         $updUntilInput = $updUntilTs > 0 ? date('Y-m-d\TH:i', $updUntilTs) : '';
 
@@ -2616,7 +2806,8 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
         $balanceApiTemplate = get_setting($pdo, 'balance_api_template', 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}');
         $effectiveBalanceApiTemplate = build_effective_balance_api_template($pdo);
         $sipApiEnabled = get_setting($pdo, 'sip_api_enabled', '1') === '1';
-        $sipApiRequireKey = get_setting($pdo, 'sip_api_require_key', '0') === '1';
+        $sipApiAccessMode = get_sip_api_access_mode($pdo);
+        $sipApiRequireKey = ($sipApiAccessMode === 'private_key');
         $sipApiGlobalLimit = min(1000000, max(0, (int)get_setting($pdo, 'sip_api_global_limit', '0')));
         $sipApiGlobalUsed = max(0, (int)get_setting($pdo, 'sip_api_global_used', '0'));
         $sipApiAppKey = trim(get_setting($pdo, 'sip_api_app_key', ''));
@@ -2624,6 +2815,19 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
         try {
             $sipApiKeysList = $pdo->query('SELECT * FROM sip_api_keys ORDER BY id DESC')->fetchAll();
         } catch (Throwable $ignored) {}
+        $balanceTxRows = [];
+        $balanceTxTotalRech = 0.0;
+        $balanceTxTotalTrf = 0.0;
+        try {
+            $balanceTxRows = $pdo->query('SELECT * FROM balance_transactions ORDER BY created_at DESC, id DESC LIMIT 300')->fetchAll();
+            foreach ($balanceTxRows as $btr) {
+                $amtVal = (float)preg_replace('/[^0-9.\-]/', '', (string)($btr['amount'] ?? '0'));
+                $tt = (string)($btr['tx_type'] ?? 'recharge');
+                if ($tt === 'recharge' || $tt === 'admin_credit') $balanceTxTotalRech += max(0.0, $amtVal);
+                elseif ($tt === 'transfer_out') $balanceTxTotalTrf += max(0.0, $amtVal);
+            }
+        } catch (Throwable $ignored) {}
+        $callTariffsList = get_call_tariffs($pdo, false);
         $sipRechargeUrlTemplate = get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge');
 
         $devicesInspectorData = build_devices_inspector_map($pdo, $devices, $cutoff);
@@ -2856,6 +3060,8 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                 <button type="button" class="quick-dock-chip" data-quick-mod="notifications" onclick="selectModule('notifications')">Admin Message</button>
                 <button type="button" class="quick-dock-chip" data-quick-mod="features" onclick="selectModule('features')">App Controls</button>
                 <button type="button" class="quick-dock-chip" data-quick-mod="sound_manager" onclick="selectModule('sound_manager')">Sounds &amp; Rings</button>
+                <button type="button" class="quick-dock-chip" data-quick-mod="transactions" onclick="selectModule('transactions')">Transfers &amp; Recharge</button>
+                <button type="button" class="quick-dock-chip" data-quick-mod="tariffs" onclick="selectModule('tariffs')">Call Tariffs</button>
                 <button type="button" class="quick-dock-chip" data-quick-mod="api_manager" onclick="selectModule('api_manager')">API Keys &amp; Limits</button>
             </div>
         </div>
@@ -2867,7 +3073,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                 <div style="min-width:0; flex:1 1 280px;">
                     <h3>
                         <?= icon_svg('sparkles', 18) ?>
-                        <span><?= $activeNotif ? ('Live Admin Message: ' . h((string)$activeNotif['title'])) : 'Salam Caller Control Center v4.0' ?></span>
+                        <span><?= $activeNotif ? ('Live Admin Message: ' . h((string)$activeNotif['title'])) : 'Salam Caller Control Center v4.1' ?></span>
                         <?php if ($activeNotif): ?>
                             <span id="heroNotifDeliveryPill" class="pill" style="background:rgba(255,255,255,0.22); color:#fff;">
                                 Delivered: <?= $activeNotifDelivered ?> / <?= $totalDevices ?> Devices (<?= $activeNotifPct ?>%)
@@ -2957,8 +3163,16 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         <strong>১৩. Sounds &amp; Ringtones (রিংটোন ও নোটিফিকেশন টোন)</strong>
                         <span>ইনকামিং কল রিংটোন ও P2P/চ্যাট নোটিফিকেশন সাউন্ড যোগ করুন, ডিফল্ট সেট করুন অথবা ইউজারদের জন্য সাউন্ড পরিবর্তন লক করুন।</span>
                     </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('transactions')">
+                        <strong>১৪. Transfers &amp; Recharge History (ব্যালেন্স ট্রান্সফার ও রিচার্জ)</strong>
+                        <span>সব ইউজারের ব্যালেন্স ট্রান্সফার ও আগের/নতুন সব রিচার্জ হিস্ট্রি দেখুন, স্ট্যাটাস আপডেট করুন এবং ম্যানুয়ালি পুরোনো বা নতুন রিচার্জ যুক্ত করুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('tariffs')">
+                        <strong>১৫. Call Tariff / Rates (কল রেট ও ট্যারিফ)</strong>
+                        <span>SIP প্রোভাইডার ডোমেইন অনুযায়ী কোন নাম্বার/কান্ট্রিতে প্রতি মিনিটে কত টাকা কাটবে তা সেট করুন — ইউজার অ্যাপের ডায়ালপ্যাডে লাইভ রেট দেখাবে।</span>
+                    </button>
                     <button type="button" class="bn-guide-item" onclick="selectModule('developer')">
-                        <strong>১৪. Developer &amp; About (ডেভেলপার ও যোগাযোগ)</strong>
+                        <strong>১৬. Developer &amp; About (ডেভেলপার ও যোগাযোগ)</strong>
                         <span>ইউজার অ্যাপের "About Developer" অংশে মোবাইল নম্বর, আইপি কল, ইমেইল, ফেসবুক ও টেলিগ্রাম লিংক চালু/বন্ধ করুন।</span>
                     </button>
                 </div>
@@ -3147,6 +3361,24 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     </span>
                     <div class="launcher-title">Ringtones &amp; Sounds</div>
                     <div class="launcher-sub"><?= count($soundPresetsList) ?> Presets • Add, Edit &amp; Maint</div>
+                </button>
+
+                <button type="button" class="launcher-card" data-module="transactions" data-search="balance transfer recharge history credit voucher statement bdt" onclick="selectModule('transactions')">
+                    <span class="icon-badge icon-badge-lg" style="--c: var(--emerald);">
+                        <?= icon_svg('wallet', 24) ?>
+                        <span class="icon-notif-badge badge-green"><?= count($balanceTxRows) ?></span>
+                    </span>
+                    <div class="launcher-title">Transfers &amp; Recharge</div>
+                    <div class="launcher-sub"><?= count($balanceTxRows) ?> Records • Synced to App</div>
+                </button>
+
+                <button type="button" class="launcher-card" data-module="tariffs" data-search="call tariff rate per minute sip provider prefix country billing" onclick="selectModule('tariffs')">
+                    <span class="icon-badge icon-badge-lg" style="--c: var(--indigo);">
+                        <?= icon_svg('globe', 24) ?>
+                        <span class="icon-notif-badge badge-indigo"><?= count($callTariffsList) ?></span>
+                    </span>
+                    <div class="launcher-title">Call Tariff &amp; Rates</div>
+                    <div class="launcher-sub"><?= count($callTariffsList) ?> Prefixes • Per-Provider</div>
                 </button>
 
                 <button type="button" class="launcher-card" data-module="developer" data-search="developer about abdus salam contact mail facebook telegram" onclick="selectModule('developer')">
@@ -3959,7 +4191,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         </div>
                     <?php endif; ?>
 
-                    <form method="post">
+                    <form method="post" enctype="multipart/form-data">
                         <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                         <input type="hidden" name="act" value="save_maintenance">
                         <label class="switch-tile">
@@ -3980,6 +4212,19 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         <input type="text" name="maintenance_title" value="<?= h($maintTitle) ?>" required>
                         <label>Message</label>
                         <textarea name="maintenance_message"><?= h($maintMsg) ?></textarea>
+                        <label>Banner Image URL (Optional — JPG/PNG/WEBP)</label>
+                        <input type="url" name="maintenance_image_url" value="<?= h($maintImageUrl) ?>" placeholder="https://salam864.shop/.../banner.png">
+                        <label>Or Upload Maintenance Image (Max 5 MB)</label>
+                        <input type="file" name="maintenance_image_file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+                        <?php if ($maintImageUrl !== ''): ?>
+                            <div style="margin:6px 0 10px; padding:8px; background:var(--surface-soft); border:1px solid var(--border); border-radius:12px;">
+                                <img src="<?= h($maintImageUrl) ?>" alt="Maintenance banner" style="width:100%; max-height:140px; object-fit:cover; border-radius:8px;">
+                                <label style="display:flex; align-items:center; gap:6px; margin:6px 0 0; font-size:11.5px; color:var(--crimson); cursor:pointer;">
+                                    <input type="checkbox" name="remove_maintenance_image" value="1" style="width:auto; margin:0;">
+                                    <span>Remove current banner image</span>
+                                </label>
+                            </div>
+                        <?php endif; ?>
                         <label>Live Countdown End Date &amp; Time</label>
                         <input id="maintUntilInput" type="datetime-local" name="maintenance_until_dt" value="<?= h($maintUntilInput) ?>">
                         <div class="preset-row">
@@ -4001,8 +4246,8 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         <div class="card-title-wrap">
                             <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('download', 20) ?></span>
                             <div>
-                                <h2>App Update Control</h2>
-                                <small>Push new APK release + deadline timer</small>
+                                <h2>App Update Control (In-App Direct APK)</h2>
+                                <small>Install directly inside app — zero uninstall, SIP accounts stay logged in</small>
                             </div>
                         </div>
                         <span class="pill <?= $updEnabled ? 'pill-green' : 'pill-gray' ?>"><?= $updEnabled ? 'LIVE ON' : 'OFF' ?></span>
@@ -4020,7 +4265,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         </div>
                     <?php endif; ?>
 
-                    <form method="post">
+                    <form method="post" enctype="multipart/form-data">
                         <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                         <input type="hidden" name="act" value="save_update">
                         <label class="switch-tile">
@@ -4039,16 +4284,32 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         </label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                             <div>
-                                <label>Version Code</label>
+                                <label>Version Code (Must be &gt; current)</label>
                                 <input type="number" name="update_version_code" min="1" value="<?= h($updCode) ?>">
                             </div>
                             <div>
                                 <label>Version Name</label>
-                                <input type="text" name="update_version_name" value="<?= h($updName) ?>" placeholder="e.g. 4.0">
+                                <input type="text" name="update_version_name" value="<?= h($updName) ?>" placeholder="e.g. 4.1">
                             </div>
                         </div>
-                        <label>APK Download Link (https://...)</label>
-                        <input type="url" name="update_download_url" value="<?= h($updUrl) ?>" placeholder="https://salam864.shop/Salam_Caller/SalamCaller_v4.apk">
+                        <label>Upload Direct .APK File (Optional — Auto-creates direct download link)</label>
+                        <input type="file" name="update_apk_file" accept=".apk,application/vnd.android.package-archive">
+                        <div class="bn-hint"><b>আনইনস্টল ছাড়া ইন-অ্যাপ আপডেটের শর্ত:</b> নতুন APK সবসময় <b>একই keystore/signing key</b> দিয়ে বিল্ড করতে হবে এবং <b>Version Code আগের চেয়ে বড়</b> (যেমন v4.1 = code 5, পরের ভার্সন = code 6) দিতে হবে। এতে ইউজারের SIP অ্যাকাউন্ট লগআউট হবে না এবং অ্যাপ ব্রাউজারে না গিয়ে ভেতরেই ডাউনলোড ও ইনস্টল হবে!</div>
+                        <label>Or Direct APK Download URL (cPanel / GitHub / Drive / Dropbox / MediaFire)</label>
+                        <input type="url" name="update_download_url" value="<?= h($updUrl) ?>" placeholder="https://salam864.shop/Salam_Caller/api.php?action=download_apk&file=...">
+                        <label>Update Banner Image URL (Optional)</label>
+                        <input type="url" name="update_image_url" value="<?= h($updImageUrl) ?>" placeholder="https://salam864.shop/.../update_banner.png">
+                        <label>Or Upload Update Banner Image (Max 5 MB)</label>
+                        <input type="file" name="update_image_file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+                        <?php if ($updImageUrl !== ''): ?>
+                            <div style="margin:6px 0 10px; padding:8px; background:var(--surface-soft); border:1px solid var(--border); border-radius:12px;">
+                                <img src="<?= h($updImageUrl) ?>" alt="Update banner" style="width:100%; max-height:140px; object-fit:cover; border-radius:8px;">
+                                <label style="display:flex; align-items:center; gap:6px; margin:6px 0 0; font-size:11.5px; color:var(--crimson); cursor:pointer;">
+                                    <input type="checkbox" name="remove_update_image" value="1" style="width:auto; margin:0;">
+                                    <span>Remove update banner image</span>
+                                </label>
+                            </div>
+                        <?php endif; ?>
                         <label>Countdown Date &amp; Time (Optional)</label>
                         <input id="updUntilInput" type="datetime-local" name="update_until_dt" value="<?= h($updUntilInput) ?>">
                         <div class="preset-row">
@@ -4096,13 +4357,13 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
 
                     <div style="font-size:11.5px; font-weight:700; color:var(--muted); margin-bottom:6px;">Quick Message Templates:</div>
                     <div class="preset-row" style="margin-bottom:12px;">
-                        <button type="button" class="preset-btn" onclick="applyBroadcastPreset('Salam Caller v4.0 Live', 'New faster calling server &amp; balance check is now active! Update or restart app for best call quality.', 'https://salam864.shop/')">v4.0 Launch</button>
+                        <button type="button" class="preset-btn" onclick="applyBroadcastPreset('Salam Caller v4.1 Live', 'New faster in-app updater, call tariff rates &amp; transfer history are now live!', 'https://salam864.shop/')">v4.1 Launch</button>
                         <button type="button" class="preset-btn" onclick="applyBroadcastPreset('Scheduled Maintenance', 'We are upgrading our SIP voice servers for crystal-clear HD audio. Calling will stabilize shortly.', '')">Server Upgrade</button>
                         <button type="button" class="preset-btn" onclick="applyBroadcastPreset('24/7 Support Desk Ready', 'Need balance recharge or SIP account setup? Tap Live Chat inside Settings anytime!', '')">Support Ready</button>
                         <button type="button" class="preset-btn" onclick="applyBroadcastPreset('Special Bonus Rates', 'Low international VoIP rates are now active on all SIP routes. Check your balance now!', 'https://salam864.shop/')">Promo Rates</button>
                     </div>
 
-                    <form method="post">
+                    <form method="post" enctype="multipart/form-data">
                         <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
                         <input type="hidden" name="act" value="send_notification">
                         <label>Admin Message Title</label>
@@ -4111,6 +4372,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         <textarea id="notifMsgInput" name="notif_message" placeholder="Write message, changelog or announcement for users..." oninput="updateBroadcastPreview()" required style="min-height:92px;"></textarea>
                         <label>Optional Action Button Link (https://...)</label>
                         <input type="url" id="notifUrlInput" name="notif_url" placeholder="https://salam864.shop/..." oninput="updateBroadcastPreview()">
+                        <label>Optional Notification Image URL (Shows in Banner &amp; Status Bar Big Picture)</label>
+                        <input type="url" id="notifImgInput" name="notif_image_url" placeholder="https://salam864.shop/.../promo.jpg">
+                        <label>Or Upload Image (JPG / PNG / WEBP, Max 5 MB)</label>
+                        <input type="file" name="notif_image_file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
                         <button class="btn" type="submit" style="width:100%;"><?= icon_svg('bell', 15) ?> Publish Admin Message to App Bell</button>
                     </form>
                 </div>
@@ -4183,6 +4448,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                                 </span>
                                             </div>
                                             <div style="font-size:12px; color:#334155; margin-top:2px;"><?= h((string)$nRow['message']) ?></div>
+                                            <?php $nImg = sanitize_http_url((string)($nRow['image_url'] ?? '')); ?>
+                                            <?php if ($nImg !== ''): ?>
+                                                <img src="<?= h($nImg) ?>" alt="Notification image" style="margin-top:6px; max-width:220px; max-height:110px; object-fit:cover; border-radius:10px; border:1px solid #e2e8f0;">
+                                            <?php endif; ?>
                                             <div style="margin-top:6px; height:5px; border-radius:999px; background:#e2e8f0; overflow:hidden;">
                                                 <div id="notifDelivBar_<?= $nId ?>" style="height:100%; width:<?= $nPct ?>%; background:<?= $nPct >= 100 ? 'var(--emerald)' : 'var(--blue)' ?>; transition:width 0.3s ease;"></div>
                                             </div>
@@ -4944,8 +5213,8 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                 <small>Changes apply immediately to /sip_api/api.php and all user apps</small>
                             </div>
                         </div>
-                        <span class="pill <?= $sipApiRequireKey ? 'pill-indigo' : 'pill-amber' ?>">
-                            <?= $sipApiRequireKey ? 'Key Required' : 'Key Optional' ?>
+                        <span class="pill <?= $sipApiAccessMode === 'public_free' ? 'pill-green' : ($sipApiAccessMode === 'locked' || !$sipApiEnabled ? 'pill-red' : 'pill-indigo') ?>">
+                            <?= $sipApiAccessMode === 'public_free' ? 'Public Free' : ($sipApiAccessMode === 'locked' || !$sipApiEnabled ? 'Authorities Unavailable' : 'Private Key + Limit') ?>
                         </span>
                     </div>
 
@@ -4960,16 +5229,18 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                             </span>
                             <input type="checkbox" name="sip_api_enabled" value="1" <?= $sipApiEnabled ? 'checked' : '' ?>>
                         </label>
-                        <div class="bn-hint">চালু (ON) রাখলে ব্যালেন্স API কাজ করবে। বন্ধ (OFF) করলে কোনো অ্যাপ বা ব্রাউজার থেকে ব্যালেন্স চেক করা যাবে না।</div>
+                        <div class="bn-hint">চালু (ON) রাখলে নিচের Access Mode অনুযায়ী কাজ করবে। বন্ধ (OFF) করলে সবাই <b>"Authorities Unavailable"</b> মেসেজ পাবে।</div>
 
-                        <label class="switch-tile">
-                            <span style="display:flex; align-items:center; gap:9px;">
-                                <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('lock', 15) ?></span>
-                                <span>Require API Key (OFF = Optional, ON = Private)</span>
-                            </span>
-                            <input type="checkbox" name="sip_api_require_key" value="1" <?= $sipApiRequireKey ? 'checked' : '' ?>>
-                        </label>
-                        <div class="bn-hint"><b>OFF:</b> Key ছাড়াও সবাই Global Limit পর্যন্ত ব্যবহার করতে পারবে। <b>ON:</b> শুধু বৈধ API Key থাকলেই কাজ করবে (Key ফাঁকা থাকলে চালু থাকা Key অটো সিঙ্ক হবে)।</div>
+                        <label style="margin-top:8px;">API Access Mode (সকল কন্ট্রোল শুধুমাত্র অ্যাডমিন প্যানেলে)</label>
+                        <select name="sip_api_access_mode" style="font-weight:700;">
+                            <option value="private_key" <?= $sipApiAccessMode === 'private_key' ? 'selected' : '' ?>>🔒 Private Mode — Key &amp; Limit Required (ডিফল্ট • Key না দিলে Authorities Unavailable)</option>
+                            <option value="public_free" <?= $sipApiAccessMode === 'public_free' ? 'selected' : '' ?>>🌐 Public Free Mode — Without Key &amp; Limit (সবাই ফ্রি ব্যবহার করতে পারবে)</option>
+                            <option value="locked" <?= $sipApiAccessMode === 'locked' ? 'selected' : '' ?>>⛔ Locked Mode — Authorities Unavailable (সম্পূর্ণ বন্ধ)</option>
+                        </select>
+                        <div class="bn-hint">
+                            <b>🔒 Private Mode (ডিফল্ট):</b> ইউজার অ্যাপে মূল API লিংক কখনো দেখাবে না। অ্যাডমিনের দেওয়া বৈধ Key ও Limit না থাকলে <code>Authorities Unavailable</code> দেখাবে (কোনো Key সেট না করলেও কেউ মূল API ব্যবহার করতে পারবে না)।<br>
+                            <b>🌐 Public Free Mode:</b> আপনি চাইলে যেকোনো সময় এটি অন করে দিলে Key ও Limit ছাড়াই সবাই ফ্রি ব্যালেন্স চেক করতে পারবে।
+                        </div>
 
                         <label>Global Request Limit (0 = Unlimited, or 1 to 10,00,000 [10 Lakh])</label>
                         <input type="number" id="globalApiLimitInput" name="sip_api_global_limit" min="0" max="1000000" value="<?= (int)$sipApiGlobalLimit ?>">
@@ -5378,6 +5649,349 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <?php endforeach; ?>
                 </div>
             </div>
+        </section>
+
+        <!-- MODULE: Balance Transfer & Recharge History -->
+        <section id="transactions" class="module-sec hidden" data-sec="transactions" data-title="Balance Transfer &amp; Recharge History">
+            <div class="sec-bar">
+                <h2 class="sec-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('wallet', 16) ?></span>
+                    <span>Balance Transfer &amp; Recharge History</span>
+                    <span class="pill pill-green"><?= count($balanceTxRows) ?> Records</span>
+                </h2>
+            </div>
+            <div class="bn-note">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>ব্যালেন্স ট্রান্সফার ও রিচার্জ হিস্ট্রি:</strong> ইউজার অ্যাপ থেকে করা সব ব্যালেন্স ট্রান্সফার ও রিচার্জ এখানে স্বয়ংক্রিয়ভাবে জমা থাকে এবং ইউজারের অ্যাপেও (<code>SIP Username</code> ও <code>Device ID</code> অনুযায়ী) দেখা যায়। আপনি চাইলে নিচের ফর্ম থেকে কোনো অ্যাকাউন্টের <b>আগের/পুরোনো রিচার্জ বা নতুন অ্যাডমিন ক্রেডিট</b> যুক্ত করতে পারবেন — তা সাথে সাথে ইউজারের অ্যাপ হিস্ট্রিতে দেখাবে।</div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:14px;">
+                <div class="card" style="padding:14px; margin:0;">
+                    <div style="font-size:11px; color:var(--muted); font-weight:700;">TOTAL TRANSACTIONS</div>
+                    <div style="font-size:22px; font-weight:900; color:var(--blue);"><?= count($balanceTxRows) ?></div>
+                </div>
+                <div class="card" style="padding:14px; margin:0;">
+                    <div style="font-size:11px; color:var(--muted); font-weight:700;">TOTAL RECHARGED / CREDITED</div>
+                    <div style="font-size:22px; font-weight:900; color:var(--emerald);"><?= number_format($balanceTxTotalRech, 2) ?></div>
+                </div>
+                <div class="card" style="padding:14px; margin:0;">
+                    <div style="font-size:11px; color:var(--muted); font-weight:700;">TOTAL TRANSFERRED</div>
+                    <div style="font-size:22px; font-weight:900; color:var(--indigo);"><?= number_format($balanceTxTotalTrf, 2) ?></div>
+                </div>
+            </div>
+
+            <div class="grid-2">
+                <div class="card">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('wallet', 20) ?></span>
+                            <div>
+                                <h2>Add / Record Previous Recharge or Transfer</h2>
+                                <small>Instantly appears inside user's app history</small>
+                            </div>
+                        </div>
+                    </div>
+                    <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="add_balance_tx">
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                            <div>
+                                <label>SIP Username *</label>
+                                <input type="text" name="tx_sip_username" placeholder="e.g. 09696590864" required>
+                            </div>
+                            <div>
+                                <label>SIP Server / Domain</label>
+                                <input type="text" name="tx_sip_server" placeholder="e.g. sip.example.com">
+                            </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                            <div>
+                                <label>Transaction Type</label>
+                                <select name="tx_type">
+                                    <option value="recharge">Recharge / Top-Up</option>
+                                    <option value="admin_credit">Admin Credit / Previous Balance</option>
+                                    <option value="transfer_out">Balance Transfer (Sent)</option>
+                                    <option value="transfer_in">Balance Transfer (Received)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Status</label>
+                                <select name="tx_status">
+                                    <option value="Approved">Approved</option>
+                                    <option value="Completed">Completed</option>
+                                    <option value="Pending">Pending</option>
+                                    <option value="Failed">Failed</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                            <div>
+                                <label>Amount *</label>
+                                <input type="text" name="tx_amount" placeholder="e.g. 500" required>
+                            </div>
+                            <div>
+                                <label>Currency</label>
+                                <input type="text" name="tx_currency" value="BDT" placeholder="BDT / USD">
+                            </div>
+                            <div>
+                                <label>Balance After</label>
+                                <input type="text" name="tx_balance_after" placeholder="e.g. 520.50">
+                            </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                            <div>
+                                <label>Method</label>
+                                <input type="text" name="tx_method" value="bKash / Admin" placeholder="bKash / Nagad / Voucher / SIP">
+                            </div>
+                            <div>
+                                <label>Recipient SIP or TrxID / Ref</label>
+                                <input type="text" name="tx_ref" placeholder="TrxID or Recipient SIP">
+                            </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                            <div>
+                                <label>Date &amp; Time (Leave blank = Now)</label>
+                                <input type="datetime-local" name="tx_date">
+                            </div>
+                            <div>
+                                <label>Note (Optional)</label>
+                                <input type="text" name="tx_note" placeholder="Previous recharge record...">
+                            </div>
+                        </div>
+                        <button class="btn btn-green" type="submit" style="width:100%;"><?= icon_svg('check', 15) ?> Save Transaction to History</button>
+                    </form>
+                </div>
+
+                <div class="card">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--blue);"><?= icon_svg('list', 20) ?></span>
+                            <div>
+                                <h2>Filter &amp; Search Records</h2>
+                                <small>Shows newest 300 entries across all accounts</small>
+                            </div>
+                        </div>
+                    </div>
+                    <input type="text" id="txSearchInput" placeholder="Search by SIP user, TrxID, recipient, method..." oninput="filterAdminTx()">
+                    <div class="preset-row" style="margin-bottom:10px;">
+                        <button type="button" class="preset-btn" onclick="setAdminTxFilter('all')">All (<?= count($balanceTxRows) ?>)</button>
+                        <button type="button" class="preset-btn" onclick="setAdminTxFilter('recharge')">Recharges</button>
+                        <button type="button" class="preset-btn" onclick="setAdminTxFilter('transfer')">Transfers</button>
+                    </div>
+                    <div style="max-height:420px; overflow-y:auto; display:flex; flex-direction:column; gap:8px;" id="adminTxList">
+                        <?php if (empty($balanceTxRows)): ?>
+                            <div style="text-align:center; padding:24px; color:var(--muted); font-size:13px;">No balance transfers or recharges logged yet.</div>
+                        <?php else: foreach ($balanceTxRows as $tx):
+                            $tType = (string)$tx['tx_type'];
+                            $isRech = ($tType === 'recharge' || $tType === 'admin_credit');
+                            $tStatus = (string)($tx['status'] ?: 'Completed');
+                            $sCls = in_array($tStatus, ['Approved', 'Completed'], true) ? 'pill-green' : ($tStatus === 'Failed' ? 'pill-red' : 'pill-amber');
+                            $searchStr = strtolower(trim($tx['sip_username'] . ' ' . $tx['sip_server'] . ' ' . $tx['recipient_or_ref'] . ' ' . $tx['method'] . ' ' . $tx['note'] . ' ' . $tx['device_id']));
+                        ?>
+                            <div class="admin-tx-row" data-tx-group="<?= $isRech ? 'recharge' : 'transfer' ?>" data-tx-search="<?= h($searchStr) ?>" style="padding:10px 12px; border-radius:12px; border:1px solid var(--border); background:var(--surface-soft);">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                                    <div style="font-weight:800; font-size:13px;">
+                                        <?= $isRech ? '💳 ' : '💸 ' ?>
+                                        <span class="mono"><?= h((string)($tx['sip_username'] ?: 'Unknown')) ?></span>
+                                        <span class="pill <?= $isRech ? 'pill-green' : 'pill-indigo' ?>" style="font-size:10px; padding:2px 6px;"><?= h(strtoupper(str_replace('_', ' ', $tType))) ?></span>
+                                    </div>
+                                    <div style="font-weight:900; font-size:13.5px; color:<?= $isRech ? 'var(--emerald)' : 'var(--indigo)' ?>;">
+                                        <?= $isRech ? '+' : '-' ?><?= h((string)$tx['amount']) ?> <?= h((string)$tx['currency']) ?>
+                                    </div>
+                                </div>
+                                <div style="font-size:11.5px; color:#475569; margin-top:3px;">
+                                    <?php if (!empty($tx['method'])): ?><strong><?= h((string)$tx['method']) ?></strong> • <?php endif; ?>
+                                    <?php if (!empty($tx['recipient_or_ref'])): ?>Ref/To: <span class="mono"><?= h((string)$tx['recipient_or_ref']) ?></span> • <?php endif; ?>
+                                    <?php if (!empty($tx['balance_after'])): ?>After: <b><?= h((string)$tx['balance_after']) ?></b> • <?php endif; ?>
+                                    <span><?= h(format_bd_time((int)$tx['created_at'], 'd M Y, h:i A')) ?></span>
+                                </div>
+                                <?php if (!empty($tx['note'])): ?>
+                                    <div style="font-size:11px; color:var(--muted); margin-top:2px;"><?= h((string)$tx['note']) ?></div>
+                                <?php endif; ?>
+                                <div style="display:flex; align-items:center; gap:6px; margin-top:7px; flex-wrap:wrap;">
+                                    <span class="pill <?= $sCls ?>" style="font-size:10px;"><?= h($tStatus) ?></span>
+                                    <form method="post" style="display:inline-flex; gap:4px; margin:0;">
+                                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                        <input type="hidden" name="act" value="update_balance_tx_status">
+                                        <input type="hidden" name="tx_id" value="<?= (int)$tx['id'] ?>">
+                                        <select name="tx_status" onchange="this.form.submit()" style="font-size:11px; padding:2px 6px; width:auto; margin:0;">
+                                            <option value="Approved" <?= $tStatus === 'Approved' ? 'selected' : '' ?>>Approved</option>
+                                            <option value="Completed" <?= $tStatus === 'Completed' ? 'selected' : '' ?>>Completed</option>
+                                            <option value="Pending" <?= $tStatus === 'Pending' || $tStatus === 'Submitted' ? 'selected' : '' ?>>Pending</option>
+                                            <option value="Failed" <?= $tStatus === 'Failed' ? 'selected' : '' ?>>Failed</option>
+                                        </select>
+                                    </form>
+                                    <form method="post" style="margin:0 0 0 auto;" onsubmit="return confirm('Delete transaction #<?= (int)$tx['id'] ?>?');">
+                                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                        <input type="hidden" name="act" value="delete_balance_tx">
+                                        <input type="hidden" name="tx_id" value="<?= (int)$tx['id'] ?>">
+                                        <button class="btn btn-outline btn-sm" type="submit" style="padding:3px 7px; color:var(--crimson);"><?= icon_svg('trash', 12) ?></button>
+                                    </form>
+                                </div>
+                            </div>
+                        <?php endforeach; endif; ?>
+                    </div>
+                </div>
+            </div>
+            <script>
+            var _txGroupFilter = 'all';
+            function setAdminTxFilter(g) { _txGroupFilter = g; filterAdminTx(); }
+            function filterAdminTx() {
+                var q = (document.getElementById('txSearchInput').value || '').toLowerCase().trim();
+                document.querySelectorAll('#adminTxList .admin-tx-row').forEach(function (el) {
+                    var okG = (_txGroupFilter === 'all' || el.getAttribute('data-tx-group') === _txGroupFilter);
+                    var okQ = (!q || (el.getAttribute('data-tx-search') || '').indexOf(q) !== -1);
+                    el.style.display = (okG && okQ) ? '' : 'none';
+                });
+            }
+            </script>
+        </section>
+
+        <!-- MODULE: SIP Call Tariff & Per-Minute Rate Manager -->
+        <section id="tariffs" class="module-sec hidden" data-sec="tariffs" data-title="SIP Call Tariff &amp; Rates">
+            <div class="sec-bar">
+                <h2 class="sec-title">
+                    <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('globe', 16) ?></span>
+                    <span>SIP Call Tariff / Per-Minute Rate Sheet</span>
+                    <span class="pill pill-indigo"><?= count($callTariffsList) ?> Prefixes</span>
+                </h2>
+            </div>
+            <div class="bn-note bn-cyan">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>কল ট্যারিফ / মিনিট রেট সেটআপ:</strong> আপনার SIP প্রোভাইডার অনুযায়ী কোন নাম্বার/প্রিফিক্সে (যেমন <code>88017</code>, <code>88096</code>, <code>91</code>, <code>966</code>) কল দিলে প্রতি মিনিটে কত টাকা কাটবে তা এখানে সেট করুন। <code>SIP Domain</code>-এ <code>*</code> দিলে সব প্রোভাইডারের জন্য প্রযোজ্য হবে, অথবা নির্দিষ্ট ডোমেইন (যেমন <code>sip.provider.com</code>) দিলে শুধু ওই প্রোভাইডারের ইউজাররা ওই রেট দেখবে। ইউজার ডায়ালপ্যাডে নাম্বার টাইপ করলেই <b>লাইভ কল রেট ও ব্যালেন্স দিয়ে আনুমানিক কত মিনিট কথা বলা যাবে</b> তা দেখাবে।</div>
+            </div>
+
+            <div class="grid-2">
+                <div class="card">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--indigo);"><?= icon_svg('globe', 20) ?></span>
+                            <div>
+                                <h2>Add Call Tariff Prefix</h2>
+                                <small>Longest prefix match auto-selects provider rate</small>
+                            </div>
+                        </div>
+                    </div>
+                    <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="save_call_tariff">
+                        <input type="hidden" name="tariff_id" value="0">
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                            <div>
+                                <label>SIP Provider Domain (* = All)</label>
+                                <input type="text" name="sip_domain" value="*" placeholder="* or sip.example.com" class="mono">
+                            </div>
+                            <div>
+                                <label>Dial Prefix * (no +)</label>
+                                <input type="text" name="prefix" placeholder="e.g. 88017 or 966" class="mono" required>
+                            </div>
+                        </div>
+                        <label>Destination / Operator Name *</label>
+                        <input type="text" name="destination" placeholder="e.g. Bangladesh Grameenphone" required>
+                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                            <div>
+                                <label>Rate / Min *</label>
+                                <input type="number" step="0.0001" min="0" name="rate_per_min" placeholder="0.40" required>
+                            </div>
+                            <div>
+                                <label>Currency</label>
+                                <input type="text" name="currency" value="BDT" placeholder="BDT / USD">
+                            </div>
+                            <div>
+                                <label>Pulse (sec)</label>
+                                <input type="number" min="1" max="3600" name="billing_pulse_sec" value="1">
+                            </div>
+                        </div>
+                        <label>Notes (Optional)</label>
+                        <input type="text" name="notes" placeholder="e.g. VAT included / CLI route">
+                        <label style="display:flex; align-items:center; gap:7px; margin:6px 0 10px;">
+                            <input type="checkbox" name="is_enabled" value="1" checked style="width:auto; margin:0;">
+                            <span>Enabled (Visible in user apps)</span>
+                        </label>
+                        <button class="btn" type="submit" style="width:100%;"><?= icon_svg('check', 15) ?> Add Tariff Rate</button>
+                    </form>
+
+                    <hr style="border:none; border-top:1px solid var(--border); margin:16px 0;">
+                    <form method="post" style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                        <input type="hidden" name="act" value="seed_default_tariffs">
+                        <div style="flex:1; min-width:130px;">
+                            <label>Quick-Load Starter Template Domain</label>
+                            <input type="text" name="seed_domain" value="*" placeholder="* or sip.domain.com" class="mono" style="margin:0;">
+                        </div>
+                        <div style="width:86px;">
+                            <label>Currency</label>
+                            <input type="text" name="seed_currency" value="BDT" style="margin:0;">
+                        </div>
+                        <button class="btn btn-soft btn-sm" type="submit" style="height:40px;">Load BD + Intl Template</button>
+                    </form>
+                    <div class="bn-hint">এটি শুধু এডিটযোগ্য রেফারেন্স প্রিফিক্স টেমপ্লেট লোড করবে; পরে আপনার SIP প্রোভাইডারের আসল রেট বসিয়ে নিন।</div>
+
+                    <details style="margin-top:12px;">
+                        <summary style="cursor:pointer; font-weight:700; font-size:12.5px; color:var(--blue);">Bulk CSV Import (prefix,destination,rate,pulse)</summary>
+                        <form method="post" style="margin-top:8px;">
+                            <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                            <input type="hidden" name="act" value="bulk_import_tariffs">
+                            <div style="display:grid; grid-template-columns:1fr 90px; gap:8px;">
+                                <input type="text" name="bulk_domain" value="*" placeholder="* or sip.domain.com" class="mono">
+                                <input type="text" name="bulk_currency" value="BDT">
+                            </div>
+                            <textarea name="bulk_csv" placeholder="88017,BD GP,0.40,1&#10;88018,BD Robi,0.40,1&#10;91,India,1.20,60" style="min-height:80px;" class="mono"></textarea>
+                            <button class="btn btn-outline btn-sm" type="submit">Import CSV Lines</button>
+                        </form>
+                    </details>
+                </div>
+
+                <div class="card">
+                    <div class="card-head">
+                        <div class="card-title-wrap">
+                            <span class="icon-badge" style="--c: var(--emerald);"><?= icon_svg('list', 20) ?></span>
+                            <div>
+                                <h2>Active Provider Tariffs (<?= count($callTariffsList) ?>)</h2>
+                                <small>Synced automatically to user dialpad &amp; rate sheet</small>
+                            </div>
+                        </div>
+                    </div>
+                    <input type="text" id="tariffSearchInput" placeholder="Search prefix, destination, or SIP domain..." oninput="filterAdminTariffs()">
+                    <div style="max-height:490px; overflow-y:auto; display:flex; flex-direction:column; gap:7px;" id="adminTariffList">
+                        <?php if (empty($callTariffsList)): ?>
+                            <div style="text-align:center; padding:24px; color:var(--muted); font-size:13px;">No tariffs configured yet. Add a prefix or tap "Load BD + Intl Template".</div>
+                        <?php else: foreach ($callTariffsList as $tf):
+                            $tfSearch = strtolower($tf['prefix'] . ' ' . $tf['destination'] . ' ' . $tf['sip_domain'] . ' ' . $tf['currency']);
+                        ?>
+                            <div class="admin-tf-row" data-tf-search="<?= h($tfSearch) ?>" style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 11px; border:1px solid var(--border); border-radius:11px; background:var(--surface-soft);">
+                                <div style="min-width:0; flex:1;">
+                                    <div style="font-weight:800; font-size:13px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                        <span class="pill pill-indigo mono" style="font-size:11px;">+<?= h((string)$tf['prefix']) ?></span>
+                                        <span><?= h((string)$tf['destination']) ?></span>
+                                    </div>
+                                    <div style="font-size:11px; color:var(--muted); margin-top:2px;">
+                                        Domain: <span class="mono"><?= h((string)$tf['sip_domain']) ?></span> • Pulse: <?= (int)$tf['billing_pulse_sec'] ?>s
+                                        <?php if (!empty($tf['notes'])): ?> • <?= h((string)$tf['notes']) ?><?php endif; ?>
+                                    </div>
+                                </div>
+                                <div style="text-align:right; flex-shrink:0;">
+                                    <div style="font-weight:900; font-size:13.5px; color:var(--emerald);"><?= rtrim(rtrim(number_format((float)$tf['rate_per_min'], 4, '.', ''), '0'), '.') ?> <?= h((string)$tf['currency']) ?>/m</div>
+                                    <form method="post" style="margin:3px 0 0;" onsubmit="return confirm('Delete prefix +<?= h((string)$tf['prefix']) ?>?');">
+                                        <input type="hidden" name="csrf_token" value="<?= h($token) ?>">
+                                        <input type="hidden" name="act" value="delete_call_tariff">
+                                        <input type="hidden" name="tariff_id" value="<?= (int)$tf['id'] ?>">
+                                        <button type="submit" class="btn btn-outline btn-sm" style="padding:2px 7px; font-size:10.5px; color:var(--crimson);"><?= icon_svg('trash', 11) ?></button>
+                                    </form>
+                                </div>
+                            </div>
+                        <?php endforeach; endif; ?>
+                    </div>
+                </div>
+            </div>
+            <script>
+            function filterAdminTariffs() {
+                var q = (document.getElementById('tariffSearchInput').value || '').toLowerCase().trim();
+                document.querySelectorAll('#adminTariffList .admin-tf-row').forEach(function (el) {
+                    el.style.display = (!q || (el.getAttribute('data-tf-search') || '').indexOf(q) !== -1) ? 'flex' : 'none';
+                });
+            }
+            </script>
         </section>
 
         <!-- Developer & About Card (Exact 3x3 Icon-Badge Tile Grid!) -->

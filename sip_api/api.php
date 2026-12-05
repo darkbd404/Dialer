@@ -251,7 +251,13 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
 {
     $pdo = find_salam_sqlite_pdo();
     if ($pdo === null) {
-        return ['allowed' => true, 'require_key' => false, 'quota' => null, 'deduplicated' => false];
+        return [
+            'allowed'     => false,
+            'http_code'   => 403,
+            'status'      => 'authorities_unavailable',
+            'access_mode' => 'locked',
+            'error'       => 'Authorities Unavailable — Admin authorization database unavailable.',
+        ];
     }
 
     $readSetting = static function (PDO $db, string $k, string $default = ''): string {
@@ -267,29 +273,57 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
 
     try {
         $apiEnabled = $readSetting($pdo, 'sip_api_enabled', '1');
-        $requireKey = $readSetting($pdo, 'sip_api_require_key', '0') === '1';
+        $rawMode = strtolower(trim($readSetting($pdo, 'sip_api_access_mode', '')));
+        if (!in_array($rawMode, ['private_key', 'public_free', 'locked'], true)) {
+            // Secure-by-default: require key & limit unless Admin explicitly switches to public_free
+            $rawMode = 'private_key';
+        }
+        $requireKey = ($rawMode === 'private_key');
         $globalLimit = max(0, min(1000000, (int)$readSetting($pdo, 'sip_api_global_limit', '0')));
         $globalUsed = max(0, (int)$readSetting($pdo, 'sip_api_global_used', '0'));
         $masterAppKey = trim($readSetting($pdo, 'sip_api_app_key', ''));
     } catch (Throwable $e) {
-        return ['allowed' => true, 'require_key' => false, 'quota' => null, 'deduplicated' => false];
+        return [
+            'allowed'     => false,
+            'http_code'   => 403,
+            'status'      => 'authorities_unavailable',
+            'access_mode' => 'locked',
+            'error'       => 'Authorities Unavailable — Unable to verify API authorization.',
+        ];
     }
 
-    if ($apiEnabled === '0') {
+    if ($apiEnabled === '0' || $rawMode === 'locked') {
         return [
-            'allowed'   => false,
-            'http_code' => 403,
-            'status'    => 'api_disabled',
-            'error'     => 'SIP Balance API is currently disabled by Administrator.',
+            'allowed'     => false,
+            'http_code'   => 403,
+            'status'      => 'authorities_unavailable',
+            'access_mode' => 'locked',
+            'error'       => 'Authorities Unavailable — API access is disabled by Administrator.',
         ];
     }
 
     $providedKey = rtrim(trim($providedKey), '/');
 
     if (!$consumeQuota) {
+        $keyValidForPing = false;
+        if ($providedKey !== '') {
+            try {
+                $ks = $pdo->prepare('SELECT api_key, is_enabled FROM sip_api_keys WHERE api_key = ? LIMIT 1');
+                $ks->execute([$providedKey]);
+                $kr = $ks->fetch();
+                if (is_array($kr) && (int)($kr['is_enabled'] ?? 0) === 1 && hash_equals((string)$kr['api_key'], $providedKey)) {
+                    $keyValidForPing = true;
+                } elseif ($masterAppKey !== '' && hash_equals($masterAppKey, $providedKey)) {
+                    $keyValidForPing = true;
+                }
+            } catch (Throwable $ignored) {
+            }
+        }
         return [
             'allowed'      => true,
+            'access_mode'  => $rawMode,
             'require_key'  => $requireKey,
+            'key_valid'    => $keyValidForPing,
             'deduplicated' => false,
             'quota'        => $globalLimit > 0 ? [
                 'scope'     => 'global',
@@ -302,10 +336,11 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
 
     if ($requireKey && $providedKey === '') {
         return [
-            'allowed'   => false,
-            'http_code' => 401,
-            'status'    => 'api_key_required',
-            'error'     => 'API key is required. Add :key:{YOUR_KEY}, ?key={YOUR_KEY}, or X-Api-Key header.',
+            'allowed'     => false,
+            'http_code'   => 403,
+            'status'      => 'authorities_unavailable',
+            'access_mode' => $rawMode,
+            'error'       => 'Authorities Unavailable — API access requires a valid API Key assigned by Administrator.',
         ];
     }
 
@@ -354,21 +389,23 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
                 if ($requireKey) {
                     if ($inTx) @$pdo->exec('ROLLBACK');
                     return [
-                        'allowed'   => false,
-                        'http_code' => 403,
-                        'status'    => 'invalid_api_key',
-                        'error'     => 'Invalid API key. Sync your key in Admin Panel -> API Manager.',
+                        'allowed'     => false,
+                        'http_code'   => 403,
+                        'status'      => 'authorities_unavailable',
+                        'access_mode' => $rawMode,
+                        'error'       => 'Authorities Unavailable — Invalid or revoked API Key.',
                     ];
                 }
-                // Require API Key is OFF: ignore stale/deleted key and evaluate global quota normally
+                // Public Free mode: ignore unrecognized key and allow access
             } elseif ((int)($matchedKeyRow['is_enabled'] ?? 1) !== 1) {
                 if ($requireKey) {
                     if ($inTx) @$pdo->exec('ROLLBACK');
                     return [
-                        'allowed'   => false,
-                        'http_code' => 403,
-                        'status'    => 'api_key_disabled',
-                        'error'     => 'This API key is turned off by Administrator.',
+                        'allowed'     => false,
+                        'http_code'   => 403,
+                        'status'      => 'authorities_unavailable',
+                        'access_mode' => $rawMode,
+                        'error'       => 'Authorities Unavailable — This API Key is disabled by Administrator.',
                     ];
                 }
                 $matchedKeyRow = null;
@@ -453,14 +490,15 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
             ] : ['scope' => 'key', 'limit' => 0, 'used' => $newKeyUsed, 'remaining' => null];
         }
 
-        // Atomic global quota check & exact +1 increment
-        if ($globalLimit > 0 && $curGlobalUsed >= $globalLimit) {
+        // In public_free mode skip global cap if admin set 0; enforce strictly otherwise
+        if ($globalLimit > 0 && $rawMode !== 'public_free' && $curGlobalUsed >= $globalLimit) {
             if ($inTx) @$pdo->exec('ROLLBACK');
             return [
-                'allowed'   => false,
-                'http_code' => 429,
-                'status'    => 'limit_exceeded',
-                'error'     => 'Global API request limit reached (' . $globalLimit . '). Contact Admin to increase limit.',
+                'allowed'     => false,
+                'http_code'   => 429,
+                'status'      => 'limit_exceeded',
+                'access_mode' => $rawMode,
+                'error'       => 'Global API request limit reached (' . $globalLimit . '). Contact Admin to increase limit.',
             ];
         }
 
@@ -2375,18 +2413,29 @@ if (empty($preCheck['allowed'])) {
 }
 
 if ($isReadyPing) {
+    $accessMode = (string)($preCheck['access_mode'] ?? 'private_key');
+    if ($accessMode !== 'public_free' && empty($preCheck['key_valid'])) {
+        emit_json_output([
+            'ok'          => false,
+            'status'      => 'authorities_unavailable',
+            'access_mode' => $accessMode,
+            'error'       => 'Authorities Unavailable — API access requires Admin authorization.',
+            'checked_at'  => date('Y-m-d H:i:s'),
+        ], 403);
+    }
     $readyPayload = [
-        'ok'           => false,
+        'ok'           => true,
         'status'       => 'ready',
         'api_enabled'  => true,
+        'access_mode'  => $accessMode,
         'key_required' => !empty($preCheck['require_key']),
-        'message'      => 'Salam Caller Live SIP Balance JSON API is online',
-        'usage'        => 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
-        'alt_usage'    => 'https://salam864.shop/sip_api/api.php?domain={domain}&user={user}&port={port}&pass={pass}',
+        'message'      => $accessMode === 'public_free'
+            ? 'Salam Caller Balance Gateway is online (Public Free Mode)'
+            : 'Salam Caller Balance Gateway is online (Authorized Key)',
         'checked_at'   => date('Y-m-d H:i:s'),
-        'developer'    => get_developer_info(),
+        'version'      => '4.1',
     ];
-    if (!empty($preCheck['quota'])) {
+    if (!empty($preCheck['quota']) && $accessMode !== 'public_free') {
         $readyPayload['quota'] = $preCheck['quota'];
     }
     emit_json_output($readyPayload);
@@ -2395,12 +2444,21 @@ if ($isReadyPing) {
 // Validate parameters BEFORE consuming quota so broken/partial calls never waste limits
 $safeDomain = sanitize_public_host($params['domain']);
 if ($safeDomain === '' || $params['user'] === '' || $params['pass'] === '') {
+    $accessMode = (string)($preCheck['access_mode'] ?? 'private_key');
+    if ($accessMode !== 'public_free' && empty($preCheck['key_valid'])) {
+        emit_json_output([
+            'ok'          => false,
+            'status'      => 'authorities_unavailable',
+            'access_mode' => $accessMode,
+            'error'       => 'Authorities Unavailable — API access requires Admin authorization.',
+            'checked_at'  => date('Y-m-d H:i:s'),
+        ], 403);
+    }
     emit_json_output([
-        'ok'           => false,
-        'status'       => 'invalid_parameters',
-        'error'        => 'Required format: https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
-        'checked_at'   => date('Y-m-d H:i:s'),
-        'developer'    => get_developer_info(),
+        'ok'         => false,
+        'status'     => 'invalid_parameters',
+        'error'      => 'Missing required SIP parameters (domain, user, pass).',
+        'checked_at' => date('Y-m-d H:i:s'),
     ], 400);
 }
 

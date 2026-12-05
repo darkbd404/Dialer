@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Activity
 import android.app.Application
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -33,6 +34,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import com.example.ui.screens.BalanceTransactionItem
+import com.example.ui.screens.CallTariffItem
+import com.example.ui.screens.CallTariffMatcher
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -174,7 +178,8 @@ data class NotificationInboxEntry(
     val actionUrl: String,
     val isActive: Boolean,
     val createdAt: Long,
-    val isUnread: Boolean
+    val isUnread: Boolean,
+    val imageUrl: String = ""
 )
 
 enum class CallScreenMode {
@@ -290,6 +295,7 @@ data class DialerUiState(
     val maintenanceMessage: String = "",
     val maintenanceEta: String = "",
     val maintenanceUntilTs: Long = 0L,
+    val maintenanceImageUrl: String = "",
     val maintenanceDialogDismissed: Boolean = false,
     val maintenanceBannerDismissed: Boolean = false,
     val remoteSipEnabled: Boolean = true,
@@ -304,6 +310,7 @@ data class DialerUiState(
     val updateTitle: String = "",
     val updateMessage: String = "",
     val updateDownloadUrl: String = "",
+    val updateImageUrl: String = "",
     val updateUntilTs: Long = 0L,
     val updateDialogDismissed: Boolean = false,
     val updateBannerDismissed: Boolean = false,
@@ -311,12 +318,14 @@ data class DialerUiState(
     val updateDownloadProgress: Float = 0f,
     val updateDownloadStatus: String = "",
     val updateDownloadError: String = "",
+    val hasPendingUpdateApk: Boolean = false,
     val isCheckingRemoteStatus: Boolean = false,
     val adminNotifActive: Boolean = false,
     val adminNotifId: Int = 0,
     val adminNotifTitle: String = "",
     val adminNotifMessage: String = "",
     val adminNotifUrl: String = "",
+    val adminNotifImageUrl: String = "",
     val adminNotifDismissed: Boolean = false,
     val notificationsHistory: List<NotificationInboxEntry> = emptyList(),
     val unreadInboxCount: Int = 0,
@@ -336,7 +345,17 @@ data class DialerUiState(
     val dynamicItems: List<DynamicAppItem> = emptyList(),
     val balanceApiTemplate: String = IPDialToolsStore.DEFAULT_BALANCE_API_TEMPLATE,
     val sipApiEnabled: Boolean = true,
+    val sipApiAccessMode: String = "private_key",
     val sipApiAppKey: String = "",
+    val userPersonalApiKey: String = "",
+    val balanceHistory: List<BalanceTransactionItem> = emptyList(),
+    val balanceHistoryTotalRecharged: Double = 0.0,
+    val balanceHistoryTotalTransferred: Double = 0.0,
+    val isLoadingBalanceHistory: Boolean = false,
+    val showTxHistorySheet: Boolean = false,
+    val callTariffs: List<CallTariffItem> = emptyList(),
+    val showCallTariffSheet: Boolean = false,
+    val tariffSheetInitialQuery: String = "",
     val sipRechargeUrl: String = "https://sip.amarip.net/#recharge",
     val isSipRecharging: Boolean = false,
     val sipRechargeResultMessage: String = "",
@@ -552,11 +571,20 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 dynamicItems = readDynamicItemsList(),
                 balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
                 sipApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(ctx),
+                sipApiAccessMode = IPDialToolsStore.getRemoteSipApiAccessMode(ctx),
                 sipApiAppKey = IPDialToolsStore.getRemoteSipApiAppKey(ctx),
+                userPersonalApiKey = IPDialToolsStore.getUserPersonalApiKey(ctx),
+                maintenanceImageUrl = IPDialToolsStore.getMaintenanceImageUrl(ctx),
+                updateImageUrl = IPDialToolsStore.getUpdateImageUrl(ctx),
+                hasPendingUpdateApk = IPDialAppUpdater.getPendingInstallApk(ctx) != null,
+                callTariffs = CallTariffMatcher.parseTariffsJson(IPDialToolsStore.getCachedCallTariffsJson(ctx).toString()),
+                balanceHistory = CallTariffMatcher.parseHistoryJson(IPDialToolsStore.getCachedBalanceHistoryJson(ctx).toString()).first,
+                balanceHistoryTotalRecharged = CallTariffMatcher.parseHistoryJson(IPDialToolsStore.getCachedBalanceHistoryJson(ctx).toString()).second,
+                balanceHistoryTotalTransferred = CallTariffMatcher.parseHistoryJson(IPDialToolsStore.getCachedBalanceHistoryJson(ctx).toString()).third,
                 sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                 chatUnreadCount = IPDialToolsStore.getChatUnreadCount(ctx),
                 chatMessages = readCachedChatMessages(),
-                notificationsHistory = readCachedNotificationsInbox().also { },
+                notificationsHistory = readCachedNotificationsInbox(),
                 unreadInboxCount = computeUnreadInboxCount(
                     history = readCachedNotificationsInbox(),
                     updateAvailable = false,
@@ -692,7 +720,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     actionUrl = obj.optString("action_url", ""),
                     isActive = obj.optBoolean("is_active", false),
                     createdAt = tsMs,
-                    isUnread = id > lastReadId
+                    isUnread = id > lastReadId,
+                    imageUrl = obj.optString("image_url", "")
                 )
             )
         }
@@ -2010,9 +2039,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val port = portText.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: 5060
+        val sanitizedBalanceUrl = if (IPDialBalanceManager.isManagedSipApiUrl(balanceApiUrl)) "" else balanceApiUrl.trim()
         val savedId = IPDialFeatureStore.saveSipAccount(
             ctx, existingAccountId, srv, usr, password, port, transport, accountName,
-            balanceApiUrl, balanceApiToken, true
+            sanitizedBalanceUrl, balanceApiToken, true
         )
 
         _uiState.update {
@@ -2025,7 +2055,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipAccountName = accountName.trim(),
                 activeSipAccountId = savedId,
                 sipAccounts = readSipAccountsList(),
-                balanceApiUrl = balanceApiUrl.trim(),
+                balanceApiUrl = sanitizedBalanceUrl,
                 balanceApiToken = balanceApiToken.trim(),
                 balanceText = IPDialFeatureStore.getBalance(ctx),
                 balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx),
@@ -2862,7 +2892,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 IPDialToolsStore.setRemoteBalanceApiTemplate(ctx, m.balanceApiTemplate)
             }
             IPDialToolsStore.setRemoteSipApiEnabled(ctx, m.sipApiEnabled)
+            IPDialToolsStore.setRemoteSipApiAccessMode(ctx, m.sipApiAccessMode)
             IPDialToolsStore.setRemoteSipApiAppKey(ctx, m.sipApiAppKey)
+            IPDialToolsStore.setMaintenanceImageUrl(ctx, m.imageUrl)
+            IPDialToolsStore.setUpdateImageUrl(ctx, u.imageUrl)
+            if (m.callTariffs != null && m.callTariffs.length() > 0) {
+                IPDialToolsStore.setCachedCallTariffsJson(ctx, m.callTariffs.toString())
+            }
             if (m.rechargeUrlTemplate.isNotBlank()) {
                 IPDialToolsStore.setRemoteRechargeUrlTemplate(ctx, m.rechargeUrlTemplate)
             }
@@ -2872,7 +2908,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             if (n.enabled && n.id > IPDialFeatureStore.getLastSeenAdminNotifId(ctx)) {
                 IPDialFeatureStore.setLastSeenAdminNotifId(ctx, n.id)
                 IPDialCallNotificationManager.showAdminPushNotification(
-                    ctx, n.id, n.title, n.message, n.actionUrl
+                    ctx, n.id, n.title, n.message, n.actionUrl, n.imageUrl
                 )
             }
             if (u.updateAvailable) {
@@ -2885,7 +2921,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            // Persist notification history locally so all announcements & links stay in Notification Bell Inbox
+            // Persist notification history locally so all announcements, images & links stay in Notification Bell Inbox
             try {
                 val histArr = JSONArray()
                 for (item in n.history) {
@@ -2894,6 +2930,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     obj.put("title", item.title)
                     obj.put("message", item.message)
                     obj.put("action_url", item.actionUrl)
+                    obj.put("image_url", item.imageUrl)
                     obj.put("is_active", item.isActive)
                     obj.put("created_at", item.createdAt)
                     histArr.put(obj)
@@ -2911,13 +2948,16 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     actionUrl = item.actionUrl,
                     isActive = item.isActive,
                     createdAt = tsMs,
-                    isUnread = item.id > lastReadInboxId
+                    isUnread = item.id > lastReadInboxId,
+                    imageUrl = item.imageUrl
                 )
             }
+            val parsedTariffs = CallTariffMatcher.parseTariffsJson(
+                IPDialToolsStore.getCachedCallTariffsJson(ctx).toString()
+            )
 
             _uiState.update { prev ->
                 val maintTurnedOn = m.enabled && !prev.maintenanceActive
-                val updateTurnedOn = u.updateAvailable && (!prev.updateAvailable || u.latestVersionName != prev.updateVersionName)
                 val notifChanged = n.enabled && n.id != prev.adminNotifId
                 val blockedByAdmin = IPDialFeatureStore.isDeviceBlocked(ctx)
                 val blockMsg = IPDialFeatureStore.getDeviceBlockedReason(ctx)
@@ -2952,6 +2992,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     } else m.message,
                     maintenanceEta = m.eta,
                     maintenanceUntilTs = m.untilTimestamp,
+                    maintenanceImageUrl = IPDialToolsStore.getMaintenanceImageUrl(ctx),
                     remoteSipEnabled = m.sipEnabled,
                     remoteSimEnabled = m.simEnabled,
                     remoteMessagingEnabled = m.messagingEnabled,
@@ -2960,7 +3001,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     dynamicItems = readDynamicItemsList(),
                     balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
                     sipApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(ctx),
+                    sipApiAccessMode = IPDialToolsStore.getRemoteSipApiAccessMode(ctx),
                     sipApiAppKey = IPDialToolsStore.getRemoteSipApiAppKey(ctx),
+                    userPersonalApiKey = IPDialToolsStore.getUserPersonalApiKey(ctx),
+                    callTariffs = parsedTariffs,
                     sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                     chatUnreadCount = IPDialToolsStore.getChatUnreadCount(ctx),
                     telegramSyncedSummary = IPDialTelegramReporter.getMaskedSummary(ctx),
@@ -2975,7 +3019,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     updateTitle = u.title,
                     updateMessage = u.message,
                     updateDownloadUrl = u.downloadUrl,
+                    updateImageUrl = IPDialToolsStore.getUpdateImageUrl(ctx),
                     updateUntilTs = u.untilTimestamp,
+                    hasPendingUpdateApk = IPDialAppUpdater.getPendingInstallApk(ctx) != null,
                     // Non-intrusive: only open update dialog when user taps Check/Update explicitly, never auto-popup on launch
                     showExplicitUpdateDialog = if (!u.updateAvailable) false else if (!silent) true else prev.showExplicitUpdateDialog,
                     updateDialogDismissed = true,
@@ -2985,12 +3031,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     adminNotifTitle = n.title,
                     adminNotifMessage = n.message,
                     adminNotifUrl = n.actionUrl,
+                    adminNotifImageUrl = n.imageUrl,
                     adminNotifDismissed = if (!n.enabled) false else if (!silent || notifChanged) false else prev.adminNotifDismissed,
                     notificationsHistory = finalInboxList,
                     unreadInboxCount = unreadBadge
                 )
             }
             refreshSoundState()
+            refreshCallTariffs()
 
             if (!silent && !m.enabled && !u.updateAvailable) {
                 showStatusMessage("You are using the latest version (v${BuildConfig.VERSION_NAME})")
@@ -3065,18 +3113,19 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         openDynamicUrl(safeUrl)
     }
 
-    fun openUpdateDownloadUrl() {
+    fun openUpdateDownloadUrl(activityContext: Context? = null) {
         if (_uiState.value.isDownloadingUpdate) return
         val safeUrl = IPDialRemoteConfigManager.sanitizeHttpUrl(_uiState.value.updateDownloadUrl)
         if (safeUrl.isBlank()) {
             showStatusMessage("Download link is not available yet")
             return
         }
+        val installCtx = activityContext ?: ctx
         _uiState.update {
             it.copy(
                 isDownloadingUpdate = true,
                 updateDownloadProgress = -1f,
-                updateDownloadStatus = "Preparing update...",
+                updateDownloadStatus = "Downloading update inside app...",
                 updateDownloadError = ""
             )
         }
@@ -3095,47 +3144,72 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
             override fun onReadyToInstall(apkFile: File) {
                 mainHandler.post {
+                    val validationErr = IPDialAppUpdater.validateDownloadedApk(ctx, apkFile)
+                    if (!validationErr.isNullOrBlank()) {
+                        IPDialToolsStore.setPendingUpdateApkPath(ctx, "")
+                        _uiState.update {
+                            it.copy(
+                                isDownloadingUpdate = false,
+                                updateDownloadProgress = 0f,
+                                updateDownloadStatus = "",
+                                updateDownloadError = validationErr,
+                                hasPendingUpdateApk = false
+                            )
+                        }
+                        showStatusMessage(validationErr)
+                        return@post
+                    }
+                    IPDialToolsStore.setPendingUpdateApkPath(ctx, apkFile.absolutePath)
                     _uiState.update {
                         it.copy(
                             isDownloadingUpdate = false,
                             updateDownloadProgress = 1f,
-                            updateDownloadStatus = "",
-                            updateDownloadError = ""
+                            updateDownloadStatus = "APK verified. Opening in-place installer (SIP accounts stay logged in)...",
+                            updateDownloadError = "",
+                            hasPendingUpdateApk = true
                         )
                     }
                     try {
-                        val started = IPDialAppUpdater.launchPackageInstaller(ctx, apkFile)
+                        val started = IPDialAppUpdater.installApkInApp(installCtx, apkFile)
                         if (!started) {
-                            val permMsg = "Please enable 'Install unknown apps' for Salam Caller, then tap Update Now again."
-                            _uiState.update { it.copy(updateDownloadError = permMsg) }
+                            val permMsg = "Please enable 'Install unknown apps' for Salam Caller — installation will resume automatically when you return."
+                            _uiState.update {
+                                it.copy(
+                                    updateDownloadStatus = "",
+                                    updateDownloadError = permMsg,
+                                    hasPendingUpdateApk = true
+                                )
+                            }
                             showStatusMessage(permMsg)
                         }
                     } catch (e: Exception) {
-                        val errMsg = "Could not open package installer: ${e.message}"
-                        _uiState.update { it.copy(updateDownloadError = errMsg) }
+                        val errMsg = "Could not start in-app installer: ${e.message}"
+                        _uiState.update {
+                            it.copy(
+                                updateDownloadStatus = "",
+                                updateDownloadError = errMsg,
+                                hasPendingUpdateApk = IPDialAppUpdater.getPendingInstallApk(ctx) != null
+                            )
+                        }
                         showStatusMessage(errMsg)
                     }
                 }
             }
 
             override fun onFallbackToBrowser(url: String, reason: String) {
+                // Strictly in-app only: NEVER redirect out to external browser.
                 mainHandler.post {
+                    val detail = reason.trim().ifBlank { "URL returned a web page instead of a direct .apk file." }
+                    val msg = "Direct in-app APK download failed: $detail Please upload the APK file directly or set a direct .apk link in Admin Panel -> App Update."
                     _uiState.update {
                         it.copy(
                             isDownloadingUpdate = false,
                             updateDownloadProgress = 0f,
                             updateDownloadStatus = "",
-                            updateDownloadError = ""
+                            updateDownloadError = msg
                         )
                     }
-                    try {
-                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        ctx.startActivity(intent)
-                    } catch (e: Exception) {
-                        showStatusMessage("Unable to open update link: ${e.message}")
-                    }
+                    showStatusMessage("Direct APK link required for in-app update")
                 }
             }
 
@@ -3153,6 +3227,117 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         })
+    }
+
+    fun resumePendingApkInstallIfAllowed(activity: Activity, userTriggered: Boolean = false) {
+        val pendingApk = IPDialAppUpdater.getPendingInstallApk(activity)
+        if (pendingApk == null) {
+            if (_uiState.value.hasPendingUpdateApk) {
+                _uiState.update { it.copy(hasPendingUpdateApk = false) }
+            }
+            if (userTriggered) {
+                openUpdateDownloadUrl(activity)
+            }
+            return
+        }
+        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            activity.packageManager.canRequestPackageInstalls()
+        if (!canInstall) {
+            if (userTriggered) {
+                IPDialAppUpdater.installApkInApp(activity, pendingApk)
+            }
+            return
+        }
+        // Only auto-resume when permission was just granted (or user explicitly tapped Retry/Install)
+        if (!userTriggered && _uiState.value.updateDownloadError.isBlank()) {
+            return
+        }
+        val validationErr = IPDialAppUpdater.validateDownloadedApk(activity, pendingApk)
+        if (!validationErr.isNullOrBlank()) {
+            IPDialToolsStore.setPendingUpdateApkPath(activity, "")
+            _uiState.update {
+                it.copy(
+                    hasPendingUpdateApk = false,
+                    updateDownloadStatus = "",
+                    updateDownloadError = validationErr
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                showExplicitUpdateDialog = true,
+                isDownloadingUpdate = false,
+                updateDownloadError = "",
+                updateDownloadStatus = "Installing update in-place — your SIP accounts stay logged in...",
+                hasPendingUpdateApk = true
+            )
+        }
+        try {
+            val started = IPDialAppUpdater.installApkInApp(activity, pendingApk)
+            if (!started) {
+                IPDialAppUpdater.launchFileProviderInstall(activity, pendingApk)
+            }
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(
+                    updateDownloadStatus = "",
+                    updateDownloadError = "Installer launch failed: ${e.message}"
+                )
+            }
+        }
+    }
+
+    fun onApkInstallBroadcast(status: String, message: String) {
+        val cleanMsg = message.trim()
+        when (status.lowercase(Locale.US)) {
+            "pending_user_action" -> {
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadError = "",
+                        updateDownloadStatus = cleanMsg.ifBlank {
+                            "Tap Update/Install in the prompt — your SIP accounts stay logged in."
+                        }
+                    )
+                }
+            }
+            "success" -> {
+                IPDialToolsStore.setPendingUpdateApkPath(ctx, "")
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        hasPendingUpdateApk = false,
+                        updateAvailable = false,
+                        showExplicitUpdateDialog = false,
+                        updateDownloadStatus = cleanMsg,
+                        updateDownloadError = ""
+                    )
+                }
+                if (cleanMsg.isNotBlank()) showStatusMessage(cleanMsg)
+            }
+            "aborted" -> {
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadStatus = "",
+                        updateDownloadError = cleanMsg.ifBlank { "Update installation cancelled." },
+                        hasPendingUpdateApk = IPDialAppUpdater.getPendingInstallApk(ctx) != null
+                    )
+                }
+            }
+            else -> {
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadStatus = "",
+                        updateDownloadError = cleanMsg.ifBlank { "Update installation failed." },
+                        hasPendingUpdateApk = IPDialAppUpdater.getPendingInstallApk(ctx) != null
+                    )
+                }
+                if (cleanMsg.isNotBlank()) showStatusMessage(cleanMsg)
+            }
+        }
     }
 
     fun showStatusMessage(msg: String?) {
@@ -3306,6 +3491,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     showStatusMessage("Transferred ${"$cleanAmount $currency".trim()} to $cleanRecipient")
                     refreshBalance()
+                    refreshBalanceHistory()
                 }
             } catch (e: Exception) {
                 mainHandler.post {
@@ -3381,6 +3567,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(accountStatement = readStatementEntries()) }
                     showStatusMessage("Recharge submitted: ${"$cleanAmt $currency".trim()} ($cleanMethod)")
                     refreshBalance()
+                    refreshBalanceHistory()
                 }
             } catch (e: Exception) {
                 mainHandler.post {
@@ -3435,13 +3622,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         showStatusMessage("Account statement cleared")
     }
 
-    fun testBalanceApiEndpoint(customUrl: String, token: String) {
-        _uiState.update { it.copy(isTestingBalanceApi = true, balanceApiTestResult = "Testing live balance API...") }
-        IPDialBalanceManager.testBalanceApi(ctx, customUrl, token) { ok, balance, currency, preview ->
+    fun testBalanceApiEndpoint(customUrl: String = "", token: String = "") {
+        _uiState.update { it.copy(isTestingBalanceApi = true, balanceApiTestResult = "Checking protected balance gateway...") }
+        // Never allow raw managed endpoint bypass from UI; always route through IPDialBalanceManager access gate.
+        val safeCustom = if (IPDialBalanceManager.isManagedSipApiUrl(customUrl)) "" else customUrl.trim()
+        IPDialBalanceManager.testBalanceApi(ctx, safeCustom, token.trim()) { ok, balance, currency, preview ->
             val msg = if (ok) {
                 "Success • Live Balance: ${"$balance $currency".trim()}\n\n$preview"
             } else {
-                "Response: $preview"
+                preview.ifBlank { "Authorities Unavailable" }
             }
             _uiState.update {
                 it.copy(
@@ -3454,11 +3643,72 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun savePersonalApiKey(apiKey: String) {
+        IPDialToolsStore.setUserPersonalApiKey(ctx, apiKey)
+        val saved = IPDialToolsStore.getUserPersonalApiKey(ctx)
+        _uiState.update {
+            it.copy(
+                userPersonalApiKey = saved,
+                balanceApiTestResult = ""
+            )
+        }
+        showStatusMessage(if (saved.isNotBlank()) "Personal API key saved" else "Personal API key cleared")
+        refreshBalance()
+    }
+
     fun saveBalanceApiConfig(customUrl: String, token: String) {
-        IPDialFeatureStore.setBalanceApi(ctx, customUrl, token)
-        _uiState.update { it.copy(balanceApiUrl = customUrl.trim(), balanceApiToken = token.trim()) }
+        val sanitizedUrl = if (IPDialBalanceManager.isManagedSipApiUrl(customUrl)) "" else customUrl.trim()
+        IPDialFeatureStore.setBalanceApi(ctx, sanitizedUrl, token)
+        _uiState.update { it.copy(balanceApiUrl = sanitizedUrl, balanceApiToken = token.trim()) }
         refreshBalance()
         showStatusMessage("Balance API configuration saved")
+    }
+
+    fun openCallTariffSheet(initialQuery: String = "") {
+        _uiState.update {
+            it.copy(
+                showCallTariffSheet = true,
+                tariffSheetInitialQuery = initialQuery
+            )
+        }
+        refreshCallTariffs()
+    }
+
+    fun closeCallTariffSheet() {
+        _uiState.update { it.copy(showCallTariffSheet = false) }
+    }
+
+    fun refreshCallTariffs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val arr = IPDialRemoteConfigManager.fetchCallTariffs(ctx)
+            val parsed = CallTariffMatcher.parseTariffsJson(arr.toString())
+            _uiState.update { it.copy(callTariffs = parsed) }
+        }
+    }
+
+    fun openTxHistorySheet() {
+        _uiState.update { it.copy(showTxHistorySheet = true) }
+        refreshBalanceHistory("all")
+    }
+
+    fun closeTxHistorySheet() {
+        _uiState.update { it.copy(showTxHistorySheet = false) }
+    }
+
+    fun refreshBalanceHistory(filter: String = "all") {
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isLoadingBalanceHistory = true) }
+            val jo = IPDialRemoteConfigManager.fetchBalanceHistory(ctx, filter)
+            val (items, totalRec, totalTr) = CallTariffMatcher.parseHistoryJson(jo.toString())
+            _uiState.update {
+                it.copy(
+                    isLoadingBalanceHistory = false,
+                    balanceHistory = items,
+                    balanceHistoryTotalRecharged = totalRec,
+                    balanceHistoryTotalTransferred = totalTr
+                )
+            }
+        }
     }
 
     fun openDynamicUrl(url: String) {
@@ -3514,6 +3764,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             if (ok) {
                 showStatusMessage("Recharge successful")
                 refreshBalance()
+                refreshBalanceHistory()
             }
         }
     }

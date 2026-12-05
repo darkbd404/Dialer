@@ -6,15 +6,16 @@ $pdo = get_db();
 
 $enabled = get_setting($pdo, 'update_enabled', '0') === '1';
 $force = get_setting($pdo, 'update_force', '0') === '1';
-$versionCode = (int)get_setting($pdo, 'update_version_code', '4');
-$versionName = get_setting($pdo, 'update_version_name', '4.0');
+$versionCode = (int)get_setting($pdo, 'update_version_code', '5');
+$versionName = get_setting($pdo, 'update_version_name', '4.1');
 $title = get_setting($pdo, 'update_title', 'New Update Available');
 $message = get_setting($pdo, 'update_message', 'A new version of Salam Caller is ready.');
 $downloadUrl = sanitize_http_url(get_setting($pdo, 'update_download_url', ''));
+$imageUrl = sanitize_http_url(get_setting($pdo, 'update_image_url', ''));
 $untilTs = max(0, (int)get_setting($pdo, 'update_until_ts', '0'));
 
 if (wants_json_response()) {
-    $isApkDirect = (bool)preg_match('/\.apk(\?|$)/i', $downloadUrl);
+    $isApkDirect = (bool)preg_match('/(\.apk(\?|$)|action=download_apk)/i', $downloadUrl);
     json_response([
         'enabled' => $enabled && $downloadUrl !== '',
         'update_available' => $enabled && $downloadUrl !== '',
@@ -25,6 +26,7 @@ if (wants_json_response()) {
         'title' => $title,
         'message' => $message,
         'download_url' => $downloadUrl,
+        'image_url' => $imageUrl,
         'until_ts' => $untilTs,
         'updated_at' => time(),
     ]);
@@ -149,6 +151,9 @@ p { margin: 0 0 18px; color: #475569; font-size: 14.5px; line-height: 1.5; }
     </div>
     <span class="pill"><?= $active ? 'VERSION ' . h($versionName) : 'UP TO DATE' ?></span>
     <h1><?= h($active ? $title : 'Salam Caller Update Center') ?></h1>
+    <?php if ($active && $imageUrl !== ''): ?>
+        <img src="<?= h($imageUrl) ?>" alt="Update banner" style="width:100%;max-height:210px;object-fit:cover;border-radius:16px;margin:10px 0 14px;border:1px solid #e2e8f0;">
+    <?php endif; ?>
     <p><?= h($active ? $message : 'No pending APK release right now. Check back later.') ?></p>
     <div class="clock-box">
         <div class="live-date" id="liveClock">Loading time...</div>

@@ -310,7 +310,39 @@ public final class IPDialCallNotificationManager {
             String message,
             String actionUrl
     ) {
+        showAdminPushNotification(c, adminNotifId, title, message, actionUrl, "");
+    }
+
+    public static void showAdminPushNotification(
+            final Context c,
+            final int adminNotifId,
+            final String title,
+            final String message,
+            final String actionUrl,
+            final String imageUrl
+    ) {
         if (c == null || !canPostNotifications(c)) return;
+        final String safeImg = IPDialRemoteConfigManager.sanitizeHttpUrl(imageUrl);
+        if (!safeImg.isEmpty() && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            final Context appCtx = c.getApplicationContext();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    showAdminPushNotificationInternal(appCtx, adminNotifId, title, message, actionUrl, safeImg);
+                }
+            }, "SC-NOTIF-IMG").start();
+            return;
+        }
+        showAdminPushNotificationInternal(c, adminNotifId, title, message, actionUrl, safeImg);
+    }
+
+    private static void showAdminPushNotificationInternal(
+            Context c,
+            int adminNotifId,
+            String title,
+            String message,
+            String actionUrl,
+            String safeImg
+    ) {
         try {
             NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
@@ -345,21 +377,74 @@ public final class IPDialCallNotificationManager {
             String finalTitle = (title == null || title.trim().isEmpty()) ? "Salam Caller Notice" : title.trim();
             String finalMsg = message == null ? "" : message.trim();
 
+            android.graphics.Bitmap bannerBmp = safeImg.isEmpty() ? null : downloadNotificationBitmap(safeImg);
+
             NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
                     .setSmallIcon(R.drawable.ic_stat_message)
                     .setColor(0xFF0B57D0)
                     .setColorized(false)
                     .setContentTitle(finalTitle)
                     .setContentText(finalMsg)
-                    .setStyle(new NotificationCompat.BigTextStyle().bigText(finalMsg))
                     .setAutoCancel(true)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(pi);
 
+            if (bannerBmp != null) {
+                b.setLargeIcon(bannerBmp)
+                        .setStyle(new NotificationCompat.BigPictureStyle()
+                                .bigPicture(bannerBmp)
+                                .bigLargeIcon((android.graphics.Bitmap) null)
+                                .setBigContentTitle(finalTitle)
+                                .setSummaryText(finalMsg));
+            } else {
+                b.setStyle(new NotificationCompat.BigTextStyle().bigText(finalMsg));
+            }
+
             nm.notify(4600 + Math.abs(adminNotifId % 90), b.build());
         } catch (Exception e) {
             Log.e(TAG, "Failed admin notification", e);
+        }
+    }
+
+    private static android.graphics.Bitmap downloadNotificationBitmap(String urlStr) {
+        java.net.HttpURLConnection conn = null;
+        try {
+            java.net.URL u = new java.net.URL(urlStr);
+            String scheme = u.getProtocol();
+            if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return null;
+            conn = (java.net.HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(7000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "SalamCaller/4.1 Android");
+            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+            try (java.io.InputStream is = conn.getInputStream();
+                 java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                int total = 0;
+                while ((n = is.read(buf)) != -1) {
+                    total += n;
+                    if (total > 5 * 1024 * 1024) return null;
+                    baos.write(buf, 0, n);
+                }
+                byte[] bytes = baos.toByteArray();
+                android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                int sample = 1;
+                while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) {
+                    sample *= 2;
+                }
+                android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 

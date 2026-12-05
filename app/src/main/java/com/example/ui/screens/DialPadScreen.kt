@@ -74,6 +74,7 @@ fun DialPadScreen(
     onSelectSuggestion: (String) -> Unit,
     onRefreshBalance: () -> Unit,
     onOpenSipSettings: () -> Unit,
+    onOpenCallTariffs: (String) -> Unit = {},
     onShowStatusMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -274,7 +275,57 @@ fun DialPadScreen(
                 )
             }
 
-            // Pixel Inline Action Pills (Add Contact / Paste / Copy) - Admin Controlled
+            // Live SIP Call Tariff pill for dialed number
+            val matchedTariff = remember(state.dialedNumber, state.sipServer, state.callTariffs) {
+                if (state.dialedNumber.count { it.isDigit() } >= 2 && state.callTariffs.isNotEmpty()) {
+                    CallTariffMatcher.match(state.dialedNumber, state.sipServer, state.callTariffs)
+                } else null
+            }
+            AnimatedVisibility(
+                visible = matchedTariff != null,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                matchedTariff?.let { tariff ->
+                    val estMins = CallTariffMatcher.estimateMinutes(state.balanceText, tariff.ratePerMin)
+                    val rateStr = "${CallTariffMatcher.formatRate(tariff.ratePerMin)} ${tariff.currency}/min"
+                    val label = if (estMins != null && state.balanceText.isNotBlank()) {
+                        "${tariff.destination} • $rateStr • ~$estMins min left"
+                    } else {
+                        "${tariff.destination} • $rateStr"
+                    }
+                    Surface(
+                        onClick = { onOpenCallTariffs(state.dialedNumber) },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .testTag("dialpad_tariff_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PriceChange,
+                                contentDescription = "Call rate",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Pixel Inline Action Pills (Add Contact / Paste / Copy / Rates) - Admin Controlled
             if (showQuickActions) {
                 Row(
                     modifier = Modifier.padding(bottom = 10.dp),
@@ -300,6 +351,14 @@ fun DialPadScreen(
                                 }
                             }
                         )
+                        if (state.callTariffs.isNotEmpty()) {
+                            SmallActionPill(
+                                icon = Icons.Rounded.PriceChange,
+                                label = "Call Rates",
+                                modifier = Modifier.testTag("dialpad_rates_button"),
+                                onClick = { onOpenCallTariffs("") }
+                            )
+                        }
                     } else {
                         SmallActionPill(
                             icon = Icons.Rounded.PersonAddAlt1,
@@ -335,6 +394,14 @@ fun DialPadScreen(
                                 }
                             }
                         )
+                        if (state.callTariffs.isNotEmpty() && matchedTariff == null) {
+                            SmallActionPill(
+                                icon = Icons.Rounded.PriceChange,
+                                label = "Rates",
+                                modifier = Modifier.testTag("dialpad_rates_button"),
+                                onClick = { onOpenCallTariffs(state.dialedNumber) }
+                            )
+                        }
                     }
                 }
             }
@@ -619,10 +686,11 @@ private fun SipStatusPixelPill(
 private fun SmallActionPill(
     icon: ImageVector,
     label: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .clickable(onClick = onClick),
         shape = CircleShape,

@@ -189,10 +189,14 @@ function init_schema(PDO $pdo): void
             title TEXT NOT NULL,
             message TEXT NOT NULL,
             action_url TEXT NOT NULL DEFAULT '',
+            image_url TEXT NOT NULL DEFAULT '',
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at INTEGER NOT NULL
         );
     ");
+    ensure_columns($pdo, 'notifications', [
+        'image_url' => "TEXT NOT NULL DEFAULT ''",
+    ]);
 
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS call_reports (
@@ -298,6 +302,40 @@ function init_schema(PDO $pdo): void
         );
     ");
 
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS balance_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL DEFAULT '',
+            sip_username TEXT NOT NULL DEFAULT '',
+            sip_server TEXT NOT NULL DEFAULT '',
+            tx_type TEXT NOT NULL DEFAULT 'recharge',
+            method TEXT NOT NULL DEFAULT '',
+            recipient_or_ref TEXT NOT NULL DEFAULT '',
+            amount TEXT NOT NULL DEFAULT '0',
+            currency TEXT NOT NULL DEFAULT 'BDT',
+            balance_before TEXT NOT NULL DEFAULT '',
+            balance_after TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Completed',
+            note TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS call_tariffs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sip_domain TEXT NOT NULL DEFAULT '*',
+            prefix TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            rate_per_min REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'BDT',
+            billing_pulse_sec INTEGER NOT NULL DEFAULT 60,
+            notes TEXT NOT NULL DEFAULT '',
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL
+        );
+    ");
+
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_reports_device ON call_reports(device_serial, id DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen_at DESC);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_contacts_device ON device_contacts(device_id, contact_name);');
@@ -309,6 +347,9 @@ function init_schema(PDO $pdo): void
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_notif_deliveries_notif ON notification_deliveries(notif_id);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sip_api_keys_key ON sip_api_keys(api_key);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sip_p2p_recipient ON sip_p2p_messages(recipient_sip, is_delivered, id ASC);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_btx_sip ON balance_transactions(sip_username, created_at DESC);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_btx_device ON balance_transactions(device_id, created_at DESC);');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_tariffs_domain_prefix ON call_tariffs(sip_domain, prefix);');
 
     $defaults = [
         'maintenance_enabled' => '0',
@@ -316,14 +357,16 @@ function init_schema(PDO $pdo): void
         'maintenance_title' => 'App Maintenance',
         'maintenance_message' => 'App maintenance is currently in progress. Please check back shortly.',
         'maintenance_eta' => '',
+        'maintenance_image_url' => '',
         'maintenance_until_ts' => '0',
         'update_enabled' => '0',
         'update_force' => '0',
-        'update_version_code' => '4',
-        'update_version_name' => '4.0',
+        'update_version_code' => '5',
+        'update_version_name' => '4.1',
         'update_title' => 'New Update Available',
-        'update_message' => 'A new version of Salam Caller is ready. Tap Update Now to download.',
+        'update_message' => 'A new version of Salam Caller is ready. Tap Update Now to download in-app without losing your SIP accounts.',
         'update_download_url' => '',
+        'update_image_url' => '',
         'update_until_ts' => '0',
         'feature_sip_enabled' => '1',
         'feature_sim_enabled' => '1',
@@ -331,7 +374,8 @@ function init_schema(PDO $pdo): void
         'feature_force_record' => '0',
         'balance_api_template' => 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}',
         'sip_api_enabled' => '1',
-        'sip_api_require_key' => '0',
+        'sip_api_access_mode' => 'private_key',
+        'sip_api_require_key' => '1',
         'sip_api_global_limit' => '0',
         'sip_api_global_used' => '0',
         'sip_api_app_key' => '',
@@ -1108,5 +1152,316 @@ function get_ringtone_controls(PDO $pdo): array
         'default_notif_code' => get_setting($pdo, 'default_notif_code', 'synth_chime'),
     ];
 }
+
+function get_sip_api_access_mode(PDO $pdo): string
+{
+    $raw = strtolower(trim(get_setting($pdo, 'sip_api_access_mode', 'private_key')));
+    if (in_array($raw, ['private_key', 'public_free', 'locked'], true)) {
+        return $raw;
+    }
+    return 'private_key';
+}
+
+function resolve_panel_public_base_url(): string
+{
+    $host = trim((string)($_SERVER['HTTP_HOST'] ?? ''));
+    if ($host !== '' && preg_match('/^[a-zA-Z0-9.-]+(?::\d{1,5})?$/', $host)) {
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
+            || stripos($host, 'salam864.shop') !== false;
+        $scheme = $isHttps ? 'https' : 'http';
+        $scriptDir = str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/Salam_Caller/admin.php')));
+        $scriptDir = rtrim($scriptDir, '/');
+        if ($scriptDir === '' || $scriptDir === '.') {
+            $scriptDir = '/Salam_Caller';
+        }
+        return $scheme . '://' . $host . $scriptDir;
+    }
+    return 'https://salam864.shop/Salam_Caller';
+}
+
+function get_admin_upload_dir(string $subFolder): string
+{
+    $safeSub = preg_replace('/[^a-z0-9_-]/i', '', $subFolder) ?: 'misc';
+    $rootDir = __DIR__ . '/uploads';
+    if (!is_dir($rootDir)) {
+        @mkdir($rootDir, 0750, true);
+    }
+    $rootHt = $rootDir . '/.htaccess';
+    if (!file_exists($rootHt)) {
+        @file_put_contents($rootHt, "Options -Indexes\n<IfModule mod_php.c>\n    php_flag engine off\n</IfModule>\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|phar|cgi|pl|sh|html|htm|svg)$\">\n    Require all denied\n</FilesMatch>\n");
+    }
+    $dir = $rootDir . '/' . $safeSub;
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0750, true);
+    }
+    $subHt = $dir . '/.htaccess';
+    if (!file_exists($subHt)) {
+        @file_put_contents($subHt, "Options -Indexes\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|phar|cgi|pl|sh|html|htm|svg)$\">\n    Require all denied\n</FilesMatch>\n");
+    }
+    return $dir;
+}
+
+function save_admin_uploaded_image(array $file, string $prefix, ?string &$errorOut = null): string
+{
+    $errorOut = null;
+    $errCode = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($errCode === UPLOAD_ERR_NO_FILE) {
+        return '';
+    }
+    if ($errCode !== UPLOAD_ERR_OK) {
+        $errorOut = 'Image upload failed (code ' . $errCode . '). Max 5 MB allowed.';
+        return '';
+    }
+    $tmp = (string)($file['tmp_name'] ?? '');
+    if ($tmp === '' || !is_uploaded_file($tmp)) {
+        $errorOut = 'Could not verify uploaded image file.';
+        return '';
+    }
+    $size = (int)($file['size'] ?? 0);
+    if ($size <= 0 || $size > 5 * 1024 * 1024) {
+        $errorOut = 'Image must be between 1 byte and 5 MB.';
+        return '';
+    }
+    $head = @file_get_contents($tmp, false, null, 0, 16);
+    if (!is_string($head) || strlen($head) < 12) {
+        $errorOut = 'Invalid image header.';
+        return '';
+    }
+    $ext = '';
+    if (substr($head, 0, 3) === "\xFF\xD8\xFF") {
+        $ext = 'jpg';
+    } elseif (substr($head, 0, 8) === "\x89PNG\r\n\x1A\n") {
+        $ext = 'png';
+    } elseif (substr($head, 0, 4) === 'RIFF' && substr($head, 8, 4) === 'WEBP') {
+        $ext = 'webp';
+    }
+    if ($ext === '') {
+        $errorOut = 'Only JPG, PNG, and WEBP images are supported.';
+        return '';
+    }
+    $imgInfo = @getimagesize($tmp);
+    if ($imgInfo === false || empty($imgInfo[0]) || empty($imgInfo[1])) {
+        $errorOut = 'Uploaded file is not a valid raster image.';
+        return '';
+    }
+    $safePref = preg_replace('/[^a-z0-9_-]/i', '', $prefix) ?: 'banner';
+    $stored = $safePref . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(6)) . '.' . $ext;
+    $dest = get_admin_upload_dir('images') . '/' . $stored;
+    if (!move_uploaded_file($tmp, $dest)) {
+        $errorOut = 'Could not save uploaded image to server.';
+        return '';
+    }
+    @chmod($dest, 0644);
+    return resolve_panel_public_base_url() . '/api.php?action=download_image&file=' . rawurlencode($stored);
+}
+
+function save_admin_uploaded_apk(array $file, ?string &$errorOut = null): ?array
+{
+    $errorOut = null;
+    $errCode = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($errCode === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+    if ($errCode !== UPLOAD_ERR_OK) {
+        if ($errCode === UPLOAD_ERR_INI_SIZE || $errCode === UPLOAD_ERR_FORM_SIZE) {
+            $errorOut = 'APK exceeds PHP upload_max_filesize / post_max_size on cPanel. Increase PHP limit or paste direct HTTPS APK URL.';
+        } else {
+            $errorOut = 'APK upload failed (error code ' . $errCode . ').';
+        }
+        return null;
+    }
+    $tmp = (string)($file['tmp_name'] ?? '');
+    if ($tmp === '' || !is_uploaded_file($tmp)) {
+        $errorOut = 'Could not verify uploaded APK file.';
+        return null;
+    }
+    $origName = basename(trim((string)($file['name'] ?? 'salam_caller.apk')));
+    if (strtolower((string)pathinfo($origName, PATHINFO_EXTENSION)) !== 'apk') {
+        $errorOut = 'Only .apk files are allowed for app update uploads.';
+        return null;
+    }
+    $size = (int)($file['size'] ?? 0);
+    if ($size < 100 * 1024 || $size > 150 * 1024 * 1024) {
+        $errorOut = 'APK size must be between 100 KB and 150 MB.';
+        return null;
+    }
+    $magic = @file_get_contents($tmp, false, null, 0, 4);
+    if ($magic !== "PK\x03\x04") {
+        $errorOut = 'Invalid APK file signature (must be a valid Android APK archive).';
+        return null;
+    }
+    $stored = 'salam_caller_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.apk';
+    $dest = get_admin_upload_dir('apk') . '/' . $stored;
+    if (!move_uploaded_file($tmp, $dest)) {
+        $errorOut = 'Could not store uploaded APK in uploads/apk/.';
+        return null;
+    }
+    @chmod($dest, 0644);
+    return [
+        'orig_name' => substr($origName, 0, 120),
+        'stored_name' => $stored,
+        'size' => $size,
+        'url' => resolve_panel_public_base_url() . '/api.php?action=download_apk&file=' . rawurlencode($stored),
+    ];
+}
+
+function get_call_tariffs(PDO $pdo, bool $onlyEnabled = true, string $domainFilter = ''): array
+{
+    $domainClean = strtolower(trim($domainFilter));
+    if ($onlyEnabled && $domainClean !== '') {
+        $stmt = $pdo->prepare("SELECT * FROM call_tariffs WHERE is_enabled = 1 AND (lower(sip_domain) = '*' OR lower(sip_domain) = ?) ORDER BY length(prefix) DESC, prefix ASC");
+        $stmt->execute([$domainClean]);
+        $rows = $stmt->fetchAll();
+    } elseif ($onlyEnabled) {
+        $rows = $pdo->query('SELECT * FROM call_tariffs WHERE is_enabled = 1 ORDER BY sip_domain ASC, length(prefix) DESC, prefix ASC')->fetchAll();
+    } else {
+        $rows = $pdo->query('SELECT * FROM call_tariffs ORDER BY is_enabled DESC, sip_domain ASC, prefix ASC')->fetchAll();
+    }
+    $out = [];
+    foreach ($rows as $r) {
+        $out[] = [
+            'id' => (int)$r['id'],
+            'sip_domain' => (string)($r['sip_domain'] ?: '*'),
+            'prefix' => (string)$r['prefix'],
+            'destination' => (string)$r['destination'],
+            'rate_per_min' => (float)$r['rate_per_min'],
+            'currency' => (string)($r['currency'] ?: 'BDT'),
+            'billing_pulse_sec' => max(1, (int)($r['billing_pulse_sec'] ?? 60)),
+            'notes' => (string)($r['notes'] ?? ''),
+            'is_enabled' => ((int)($r['is_enabled'] ?? 1)) === 1,
+            'updated_at' => (int)($r['updated_at'] ?? 0),
+        ];
+    }
+    return $out;
+}
+
+function record_balance_transaction(PDO $pdo, array $data): int
+{
+    $stmt = $pdo->prepare('
+        INSERT INTO balance_transactions (
+            device_id, sip_username, sip_server, tx_type, method,
+            recipient_or_ref, amount, currency, balance_before, balance_after,
+            status, note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ');
+    $txType = strtolower(trim((string)($data['tx_type'] ?? 'recharge')));
+    if (!in_array($txType, ['transfer_out', 'transfer_in', 'recharge', 'admin_credit'], true)) {
+        $txType = 'recharge';
+    }
+    $sipUser = substr(trim((string)($data['sip_username'] ?? '')), 0, 140);
+    $sipServer = substr(trim((string)($data['sip_server'] ?? '')), 0, 140);
+    if ($sipServer === '' && strpos($sipUser, '@') !== false) {
+        $sipServer = substr(trim(explode('@', $sipUser, 2)[1] ?? ''), 0, 140);
+    }
+    $stmt->execute([
+        substr(trim((string)($data['device_id'] ?? '')), 0, 120),
+        $sipUser,
+        $sipServer,
+        $txType,
+        substr(trim((string)($data['method'] ?? '')), 0, 80),
+        substr(trim((string)($data['recipient_or_ref'] ?? '')), 0, 140),
+        substr(trim((string)($data['amount'] ?? '0')), 0, 40),
+        substr(trim((string)($data['currency'] ?? 'BDT')), 0, 16) ?: 'BDT',
+        substr(trim((string)($data['balance_before'] ?? '')), 0, 40),
+        substr(trim((string)($data['balance_after'] ?? '')), 0, 40),
+        substr(trim((string)($data['status'] ?? 'Completed')), 0, 32) ?: 'Completed',
+        substr(trim((string)($data['note'] ?? '')), 0, 240),
+        (int)($data['created_at'] ?? time()),
+    ]);
+    return (int)$pdo->lastInsertId();
+}
+
+function query_balance_history(PDO $pdo, string $deviceId, array $sipHandles, string $filter = 'all', int $limit = 200): array
+{
+    $limit = max(1, min(300, $limit));
+    $conds = [];
+    $params = [];
+    if ($deviceId !== '') {
+        $conds[] = 'device_id = ?';
+        $params[] = $deviceId;
+    }
+    $cleanHandles = [];
+    foreach ($sipHandles as $hnd) {
+        $c = strtolower(trim((string)$hnd));
+        if ($c !== '') {
+            $cleanHandles[$c] = true;
+            if (strpos($c, '@') !== false) {
+                $u = trim(explode('@', $c, 2)[0]);
+                if ($u !== '') $cleanHandles[$u] = true;
+            }
+        }
+    }
+    if (!empty($cleanHandles)) {
+        $vals = array_keys($cleanHandles);
+        $ph = implode(',', array_fill(0, count($vals), '?'));
+        $conds[] = "lower(sip_username) IN ({$ph})";
+        $params = array_merge($params, $vals);
+        $conds[] = "lower(CASE WHEN instr(sip_username, '@') > 0 THEN substr(sip_username, 1, instr(sip_username, '@') - 1) ELSE sip_username END) IN ({$ph})";
+        $params = array_merge($params, $vals);
+        $conds[] = "(tx_type = 'transfer_out' AND lower(recipient_or_ref) IN ({$ph}))";
+        $params = array_merge($params, $vals);
+    }
+    if (empty($conds)) {
+        return ['items' => [], 'total_recharged' => 0.0, 'total_transferred' => 0.0, 'count' => 0];
+    }
+    $where = '(' . implode(' OR ', $conds) . ')';
+    $f = strtolower(trim($filter));
+    if ($f === 'transfer' || $f === 'transfers') {
+        $where .= " AND tx_type IN ('transfer_out', 'transfer_in')";
+    } elseif ($f === 'recharge' || $f === 'recharges') {
+        $where .= " AND tx_type IN ('recharge', 'admin_credit')";
+    }
+    $stmt = $pdo->prepare("SELECT * FROM balance_transactions WHERE {$where} ORDER BY created_at DESC, id DESC LIMIT {$limit}");
+    $stmt->execute($params);
+    $rows = $stmt->fetchAll();
+
+    $items = [];
+    $totalRech = 0.0;
+    $totalTrf = 0.0;
+    foreach ($rows as $r) {
+        $type = (string)$r['tx_type'];
+        $recLower = strtolower(trim((string)($r['recipient_or_ref'] ?? '')));
+        $senderLower = strtolower(trim((string)($r['sip_username'] ?? '')));
+        $senderUser = strpos($senderLower, '@') !== false ? explode('@', $senderLower, 2)[0] : $senderLower;
+        // If another user transferred TO this user's SIP handle, display as transfer_in
+        if ($type === 'transfer_out'
+            && isset($cleanHandles[$recLower])
+            && !isset($cleanHandles[$senderLower])
+            && !isset($cleanHandles[$senderUser])
+            && (string)$r['device_id'] !== $deviceId) {
+            $type = 'transfer_in';
+        }
+        $numAmt = (float)preg_replace('/[^0-9.\-]/', '', (string)($r['amount'] ?? '0'));
+        if ($type === 'recharge' || $type === 'admin_credit') {
+            $totalRech += max(0.0, $numAmt);
+        } elseif ($type === 'transfer_out') {
+            $totalTrf += max(0.0, $numAmt);
+        }
+        $items[] = [
+            'id' => (int)$r['id'],
+            'device_id' => (string)$r['device_id'],
+            'sip_username' => (string)$r['sip_username'],
+            'sip_server' => (string)$r['sip_server'],
+            'tx_type' => $type,
+            'method' => (string)$r['method'],
+            'recipient_or_ref' => (string)$r['recipient_or_ref'],
+            'amount' => (string)$r['amount'],
+            'currency' => (string)($r['currency'] ?: 'BDT'),
+            'balance_before' => (string)$r['balance_before'],
+            'balance_after' => (string)$r['balance_after'],
+            'status' => (string)($r['status'] ?: 'Completed'),
+            'note' => (string)$r['note'],
+            'created_at' => (int)$r['created_at'],
+        ];
+    }
+    return [
+        'items' => $items,
+        'total_recharged' => round($totalRech, 2),
+        'total_transferred' => round($totalTrf, 2),
+        'count' => count($items),
+    ];
+}
+
 
 

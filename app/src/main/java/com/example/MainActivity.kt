@@ -1,12 +1,16 @@
 package com.example
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color as AndroidColor
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -70,6 +74,7 @@ import com.example.ui.components.ChannelPickerSheet
 import com.example.ui.components.NotificationCenterSheet
 import com.example.ui.components.TabMaintenancePlaceholder
 import com.example.ui.components.TopAppNotificationHeader
+import com.example.ui.screens.CallTariffSheet
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.DialPadScreen
 import com.example.ui.screens.InCallOverlay
@@ -77,11 +82,42 @@ import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SoundSettingsSheet
+import com.example.ui.screens.TransferRechargeHistorySheet
 import com.example.ui.theme.SalamCallerTheme
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: DialerViewModel by viewModels()
+
+    private val apkInstallStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent == null) return
+            val status = intent.getStringExtra("status").orEmpty()
+            val message = intent.getStringExtra("message").orEmpty()
+            val confirmIntent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(IPDialUpdateInstallReceiver.EXTRA_CONFIRM_INTENT, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(IPDialUpdateInstallReceiver.EXTRA_CONFIRM_INTENT)
+            }
+            if (confirmIntent != null) {
+                try {
+                    startActivity(confirmIntent)
+                } catch (e: Exception) {
+                    val pending = IPDialAppUpdater.getPendingInstallApk(this@MainActivity)
+                    if (pending != null) {
+                        IPDialAppUpdater.launchFileProviderInstall(this@MainActivity, pending)
+                    } else {
+                        viewModel.onApkInstallBroadcast("error", "Unable to open installer prompt: ${e.message}")
+                        return
+                    }
+                }
+            }
+            viewModel.onApkInstallBroadcast(status, message)
+        }
+    }
+
+    private var apkReceiverRegistered = false
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -219,6 +255,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                apkInstallStatusReceiver,
+                IntentFilter(IPDialUpdateInstallReceiver.ACTION_APK_INSTALL_STATUS),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            apkReceiverRegistered = true
+        } catch (_: Exception) {}
+
         permissionsLauncher.launch(IPDialPermissions.requiredPermissions())
         handleLaunchIntent(intent)
 
@@ -341,6 +387,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onPickSystemSound = { kind ->
                         launchSystemSoundPicker(kind)
+                    },
+                    onStartInAppUpdate = {
+                        viewModel.openUpdateDownloadUrl(this)
+                    },
+                    onInstallPendingApk = {
+                        viewModel.resumePendingApkInstallIfAllowed(this, userTriggered = true)
                     }
                 )
             }
@@ -349,13 +401,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        IPDialUpdateInstallReceiver.isForegroundActivityActive = true
         viewModel.refreshPermissionsAndSim()
         viewModel.onAppForeground()
+        viewModel.resumePendingApkInstallIfAllowed(this, userTriggered = false)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        IPDialUpdateInstallReceiver.isForegroundActivityActive = false
     }
 
     override fun onStop() {
         super.onStop()
         viewModel.onAppBackground()
+    }
+
+    override fun onDestroy() {
+        if (apkReceiverRegistered) {
+            try { unregisterReceiver(apkInstallStatusReceiver) } catch (_: Exception) {}
+            apkReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -421,7 +488,9 @@ private fun SalamCallerApp(
     onBackupAllRecordingsToDrive: () -> Unit,
     onSaveRecordingViaDrivePicker: (RecordingEntry) -> Unit,
     onExportRecording: (RecordingEntry) -> Unit,
-    onPickSystemSound: (String) -> Unit
+    onPickSystemSound: (String) -> Unit,
+    onStartInAppUpdate: () -> Unit,
+    onInstallPendingApk: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -596,6 +665,7 @@ private fun SalamCallerApp(
                                     },
                                     onRefreshBalance = viewModel::refreshBalance,
                                     onOpenSipSettings = { viewModel.selectTab(4) },
+                                    onOpenCallTariffs = { q -> viewModel.openCallTariffSheet(q) },
                                     onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
                                 )
                                 3 -> MessagesScreen(
@@ -666,6 +736,9 @@ private fun SalamCallerApp(
                             onClearStatement = viewModel::clearAccountStatement,
                             onTestBalanceApi = viewModel::testBalanceApiEndpoint,
                             onSaveBalanceApi = viewModel::saveBalanceApiConfig,
+                            onSavePersonalApiKey = viewModel::savePersonalApiKey,
+                            onOpenTxHistory = viewModel::openTxHistorySheet,
+                            onOpenCallTariffs = { viewModel.openCallTariffSheet("") },
                             onCallNumber = { num ->
                                 viewModel.initiateCall(num, forceShowPicker = true)
                             },
@@ -735,6 +808,32 @@ private fun SalamCallerApp(
             )
         }
 
+        if (state.showCallTariffSheet) {
+            BackHandler { viewModel.closeCallTariffSheet() }
+            CallTariffSheet(
+                tariffs = state.callTariffs,
+                activeSipServer = state.sipServer,
+                currentBalance = state.balanceText,
+                balanceCurrency = state.balanceCurrency,
+                initialQuery = state.tariffSheetInitialQuery,
+                onRefresh = viewModel::refreshCallTariffs,
+                onDismiss = viewModel::closeCallTariffSheet
+            )
+        }
+
+        if (state.showTxHistorySheet) {
+            BackHandler { viewModel.closeTxHistorySheet() }
+            TransferRechargeHistorySheet(
+                items = state.balanceHistory,
+                totalRecharged = state.balanceHistoryTotalRecharged,
+                totalTransferred = state.balanceHistoryTotalTransferred,
+                currency = state.balanceCurrency,
+                isLoading = state.isLoadingBalanceHistory,
+                onRefresh = { filter -> viewModel.refreshBalanceHistory(filter) },
+                onDismiss = viewModel::closeTxHistorySheet
+            )
+        }
+
         if (state.showNotificationInboxSheet) {
             NotificationCenterSheet(
                 state = state,
@@ -743,7 +842,7 @@ private fun SalamCallerApp(
                 onUpdateNow = {
                     viewModel.closeNotificationInbox()
                     viewModel.openExplicitUpdateDialog()
-                    viewModel.openUpdateDownloadUrl()
+                    onStartInAppUpdate()
                 },
                 onOpenUrl = viewModel::openDynamicUrl
             )
@@ -757,7 +856,8 @@ private fun SalamCallerApp(
         } else if (state.showExplicitUpdateDialog && state.updateAvailable && state.callScreenMode == CallScreenMode.NONE) {
             AppUpdateDialog(
                 state = state,
-                onUpdateNow = viewModel::openUpdateDownloadUrl,
+                onUpdateNow = onStartInAppUpdate,
+                onInstallPendingApk = onInstallPendingApk,
                 onDismiss = {
                     viewModel.dismissExplicitUpdateDialog()
                     viewModel.dismissUpdateDialog()

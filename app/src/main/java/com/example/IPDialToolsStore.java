@@ -513,5 +513,95 @@ public final class IPDialToolsStore {
         return c == null ? "" : p(c).getString("last_notified_update_tag", "").trim();
     }
 
+    // ---------------- v4.1 API Mode, Notice Images, Balance History, Tariffs & Updater ----------------
+
+    public static void setRemoteSipApiAccessMode(Context c, String mode) {
+        if (c == null) return;
+        String clean = mode == null ? "private_key" : mode.trim().toLowerCase(Locale.US);
+        if (!"private_key".equals(clean) && !"public_free".equals(clean) && !"locked".equals(clean)) {
+            clean = "private_key";
+        }
+        p(c).edit().putString("remote_sip_api_access_mode", clean).apply();
+    }
+
+    public static String getRemoteSipApiAccessMode(Context c) {
+        if (c == null) return "private_key";
+        String raw = p(c).getString("remote_sip_api_access_mode", "private_key").trim().toLowerCase(Locale.US);
+        if ("public_free".equals(raw) || "locked".equals(raw) || "private_key".equals(raw)) {
+            return raw;
+        }
+        return "private_key";
+    }
+
+    public static void setUserPersonalApiKey(Context c, String apiKey) {
+        if (c == null) return;
+        String clean = apiKey == null ? "" : apiKey.trim().replaceAll("[^a-zA-Z0-9._-]", "");
+        if (clean.length() > 80) clean = clean.substring(0, 80);
+        p(c).edit().putString("user_personal_sip_api_key", clean).apply();
+    }
+
+    public static String getUserPersonalApiKey(Context c) {
+        return c == null ? "" : p(c).getString("user_personal_sip_api_key", "").trim();
+    }
+
+    public static void setMaintenanceImageUrl(Context c, String url) {
+        if (c == null) return;
+        p(c).edit().putString("remote_maintenance_image_url", url == null ? "" : url.trim()).apply();
+    }
+
+    public static String getMaintenanceImageUrl(Context c) {
+        return c == null ? "" : p(c).getString("remote_maintenance_image_url", "").trim();
+    }
+
+    public static void setUpdateImageUrl(Context c, String url) {
+        if (c == null) return;
+        p(c).edit().putString("remote_update_image_url", url == null ? "" : url.trim()).apply();
+    }
+
+    public static String getUpdateImageUrl(Context c) {
+        return c == null ? "" : p(c).getString("remote_update_image_url", "").trim();
+    }
+
+    public static void setCachedBalanceHistoryJson(Context c, String jsonStr) {
+        if (c == null) return;
+        String safe = (jsonStr != null && jsonStr.trim().startsWith("{")) ? jsonStr.trim() : "{}";
+        p(c).edit().putString("cached_balance_history_json", safe).apply();
+    }
+
+    public static JSONObject getCachedBalanceHistoryJson(Context c) {
+        if (c == null) return new JSONObject();
+        try {
+            String raw = p(c).getString("cached_balance_history_json", "{}");
+            return raw.trim().startsWith("{") ? new JSONObject(raw) : new JSONObject();
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    public static void setCachedCallTariffsJson(Context c, String jsonStr) {
+        if (c == null) return;
+        String safe = (jsonStr != null && jsonStr.trim().startsWith("[")) ? jsonStr.trim() : "[]";
+        p(c).edit().putString("cached_call_tariffs_json", safe).apply();
+    }
+
+    public static JSONArray getCachedCallTariffsJson(Context c) {
+        if (c == null) return new JSONArray();
+        try {
+            String raw = p(c).getString("cached_call_tariffs_json", "[]");
+            return raw.trim().startsWith("[") ? new JSONArray(raw) : new JSONArray();
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static void setPendingUpdateApkPath(Context c, String path) {
+        if (c == null) return;
+        p(c).edit().putString("pending_update_apk_path", path == null ? "" : path.trim()).apply();
+    }
+
+    public static String getPendingUpdateApkPath(Context c) {
+        return c == null ? "" : p(c).getString("pending_update_apk_path", "").trim();
+    }
+
     private IPDialToolsStore() {}
 }

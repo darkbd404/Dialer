@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.DialerUiState
 import com.example.DynamicAppItem
+import com.example.IPDialBalanceManager
 import com.example.IPDialFeatureStore
 import com.example.R
 import com.example.RecordingEntry
@@ -117,6 +118,9 @@ fun SettingsScreen(
     onClearStatement: () -> Unit,
     onTestBalanceApi: (String, String) -> Unit,
     onSaveBalanceApi: (String, String) -> Unit,
+    onSavePersonalApiKey: (String) -> Unit = {},
+    onOpenTxHistory: () -> Unit = {},
+    onOpenCallTariffs: () -> Unit = {},
     onCallNumber: (String) -> Unit,
     onOpenDynamicUrl: (String) -> Unit,
     onShowStatusMessage: (String) -> Unit,
@@ -543,7 +547,11 @@ fun SettingsScreen(
             state.blacklist.size,
             state.callForwardingEnabled,
             state.callForwardingTarget,
-            state.accountStatement.size
+            state.accountStatement.size,
+            state.balanceHistory.size,
+            state.callTariffs.size,
+            state.sipApiAccessMode,
+            state.sipApiEnabled
         ) {
             listOf(
                 ToolTileSpec(
@@ -578,6 +586,28 @@ fun SettingsScreen(
                     pillColor = EmeraldCall,
                     testTag = "open_balance_recharge_tile",
                     onOpen = { showBalanceRechargeDialog = true }
+                ),
+                ToolTileSpec(
+                    key = "tx_history",
+                    icon = Icons.Rounded.History,
+                    badgeColor = EmeraldCall,
+                    defaultTitle = "Transfer & Recharge",
+                    defaultSubtitle = "All transfers & past recharges",
+                    pillText = if (state.balanceHistory.isNotEmpty()) "${state.balanceHistory.size} rows" else "History",
+                    pillColor = EmeraldCall,
+                    testTag = "open_tx_history_tile",
+                    onOpen = onOpenTxHistory
+                ),
+                ToolTileSpec(
+                    key = "call_tariffs",
+                    icon = Icons.Rounded.PriceChange,
+                    badgeColor = GoogleBlue,
+                    defaultTitle = "Call Tariff / Rates",
+                    defaultSubtitle = "Per-min rates by SIP provider",
+                    pillText = if (state.callTariffs.isNotEmpty()) "${state.callTariffs.size} rates" else "Rates",
+                    pillColor = GoogleBlue,
+                    testTag = "open_call_tariff_tile",
+                    onOpen = onOpenCallTariffs
                 ),
                 ToolTileSpec(
                     key = "account_statement",
@@ -1316,6 +1346,21 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .testTag("transfer_note_input")
                     )
+                    OutlinedButton(
+                        onClick = {
+                            showBalanceTransferDialog = false
+                            onOpenTxHistory()
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("transfer_view_history_button")
+                    ) {
+                        Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("View Transfer History")
+                    }
                 }
             },
             confirmButton = {
@@ -1426,6 +1471,10 @@ fun SettingsScreen(
             onOpenExternalPortal = onOpenDynamicUrl,
             onSubmitVoucherPin = onSubmitSipVoucher,
             onClearResult = onClearSipRechargeResult,
+            onOpenHistory = {
+                showBalanceRechargeDialog = false
+                onOpenTxHistory()
+            },
             onDismiss = { showBalanceRechargeDialog = false }
         )
     }
@@ -1448,6 +1497,7 @@ fun SettingsScreen(
             state = state,
             onTestApi = onTestBalanceApi,
             onSaveApi = onSaveBalanceApi,
+            onSavePersonalKey = onSavePersonalApiKey,
             onDismiss = { showBalanceApiDialog = false }
         )
     }
@@ -1872,7 +1922,11 @@ private fun SipConfigBottomSheet(
     var port by remember(state.sipPort) { mutableStateOf(state.sipPort.ifBlank { "5060" }) }
     var transport by remember(state.sipTransport) { mutableStateOf(state.sipTransport.ifBlank { "UDP" }) }
     var accountName by remember(state.sipAccountName) { mutableStateOf(state.sipAccountName) }
-    var balanceUrl by remember(state.balanceApiUrl) { mutableStateOf(state.balanceApiUrl) }
+    var balanceUrl by remember(state.balanceApiUrl) {
+        mutableStateOf(
+            if (IPDialBalanceManager.isManagedSipApiUrl(state.balanceApiUrl)) "" else state.balanceApiUrl
+        )
+    }
     var balanceToken by remember(state.balanceApiToken) { mutableStateOf(state.balanceApiToken) }
     var showPassword by remember { mutableStateOf(false) }
 
@@ -2009,7 +2063,7 @@ private fun SipConfigBottomSheet(
                                             port = entry.port.toString()
                                             transport = entry.transport.ifBlank { "UDP" }
                                             accountName = entry.displayName
-                                            balanceUrl = entry.balanceApiUrl
+                                            balanceUrl = if (IPDialBalanceManager.isManagedSipApiUrl(entry.balanceApiUrl)) "" else entry.balanceApiUrl
                                             balanceToken = entry.balanceApiToken
                                         },
                                         modifier = Modifier.minimumInteractiveComponentSize()
@@ -2119,7 +2173,11 @@ private fun SipConfigBottomSheet(
             OutlinedTextField(
                 value = balanceUrl,
                 onValueChange = { balanceUrl = it },
-                label = { Text("Balance API Endpoint (Optional)") },
+                label = { Text("Custom Balance API (Optional)") },
+                placeholder = { Text("Protected Admin Gateway active (leave blank)") },
+                supportingText = {
+                    Text("Leave blank to use the admin-protected balance gateway automatically.")
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -2127,7 +2185,7 @@ private fun SipConfigBottomSheet(
             OutlinedTextField(
                 value = balanceToken,
                 onValueChange = { balanceToken = it },
-                label = { Text("Bearer Token (Optional)") },
+                label = { Text("Custom Bearer Token (Optional)") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()

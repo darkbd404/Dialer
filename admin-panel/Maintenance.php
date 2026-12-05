@@ -9,6 +9,7 @@ $blocking = get_setting($pdo, 'maintenance_blocking', '0') === '1';
 $title = get_setting($pdo, 'maintenance_title', 'App Maintenance');
 $message = get_setting($pdo, 'maintenance_message', 'App maintenance is currently in progress.');
 $eta = get_setting($pdo, 'maintenance_eta', '');
+$imageUrl = sanitize_http_url(get_setting($pdo, 'maintenance_image_url', ''));
 $untilTs = max(0, (int)get_setting($pdo, 'maintenance_until_ts', '0'));
 
 $featureSip = get_setting($pdo, 'feature_sip_enabled', '1') === '1';
@@ -31,7 +32,8 @@ $featureControls = get_feature_controls($pdo);
 $dynamicItems = get_dynamic_items($pdo);
 $balanceApiTemplate = build_effective_balance_api_template($pdo);
 $sipApiEnabled = get_setting($pdo, 'sip_api_enabled', '1') === '1';
-$sipApiRequireKey = get_setting($pdo, 'sip_api_require_key', '0') === '1';
+$sipApiAccessMode = get_sip_api_access_mode($pdo);
+$sipApiRequireKey = ($sipApiAccessMode === 'private_key');
 $sipApiAppKey = trim(get_setting($pdo, 'sip_api_app_key', ''));
 $sipRechargeUrlTemplate = trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge'));
 
@@ -43,6 +45,7 @@ if (wants_json_response()) {
         'title' => $title,
         'message' => $message,
         'eta' => $eta,
+        'image_url' => $imageUrl,
         'until_ts' => $untilTs,
         'feature_sip_enabled' => $featureSip,
         'feature_sim_enabled' => $featureSim,
@@ -62,11 +65,15 @@ if (wants_json_response()) {
         'dynamic_items' => $dynamicItems,
         'sound_presets' => get_sound_presets($pdo, true),
         'ringtone_controls' => get_ringtone_controls($pdo),
+        'call_tariffs' => get_call_tariffs($pdo, true),
         'balance_api_template' => $balanceApiTemplate,
-        'sip_api_enabled' => $sipApiEnabled,
+        'sip_api_enabled' => $sipApiEnabled && $sipApiAccessMode !== 'locked',
+        'sip_api_access_mode' => $sipApiAccessMode,
         'sip_api_require_key' => $sipApiRequireKey,
+        'sip_api_has_key' => $sipApiAppKey !== '',
         'sip_api_app_key' => $sipApiAppKey,
         'sip_recharge_url_template' => $sipRechargeUrlTemplate,
+        'panel_version' => '4.1',
         'updated_at' => time(),
     ]);
 }
@@ -188,6 +195,9 @@ p { margin: 0 0 18px; color: #475569; font-size: 14.5px; line-height: 1.5; }
     </div>
     <span class="pill"><?= $enabled ? ($blocking ? 'MAINTENANCE LOCK ACTIVE' : 'MAINTENANCE IN PROGRESS') : 'ALL SYSTEMS NORMAL' ?></span>
     <h1><?= h($enabled ? $title : 'Salam Caller Online') ?></h1>
+    <?php if ($enabled && $imageUrl !== ''): ?>
+        <img src="<?= h($imageUrl) ?>" alt="Maintenance banner" style="width:100%;max-height:210px;object-fit:cover;border-radius:16px;margin:10px 0 14px;border:1px solid #e2e8f0;">
+    <?php endif; ?>
     <p><?= h($enabled ? $message : 'All calling & messaging services are running smoothly.') ?></p>
     <div class="clock-box">
         <div class="live-date" id="liveClock">Loading time...</div>

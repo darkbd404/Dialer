@@ -43,6 +43,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.AccountStatementEntry
 import com.example.BlacklistEntry
 import com.example.DialerUiState
+import com.example.IPDialBalanceManager
 import com.example.IPDialChatManager
 import com.example.IPDialFeatureStore
 import com.example.LiveChatMessage
@@ -340,6 +341,7 @@ fun SipRechargeSheet(
     onOpenExternalPortal: (String) -> Unit,
     onSubmitVoucherPin: (String) -> Unit,
     onClearResult: () -> Unit,
+    onOpenHistory: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -446,6 +448,15 @@ fun SipRechargeSheet(
                     leadingIcon = { Icon(Icons.Rounded.ConfirmationNumber, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.testTag("recharge_tab_voucher")
                 )
+                if (onOpenHistory != null) {
+                    Spacer(modifier = Modifier.weight(1f))
+                    AssistChip(
+                        onClick = onOpenHistory,
+                        label = { Text("History") },
+                        leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("recharge_open_history_button")
+                    )
+                }
             }
 
             if (selectedTab == 0) {
@@ -630,40 +641,77 @@ fun BalanceApiTesterDialog(
     state: DialerUiState,
     onTestApi: (customUrl: String, token: String) -> Unit,
     onSaveApi: (customUrl: String, token: String) -> Unit,
+    onSavePersonalKey: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val initialSyncedUrl = remember(state.balanceApiUrl, state.balanceApiTemplate, state.sipApiAppKey) {
-        val saved = state.balanceApiUrl.trim()
-        when {
-            saved.isEmpty() -> state.balanceApiTemplate
-            saved.contains("salam864.shop/sip_api", ignoreCase = true) && saved.contains("{domain}") -> state.balanceApiTemplate
-            else -> saved
-        }
+    val context = LocalContext.current
+    var personalKeyInput by remember(state.userPersonalApiKey) {
+        mutableStateOf(state.userPersonalApiKey)
     }
-    var apiUrlInput by remember(initialSyncedUrl) {
-        mutableStateOf(initialSyncedUrl)
+
+    val effectiveKey = remember(state.userPersonalApiKey, state.sipApiAppKey) {
+        state.userPersonalApiKey.trim().ifBlank { state.sipApiAppKey.trim() }
     }
-    var tokenInput by remember(state.balanceApiToken) {
-        mutableStateOf(state.balanceApiToken)
+    val keySourceLabel = when {
+        state.userPersonalApiKey.isNotBlank() -> "Personal Key"
+        state.sipApiAppKey.isNotBlank() -> "Admin Synced Key"
+        else -> "None"
+    }
+    val maskedKey = remember(effectiveKey) {
+        if (effectiveKey.isBlank()) "Not configured" else IPDialBalanceManager.maskApiKey(effectiveKey)
+    }
+    val accessGateBlock = remember(state.sipApiEnabled, state.sipApiAccessMode, effectiveKey) {
+        IPDialBalanceManager.checkManagedAccessGate(
+            state.sipApiEnabled,
+            state.sipApiAccessMode,
+            effectiveKey
+        )
+    }
+    val isPublicFree = state.sipApiEnabled && state.sipApiAccessMode.equals("public_free", ignoreCase = true)
+    val isAuthorized = accessGateBlock.isNullOrBlank()
+
+    val (modeLabel, modeColor) = when {
+        !state.sipApiEnabled || state.sipApiAccessMode.equals("locked", ignoreCase = true) ->
+            "Authorities Unavailable" to CrimsonAlert
+        isPublicFree ->
+            "Public Free" to EmeraldCall
+        effectiveKey.isNotBlank() ->
+            "Protected • Key & Limit" to GoogleBlue
+        else ->
+            "Authorities Unavailable" to CrimsonAlert
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("API to Balance Show") },
+        modifier = Modifier.testTag("balance_api_gateway_dialog"),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.VerifiedUser,
+                    contentDescription = null,
+                    tint = modeColor
+                )
+                Text("Balance API Gateway")
+            }
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Live Balance + Access Mode Card
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = GoogleBlue.copy(alpha = 0.1f)
+                    shape = RoundedCornerShape(16.dp),
+                    color = modeColor.copy(alpha = 0.1f)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -673,16 +721,16 @@ fun BalanceApiTesterDialog(
                             Text(
                                 text = "LIVE SIP BALANCE",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = GoogleBlue
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Surface(
                                 shape = CircleShape,
-                                color = (if (state.sipApiEnabled) EmeraldCall else CrimsonAlert).copy(alpha = 0.14f)
+                                color = modeColor.copy(alpha = 0.16f)
                             ) {
                                 Text(
-                                    text = if (state.sipApiEnabled) "Admin API: ACTIVE" else "Admin API: OFF",
+                                    text = modeLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (state.sipApiEnabled) EmeraldCall else CrimsonAlert,
+                                    color = modeColor,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
@@ -691,21 +739,19 @@ fun BalanceApiTesterDialog(
                             text = if (state.balanceText.isNotBlank()) {
                                 "${state.balanceText} ${state.balanceCurrency}".trim()
                             } else {
-                                "Tap Test API below to fetch live balance"
+                                if (isAuthorized) "Tap Check Live Balance below" else "Authorities Unavailable"
                             },
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            ),
                             color = if (state.balanceText.isNotBlank()) EmeraldCall else MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = "Placeholders: {domain} {user} {port} {pass}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (state.sipApiAppKey.isNotBlank()) {
+                        if (state.sipUsername.isNotBlank() && state.sipServer.isNotBlank()) {
                             Text(
-                                text = "Live Synced Key: ${state.sipApiAppKey}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = GoogleBlue,
+                                text = "Account: ${state.sipUsername}@${state.sipServer}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -713,52 +759,147 @@ fun BalanceApiTesterDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = apiUrlInput,
-                    onValueChange = { apiUrlInput = it },
-                    label = { Text("Balance API Endpoint URL") },
-                    placeholder = { Text(state.balanceApiTemplate) },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("balance_api_url_input")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Read-only masked gateway card (main API URL and full keys stay hidden)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                 ) {
-                    AssistChip(
-                        onClick = { apiUrlInput = state.balanceApiTemplate },
-                        label = { Text("Use Live Admin URL") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                    if (state.sipServer.isNotBlank() && state.sipUsername.isNotBlank()) {
-                        AssistChip(
-                            onClick = {
-                                val resolved = state.balanceApiTemplate
-                                    .replace("{domain}", state.sipServer)
-                                    .replace("{user}", state.sipUsername)
-                                    .replace("{port}", state.sipPort.ifBlank { "5060" })
-                                    .replace("{pass}", state.sipPassword)
-                                apiUrlInput = resolved
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Endpoint: Protected Admin Gateway (Hidden)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Active Key: $maskedKey",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = keySourceLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            text = if (isPublicFree) {
+                                "Administrator has enabled Public Free mode (no API key or limit required)."
+                            } else {
+                                "Managed strictly by Administrator with API key & per-request limit protection."
                             },
-                            label = { Text("Fill SIP Params") },
-                            leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it },
-                    label = { Text("Bearer Token (Optional)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("balance_api_token_input")
-                )
+                // Optional personal API key override issued by Administrator
+                if (!isPublicFree) {
+                    OutlinedTextField(
+                        value = personalKeyInput,
+                        onValueChange = { personalKeyInput = it },
+                        label = { Text("Personal API Key (Optional)") },
+                        placeholder = { Text("Enter admin-issued key if separate") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        trailingIcon = {
+                            if (personalKeyInput.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    personalKeyInput = ""
+                                    onSavePersonalKey("")
+                                }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear personal key")
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("personal_api_key_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSavePersonalKey(personalKeyInput.trim()) },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("save_personal_api_key_button")
+                        ) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save Key")
+                        }
+                        if (state.userPersonalApiKey.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    personalKeyInput = ""
+                                    onSavePersonalKey("")
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("clear_personal_api_key_button")
+                            ) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                }
+
+                if (!isAuthorized && !state.isTestingBalanceApi) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GppBad,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Authorities Unavailable — Access controlled by Administrator.",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
 
                 if (state.isTestingBalanceApi) {
                     Row(
@@ -766,7 +907,7 @@ fun BalanceApiTesterDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Checking live SIP balance API...", style = MaterialTheme.typography.bodySmall)
+                        Text("Checking protected gateway (1 request)...", style = MaterialTheme.typography.bodySmall)
                     }
                 } else if (state.balanceApiTestResult.isNotBlank()) {
                     Surface(
@@ -784,34 +925,23 @@ fun BalanceApiTesterDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = {
+                        if (personalKeyInput.trim() != state.userPersonalApiKey.trim()) {
+                            onSavePersonalKey(personalKeyInput.trim())
+                        }
+                        onTestApi("", "")
+                    },
+                    enabled = !state.isTestingBalanceApi,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("check_balance_api_button")
                 ) {
-                    FilledTonalButton(
-                        onClick = { onTestApi(apiUrlInput, tokenInput) },
-                        enabled = !state.isTestingBalanceApi,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("test_balance_api_button")
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Test API")
-                    }
-                    Button(
-                        onClick = {
-                            onSaveApi(apiUrlInput, tokenInput)
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("save_balance_api_button")
-                    ) {
-                        Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Save")
-                    }
+                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Check Live Balance")
                 }
             }
         },
