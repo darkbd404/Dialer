@@ -491,10 +491,36 @@ public final class IPDialRemoteConfigManager {
         void onNewSipP2pMessages(int count);
     }
 
+    public interface LiveChatUnreadListener {
+        void onAdminChatUpdate(int unreadCount, long latestId, String preview);
+    }
+
+    public static final class P2pSendResult {
+        public final boolean ok;
+        public final boolean recipientInApp;
+        public final boolean recipientOnline;
+        public final String code;
+        public final String error;
+
+        public P2pSendResult(boolean ok, boolean recipientInApp, boolean recipientOnline, String code, String error) {
+            this.ok = ok;
+            this.recipientInApp = recipientInApp;
+            this.recipientOnline = recipientOnline;
+            this.code = code == null ? "" : code;
+            this.error = error == null ? "" : error;
+        }
+    }
+
+    public static volatile boolean isLiveChatVisible = false;
     private static volatile SipP2pListener sipP2pListener = null;
+    private static volatile LiveChatUnreadListener liveChatUnreadListener = null;
 
     public static void setSipP2pListener(SipP2pListener listener) {
         sipP2pListener = listener;
+    }
+
+    public static void setLiveChatUnreadListener(LiveChatUnreadListener listener) {
+        liveChatUnreadListener = listener;
     }
 
     private static final ExecutorService TELEMETRY_EXECUTOR = Executors.newSingleThreadExecutor();
@@ -608,7 +634,42 @@ public final class IPDialRemoteConfigManager {
                     IPDialToolsStore.setRemoteRechargeUrlTemplate(context, resp.optString("sip_recharge_url_template", ""));
                 }
                 if (resp.has("chat_unread_count")) {
-                    IPDialToolsStore.setChatUnreadCount(context, resp.optInt("chat_unread_count", 0));
+                    int prevUnread = IPDialToolsStore.getChatUnreadCount(context);
+                    int nextUnread = Math.max(0, resp.optInt("chat_unread_count", 0));
+                    IPDialToolsStore.setChatUnreadCount(context, nextUnread);
+
+                    long latestChatId = 0L;
+                    String latestPreview = "";
+                    JSONObject latestObj = resp.optJSONObject("latest_admin_chat");
+                    if (latestObj != null) {
+                        latestChatId = latestObj.optLong("id", 0L);
+                        String senderLbl = latestObj.optString("sender_label", "Admin Support").trim();
+                        String msgTxt = latestObj.optString("message_text", "").trim();
+                        String fileNm = latestObj.optString("file_name", "").trim();
+                        latestPreview = !msgTxt.isEmpty()
+                                ? msgTxt
+                                : (!fileNm.isEmpty() ? ("Attachment: " + fileNm) : "New reply from Admin");
+                        long lastNotifiedId = IPDialToolsStore.getLastNotifiedAdminChatId(context);
+                        if (latestChatId > lastNotifiedId) {
+                            IPDialToolsStore.setLastNotifiedAdminChatId(context, latestChatId);
+                            if (!isLiveChatVisible) {
+                                IPDialCallNotificationManager.showAdminChatReplyNotification(
+                                        context, latestChatId, senderLbl, latestPreview
+                                );
+                            }
+                        }
+                    } else if (nextUnread > prevUnread && !isLiveChatVisible) {
+                        // Fallback if older server responds only with chat_unread_count
+                        latestPreview = "Admin replied in Live Support Chat (" + nextUnread + " unread)";
+                        IPDialCallNotificationManager.showAdminChatReplyNotification(
+                                context, System.currentTimeMillis() / 1000L, "Admin Support", latestPreview
+                        );
+                    }
+                    if ((nextUnread != prevUnread || latestChatId > 0L) && liveChatUnreadListener != null) {
+                        try {
+                            liveChatUnreadListener.onAdminChatUpdate(nextUnread, latestChatId, latestPreview);
+                        } catch (Exception ignored) {}
+                    }
                 }
                 if (resp.has("sound_presets")) {
                     JSONArray sp = resp.optJSONArray("sound_presets");
@@ -656,8 +717,8 @@ public final class IPDialRemoteConfigManager {
                     dedupKey,
                     senderSip,
                     resolvedName,
-                    IPDialFeatureStore.CHANNEL_SIP,
-                    "SIP Free Chat",
+                    IPDialFeatureStore.CHANNEL_SIP_P2P,
+                    "SIP Free P2P",
                     "Incoming",
                     text,
                     "Delivered"
@@ -673,17 +734,19 @@ public final class IPDialRemoteConfigManager {
         return addedCount;
     }
 
-    public static boolean sendSipP2pMessage(Context context, String recipientSip, String messageText, String senderName) {
+    public static P2pSendResult sendSipP2pMessageDetailed(Context context, String recipientSip, String messageText, String senderName) {
         if (context == null || recipientSip == null || recipientSip.trim().isEmpty()
                 || messageText == null || messageText.trim().isEmpty()) {
-            return false;
+            return new P2pSendResult(false, false, false, "missing_fields", "Recipient SIP ID and message are required.");
         }
         try {
             String mySip = formatSipAccount(context);
             if (mySip.isEmpty()) {
                 mySip = IPDialFeatureStore.getSipUser(context);
             }
-            if (mySip.isEmpty()) return false;
+            if (mySip.isEmpty()) {
+                return new P2pSendResult(false, false, false, "no_sender_sip", "Sign in to your SIP account first.");
+            }
             JSONObject payload = buildDeviceTelemetryBase(context, "send_sip_p2p");
             payload.put("sender_sip", mySip);
             payload.put("sender_display", (senderName == null || senderName.trim().isEmpty())
@@ -693,12 +756,22 @@ public final class IPDialRemoteConfigManager {
             String respText = postJson(API_URL, payload);
             if (respText != null && respText.trim().startsWith("{")) {
                 JSONObject obj = new JSONObject(respText);
-                return obj.optBoolean("ok", false);
+                boolean ok = obj.optBoolean("ok", false);
+                boolean inApp = obj.optBoolean("recipient_in_app", ok);
+                boolean online = obj.optBoolean("recipient_online", false);
+                String code = obj.optString("code", ok ? "sent" : "error").trim();
+                String err = obj.optString("error", "").trim();
+                return new P2pSendResult(ok, inApp, online, code, err);
             }
         } catch (Exception e) {
-            Log.w(TAG, "sendSipP2pMessage failed: " + e.getMessage());
+            Log.w(TAG, "sendSipP2pMessageDetailed failed: " + e.getMessage());
+            return new P2pSendResult(false, false, false, "network_error", "Network error. Check internet connection.");
         }
-        return false;
+        return new P2pSendResult(false, false, false, "network_error", "Could not reach Salam Caller P2P server.");
+    }
+
+    public static boolean sendSipP2pMessage(Context context, String recipientSip, String messageText, String senderName) {
+        return sendSipP2pMessageDetailed(context, recipientSip, messageText, senderName).ok;
     }
 
     public static int fetchSipP2pMessages(Context context) {

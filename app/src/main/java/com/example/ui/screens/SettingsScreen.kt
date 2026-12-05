@@ -119,7 +119,9 @@ fun SettingsScreen(
     onSaveBalanceApi: (String, String) -> Unit,
     onCallNumber: (String) -> Unit,
     onOpenDynamicUrl: (String) -> Unit,
-    onShowStatusMessage: (String) -> Unit
+    onShowStatusMessage: (String) -> Unit,
+    onOpenSoundSettings: () -> Unit = {},
+    onConsumeOpenLiveChat: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showSipAccountSheet by remember { mutableStateOf(false) }
@@ -137,6 +139,13 @@ fun SettingsScreen(
     var showStatementSheet by remember { mutableStateOf(false) }
     var showLiveChatSheet by remember { mutableStateOf(false) }
     var noticeDialogData by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(state.openLiveChatRequested) {
+        if (state.openLiveChatRequested) {
+            showLiveChatSheet = true
+            onConsumeOpenLiveChat()
+        }
+    }
 
     fun featureCtrl(key: String): RemoteFeatureControl? = state.featureControls[key]
     fun isFeatureEnabled(key: String): Boolean = featureCtrl(key)?.enabled ?: true
@@ -806,6 +815,38 @@ fun SettingsScreen(
                             }
                         },
                         modifier = mod.testTag("tile_dialpad_tones")
+                    )
+                }
+            }
+            if (isFeatureEnabled("sound_settings")) {
+                add { mod ->
+                    val featMaint = isFeatureMaint("sound_settings")
+                    val ctrl = state.ringtoneControls
+                    val isMaint = featMaint || ctrl.maintenanceMode
+                    val isLocked = ctrl.adminLocked
+                    val activeRing = state.selectedRingtone.title.ifBlank { "Default" }
+                    val activeNotif = state.selectedNotification.title.ifBlank { "Default" }
+                    SettingsGridTile(
+                        icon = Icons.Rounded.NotificationsActive,
+                        badgeColor = if (isMaint) AmberSim2 else if (isLocked) CobaltPrimary else EmeraldCall,
+                        title = resolveTitle("sound_settings", "Ringtones & Sounds"),
+                        subtitle = resolveSubtitle("sound_settings", "$activeRing • $activeNotif"),
+                        pillText = when {
+                            isMaint -> "Maint"
+                            isLocked -> "Admin Set"
+                            else -> "Customize"
+                        },
+                        pillColor = when {
+                            isMaint -> AmberSim2
+                            isLocked -> CobaltPrimary
+                            else -> EmeraldCall
+                        },
+                        modifier = mod.testTag("tile_sound_settings"),
+                        onClick = {
+                            launchFeature("sound_settings", "Ringtones & Sounds") {
+                                onOpenSoundSettings()
+                            }
+                        }
                     )
                 }
             }

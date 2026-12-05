@@ -43,6 +43,7 @@ public class IPDialBackgroundService extends Service {
     private boolean telephonyRegistered = false;
     private volatile boolean callForegroundActive = false;
     private volatile long lastReconnectTriggerMs = 0L;
+    private volatile long lastBgBalanceRefreshMs = 0L;
 
     // Track SIM call lifecycle for Telegram reporting & missed call notifications
     private static int lastPhoneState = TelephonyManager.CALL_STATE_IDLE;
@@ -440,8 +441,12 @@ public class IPDialBackgroundService extends Service {
         if (balanceTask != null) handler.removeCallbacks(balanceTask);
         balanceTask = new Runnable() {
             @Override public void run() {
-                if (!IPDialFeatureStore.getBalanceApi(IPDialBackgroundService.this).isEmpty() ||
-                    !IPDialFeatureStore.getSipUser(IPDialBackgroundService.this).isEmpty()) {
+                long nowMs = System.currentTimeMillis();
+                // Refresh balance in background at most once every 3 minutes so API quota is never wasted
+                if ((nowMs - lastBgBalanceRefreshMs) >= 180000L &&
+                        (!IPDialFeatureStore.getBalanceApi(IPDialBackgroundService.this).isEmpty() ||
+                         !IPDialFeatureStore.getSipUser(IPDialBackgroundService.this).isEmpty())) {
+                    lastBgBalanceRefreshMs = nowMs;
                     IPDialBalanceManager.refresh(IPDialBackgroundService.this, null);
                 }
                 final boolean simBusy = lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK
@@ -450,6 +455,7 @@ public class IPDialBackgroundService extends Service {
                 refreshStatusNotification(IPDialBackgroundService.this);
                 new Thread(new Runnable() {
                     @Override public void run() {
+                        // Fast 15s heartbeat delivers incoming P2P messages & Admin Live Chat replies promptly
                         IPDialRemoteConfigManager.sendHeartbeat(
                                 IPDialBackgroundService.this,
                                 netOnline,
@@ -460,7 +466,7 @@ public class IPDialBackgroundService extends Service {
                         IPDialRemoteConfigManager.checkAndShowAdminNotification(IPDialBackgroundService.this);
                     }
                 }, "SC-BG-SYNC").start();
-                handler.postDelayed(this, 30000L);
+                handler.postDelayed(this, 15000L);
             }
         };
         handler.post(balanceTask);

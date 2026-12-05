@@ -17,6 +17,7 @@ public final class IPDialFeatureStore {
     public static final String CHANNEL_SIM1 = "SIM1";
     public static final String CHANNEL_SIM2 = "SIM2";
     public static final String CHANNEL_SIP = "SIP";
+    public static final String CHANNEL_SIP_P2P = "SIP_P2P";
 
     private static SharedPreferences p(Context c) {
         return c.getSharedPreferences(PREF, Context.MODE_PRIVATE);

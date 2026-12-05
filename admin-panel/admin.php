@@ -582,6 +582,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $appKey = preg_replace('/[^a-zA-Z0-9._-]/', '', substr(trim((string)($_POST['sip_api_app_key'] ?? '')), 0, 64));
             $balTpl = trim((string)($_POST['balance_api_template'] ?? ''));
 
+            // If Require Key is ON and no app key entered, auto-pick the first enabled key if present
+            $autoPicked = false;
+            if ($requireKey === '1' && $appKey === '') {
+                $firstEnabled = (string)($pdo->query('SELECT api_key FROM sip_api_keys WHERE is_enabled = 1 ORDER BY id DESC LIMIT 1')->fetchColumn() ?: '');
+                if ($firstEnabled !== '') {
+                    $appKey = $firstEnabled;
+                    $autoPicked = true;
+                }
+            }
+
+            // Guarantee the Live App Master Key also exists & is enabled inside sip_api_keys (prevents invalid_api_key 403!)
+            if ($appKey !== '') {
+                try {
+                    $chkStmt = $pdo->prepare('SELECT id FROM sip_api_keys WHERE api_key = ? LIMIT 1');
+                    $chkStmt->execute([$appKey]);
+                    $existingKeyId = (int)($chkStmt->fetchColumn() ?: 0);
+                    if ($existingKeyId === 0) {
+                        $pdo->prepare('INSERT OR IGNORE INTO sip_api_keys (label, api_key, is_enabled, request_limit, used_count, last_used_at, created_at) VALUES (?, ?, 1, 0, 0, 0, ?)')
+                            ->execute(['Live App Master Key', $appKey, time()]);
+                    } else {
+                        $pdo->prepare('UPDATE sip_api_keys SET is_enabled = 1 WHERE id = ?')->execute([$existingKeyId]);
+                    }
+                } catch (Throwable $ignored) {}
+            }
+
             set_setting($pdo, 'sip_api_enabled', $apiEnabled);
             set_setting($pdo, 'sip_api_require_key', $requireKey);
             set_setting($pdo, 'sip_api_global_limit', (string)$globalLimit);
@@ -592,7 +617,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!empty($_POST['reset_global_used'])) {
                 set_setting($pdo, 'sip_api_global_used', '0');
             }
-            $flash = 'Balance API master controls saved & synced live to all apps!';
+            if ($requireKey === '1' && $appKey === '') {
+                $flash = 'Saved — সতর্কতা: API Key চালু আছে কিন্তু কোনো Key সেট করা নেই! নিচে একটি নতুন API Key তৈরি করে "Use in App" চাপুন।';
+                $flashType = 'err';
+            } elseif ($autoPicked) {
+                $flash = "Balance API সেভ হয়েছে! স্বয়ংক্রিয়ভাবে চালু থাকা Key ({$appKey}) ইউজার অ্যাপে সিঙ্ক করা হয়েছে।";
+            } else {
+                $flash = 'Balance API master controls saved & key synced live to all apps! (সফলভাবে সেভ হয়েছে)';
+            }
         } elseif ($act === 'save_api_key') {
             $keyId = max(0, (int)($_POST['key_id'] ?? 0));
             $label = substr(trim((string)($_POST['key_label'] ?? 'App Client')), 0, 80) ?: 'App Client';
@@ -664,9 +696,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } elseif ($act === 'set_app_sync_key') {
             $syncKey = preg_replace('/[^a-zA-Z0-9._-]/', '', substr(trim((string)($_POST['sync_api_key'] ?? '')), 0, 64));
+            if ($syncKey !== '') {
+                try {
+                    $chk = $pdo->prepare('SELECT id FROM sip_api_keys WHERE api_key = ? LIMIT 1');
+                    $chk->execute([$syncKey]);
+                    if ((int)($chk->fetchColumn() ?: 0) > 0) {
+                        $pdo->prepare('UPDATE sip_api_keys SET is_enabled = 1 WHERE api_key = ?')->execute([$syncKey]);
+                    } else {
+                        $pdo->prepare('INSERT OR IGNORE INTO sip_api_keys (label, api_key, is_enabled, request_limit, used_count, last_used_at, created_at) VALUES (?, ?, 1, 0, 0, 0, ?)')
+                            ->execute(['Live App Master Key', $syncKey, time()]);
+                    }
+                } catch (Throwable $ignored) {}
+            }
             set_setting($pdo, 'sip_api_app_key', $syncKey);
             $flash = $syncKey !== ''
-                ? "Live App Balance API Key synced ({$syncKey}) — user apps update automatically!"
+                ? "Live App Balance API Key synced & enabled ({$syncKey}) — সব ইউজার অ্যাপে অটোমেটিক আপডেট হবে!"
                 : 'Cleared live App Sync Key.';
         } elseif ($act === 'clean_duplicate_devices') {
             $allRaw = $pdo->query('SELECT * FROM devices ORDER BY last_seen_at DESC, device_serial DESC')->fetchAll();
@@ -2317,6 +2361,105 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
 @media (max-width: 460px) {
     .form-2col, .form-3col { grid-template-columns: 1fr; }
 }
+/* Bangla (বাংলা) Guide & Inline Item Descriptions */
+.bn-font, .bn-note, .bn-hint, .bn-guide-panel {
+    font-family: 'Hind Siliguri', 'Noto Sans Bengali', 'SolaimanLipi', system-ui, -apple-system, sans-serif;
+}
+.bn-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: linear-gradient(135deg, #f0f9ff 0%, #f8fafc 100%);
+    border: 1px solid #bae6fd;
+    border-left: 4px solid var(--blue, #0b57d0);
+    border-radius: 14px;
+    padding: 11px 14px;
+    margin: -2px 0 14px;
+    font-size: 13px;
+    line-height: 1.55;
+    color: #1e293b;
+}
+.bn-note.bn-emerald { background: linear-gradient(135deg, #ecfdf5 0%, #f8fafc 100%); border-color: #a7f3d0; border-left-color: var(--emerald, #10b981); }
+.bn-note.bn-amber   { background: linear-gradient(135deg, #fffbeb 0%, #f8fafc 100%); border-color: #fde68a; border-left-color: var(--amber, #f59e0b); }
+.bn-note.bn-indigo  { background: linear-gradient(135deg, #eef2ff 0%, #f8fafc 100%); border-color: #c7d2fe; border-left-color: var(--indigo, #6366f1); }
+.bn-note.bn-cyan    { background: linear-gradient(135deg, #ecfeff 0%, #f8fafc 100%); border-color: #a5f3fc; border-left-color: var(--cyan, #0891b2); }
+.bn-note-badge {
+    flex: 0 0 auto;
+    font-size: 11px;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(11, 87, 208, 0.12);
+    color: #0b57d0;
+    margin-top: 2px;
+    white-space: nowrap;
+}
+.bn-note.bn-emerald .bn-note-badge { background: rgba(16, 185, 129, 0.14); color: #047857; }
+.bn-note.bn-amber   .bn-note-badge { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+.bn-note.bn-indigo  .bn-note-badge { background: rgba(99, 102, 241, 0.14); color: #4338ca; }
+.bn-note.bn-cyan    .bn-note-badge { background: rgba(8, 145, 178, 0.14); color: #0e7490; }
+.bn-note b, .bn-note strong { color: #0f172a; }
+.bn-hint {
+    font-size: 11.5px;
+    line-height: 1.48;
+    color: #475569;
+    margin: -6px 0 11px 2px;
+    padding: 4px 8px;
+    border-left: 2.5px solid #cbd5e1;
+    background: rgba(241, 245, 249, 0.65);
+    border-radius: 0 8px 8px 0;
+}
+.bn-guide-panel {
+    background: #ffffff;
+    border: 1px solid #bfdbfe;
+    border-radius: 20px;
+    padding: 16px;
+    margin: 0 0 16px;
+    box-shadow: 0 8px 24px rgba(11, 87, 208, 0.08);
+}
+.bn-guide-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #e2e8f0;
+}
+.bn-guide-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 10px;
+}
+.bn-guide-item {
+    text-align: left;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 11px 13px;
+    cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    color: #0f172a;
+}
+.bn-guide-item:hover {
+    transform: translateY(-1px);
+    border-color: var(--blue, #0b57d0);
+    background: #eff6ff;
+}
+.bn-guide-item strong {
+    display: block;
+    font-size: 13px;
+    font-weight: 800;
+    color: #0b57d0;
+    margin-bottom: 3px;
+}
+.bn-guide-item span {
+    display: block;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #334155;
+}
 </style>
 </head>
 <body>
@@ -2743,8 +2886,80 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                             <?= icon_svg('bell', 14) ?> <span id="homeNewDevText"><?= $newDevicesCount ?> New Device<?= $newDevicesCount > 1 ? 's' : '' ?></span>
                         </button>
                     <?php endif; ?>
+                    <button type="button" class="btn btn-sm bn-font" style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d; font-weight:800;" onclick="var p=document.getElementById('bnMasterGuidePanel'); p.classList.toggle('hidden');">
+                        📖 বাংলা গাইড (কোনটার কী কাজ)
+                    </button>
                     <button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.2); color:#fff; border:1px solid rgba(255,255,255,0.35);" onclick="selectModule('notifications')">
                         <?= icon_svg('megaphone', 14) ?> Edit Admin Message
+                    </button>
+                </div>
+            </div>
+
+            <!-- Interactive Collapsible Bangla Guide Explaining Every Admin Panel Module -->
+            <div id="bnMasterGuidePanel" class="bn-guide-panel hidden">
+                <div class="bn-guide-head">
+                    <div>
+                        <strong style="font-size:15px; color:#0f172a;">📖 অ্যাডমিন কন্ট্রোল প্যানেল — সম্পূর্ণ বাংলা গাইড</strong>
+                        <div style="font-size:12px; color:#475569;">যেকোনো কার্ডে ট্যাপ করলে সরাসরি সেই মেনুটি ওপেন হবে। প্রতিটি সেকশনের ভেতরেও বিস্তারিত বাংলা নির্দেশনা দেওয়া আছে।</div>
+                    </div>
+                    <button type="button" class="btn btn-sm" style="background:#e2e8f0; color:#0f172a;" onclick="document.getElementById('bnMasterGuidePanel').classList.add('hidden');">বন্ধ করুন ✕</button>
+                </div>
+                <div class="bn-guide-grid">
+                    <button type="button" class="bn-guide-item" onclick="selectModule('daily')">
+                        <strong>১. Daily Devices (দৈনিক ডিভাইস ও লগইন)</strong>
+                        <span>আজ বা যেকোনো তারিখে কতজন নতুন ইউজার অ্যাপ ইনস্টল করেছে, কখন ওপেন করেছে এবং কে নতুন এসেছে তা তারিখ অনুযায়ী দেখুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('sip_accounts')">
+                        <strong>২. SIP Account Logins (SIP অ্যাকাউন্ট তালিকা)</strong>
+                        <span>ইউজারদের সেভ করা সব SIP ইউজারনেম, সার্ভার ডোমেইন, পোর্ট ও ব্যালেন্স কার্ড আকারে এক জায়গায় দেখুন ও সার্চ করুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('permissions')">
+                        <strong>৩. App Permissions (অ্যাপ পারমিশন স্ট্যাটাস)</strong>
+                        <span>কোন ইউজার কল, কন্টাক্ট, মাইক্রোফোন, নোটিফিকেশন ও ব্যাটারি অপ্টিমাইজেশন পারমিশন চালু করেছে বা দেয়নি তা চেক করুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('devices')">
+                        <strong>৪. Live Devices (লাইভ ডিভাইস মনিটর)</strong>
+                        <span>এখন কোন কোন ফোন অনলাইন/অফলাইন বা কলে আছে দেখুন। প্রয়োজনে কোনো ডিভাইস ব্লক/আনব্লক বা ডুপ্লিকেট ক্লিন করুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('controls')">
+                        <strong>৫. Maintenance &amp; App Update (মেইনটেন্যান্স ও আপডেট)</strong>
+                        <span>অ্যাপ সাময়িক বন্ধ/নোটিশ দেখান অথবা নতুন APK আপডেট দিন। আপডেট দিলে ইউজার অ্যাপের উপরের আইকন ও স্ট্যাটাস বারে নন-ডিস্টার্বিং নোটিফিকেশন যাবে।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('notifications')">
+                        <strong>৬. Admin Message &amp; Bell (ঘোষণা / নোটিফিকেশন)</strong>
+                        <span>সব ইউজারের ফোনে একসাথে নোটিফিকেশন বেল ও স্ট্যাটাস বারে জরুরি মেসেজ/লিংক পাঠান এবং কতজন দেখেছে তার হিসাব দেখুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('features')">
+                        <strong>৭. Remote App Feature Controls (ফিচার অন/অফ)</strong>
+                        <span>এক ক্লিকে সব ইউজার অ্যাপ থেকে SIP কল, SIM কল, মেসেজিং, ফোর্স রেকর্ডিং বা নির্দিষ্ট ট্যাব চালু/বন্ধ ও নাম পরিবর্তন করুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('dynamic')">
+                        <strong>৮. Dynamic OTA App Items (নতুন মেনু/বাটন যোগ)</strong>
+                        <span>অ্যাপ আপডেট না করেই ইউজার অ্যাপের ভেতরে নতুন বাটন, ওয়েব লিংক, রিচার্জ বা সাপোর্ট আইটেম সরাসরি যোগ বা মুছে ফেলুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('livechat')">
+                        <strong>৯. Live Support Chat (লাইভ চ্যাট সাপোর্ট)</strong>
+                        <span>যেকোনো ইউজারের সাথে প্রাইভেট মেসেজ ও ফাইল আদান-প্রদান করুন। অ্যাডমিন রিপ্লাই দিলেই ইউজারের ফোনের স্ট্যাটাস বারে সাউন্ডসহ নোটিফিকেশন যাবে।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('reports')">
+                        <strong>১০. Telegram Report Counters (টেলিগ্রাম রিপোর্ট)</strong>
+                        <span>cPanel স্টোরেজ খরচ না করেই কতগুলো কল, লগইন ও ডিভাইস রিপোর্ট আপনার টেলিগ্রাম বটে গেছে তার সিরিয়াল ও সংখ্যা দেখুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('relay')">
+                        <strong>১১. Telegram Bot &amp; Security (বট ও পাসওয়ার্ড)</strong>
+                        <span>টেলিগ্রাম বট টোকেন, চ্যাট আইডি সেট করুন এবং অ্যাডমিন প্যানেলের লগইন পাসওয়ার্ড পরিবর্তন করুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('api_manager')">
+                        <strong>১২. Balance API Keys &amp; Limits (API কী ও লিমিট)</strong>
+                        <span>SIP ব্যালেন্স API চালু/বন্ধ, গ্লোবাল লিমিট, আলাদা API Key তৈরি ও লাইভ অ্যাপে সিঙ্ক করুন। এখন ১টি চেক = ঠিক ১টি লিমিট কাটবে।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('sound_manager')">
+                        <strong>১৩. Sounds &amp; Ringtones (রিংটোন ও নোটিফিকেশন টোন)</strong>
+                        <span>ইনকামিং কল রিংটোন ও P2P/চ্যাট নোটিফিকেশন সাউন্ড যোগ করুন, ডিফল্ট সেট করুন অথবা ইউজারদের জন্য সাউন্ড পরিবর্তন লক করুন।</span>
+                    </button>
+                    <button type="button" class="bn-guide-item" onclick="selectModule('developer')">
+                        <strong>১৪. Developer &amp; About (ডেভেলপার ও যোগাযোগ)</strong>
+                        <span>ইউজার অ্যাপের "About Developer" অংশে মোবাইল নম্বর, আইপি কল, ইমেইল, ফেসবুক ও টেলিগ্রাম লিংক চালু/বন্ধ করুন।</span>
                     </button>
                 </div>
             </div>
@@ -2962,6 +3177,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <?php endif; ?>
                 </div>
             </div>
+            <div class="bn-note">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>দৈনিক ডিভাইস ও লগইন টাইমলাইন:</strong> এখানে প্রতিদিনের নতুন অ্যাপ ইনস্টল ও অ্যাক্টিভ ইউজারদের তালিকা তারিখ অনুযায়ী দেখা যায়। <b>Today / Yesterday / New Installs</b> বাটন দিয়ে দ্রুত ফিল্টার করুন এবং নতুন ডিভাইস দেখা হয়ে গেলে <b>Mark New Seen</b> চাপুন।</div>
+            </div>
 
             <div class="card" style="margin-bottom:14px; padding:14px;">
                 <div class="filter-bar">
@@ -3116,6 +3335,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span>SIP Account Logins Card View</span>
                     <span class="pill pill-cyan"><?= count($sipAccountCards) ?> Accounts</span>
                 </h2>
+            </div>
+            <div class="bn-note bn-cyan">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>SIP অ্যাকাউন্ট লগইন কার্ড:</strong> ইউজাররা অ্যাপের ভেতরে যেসব SIP অ্যাকাউন্ট (ইউজারনেম, সার্ভার ডোমেইন, পোর্ট ও ব্যালেন্স) যুক্ত করেছে তা এখানে সুন্দর কার্ড আকারে দেখতে পারবেন। <b>Free SIP P2P মেসেজ</b> শুধু এই তালিকাভুক্ত Salam Caller অ্যাপ ইউজারদের মধ্যেই কাজ করে।</div>
             </div>
 
             <?php
@@ -3277,6 +3500,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span class="pill pill-green"><?= $totalDevices ?> Devices</span>
                 </h2>
             </div>
+            <div class="bn-note bn-emerald">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>অ্যাপ পারমিশন ও সেটআপ স্ট্যাটাস:</strong> কোনো ইউজারের কল, সাউন্ড বা নোটিফিকেশন না আসলে এখানে দেখুন তার ফোনে <b>Notification, Microphone, Phone, Contacts</b> ও <b>Battery Unrestricted</b> পারমিশন চালু আছে কি না।</div>
+            </div>
 
             <div class="card" style="margin-bottom:14px; padding:14px;">
                 <div class="filter-bar">
@@ -3404,6 +3631,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         <button type="button" id="devViewTableBtn" class="seg-btn" onclick="setSectionView('devices', 'table')"><?= icon_svg('list', 13) ?> Table</button>
                     </div>
                 </div>
+            </div>
+            <div class="bn-note bn-emerald">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>লাইভ ডিভাইস মনিটর:</strong> এই মুহূর্তে কারা <b>Online / Offline</b>, কারা <b>SIP লগইন</b> করেছে এবং কে <b>কল-এ (In Call)</b> আছে তা রিয়েল-টাইমে দেখুন। যেকোনো ডিভাইস কার্ড থেকে ইউজারকে <b>Block/Unblock</b>, <b>Live Chat</b> ওপেন বা <b>Clean Duplicates</b> দিয়ে ডুপ্লিকেট রেকর্ড মুছতে পারবেন।</div>
             </div>
 
             <?php if (empty($devices)): ?>
@@ -3697,6 +3928,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span>Maintenance &amp; App Update Control</span>
                 </h2>
             </div>
+            <div class="bn-note bn-amber">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>মেইনটেন্যান্স ও অ্যাপ আপডেট:</strong> বাম পাশের <b>Maintenance Control</b> চালু করলে ইউজার অ্যাপে সতর্কতা ব্যানার দেখাবে (<em>Lock App Screen</em> অন করলে পুরো অ্যাপ সাময়িক লক হবে)। ডান পাশের <b>App Update Control</b> চালু করে নতুন <b>Version Code</b> ও <b>APK ডাউনলোড লিংক</b> দিলে ইউজার অ্যাপে বিরক্তিকর ফুল-স্ক্রিন পপআপের বদলে <b>উপরের বারে আপডেট আইকন ও স্ট্যাটাস বারে নোটিফিকেশন</b> দেখাবে — যার ইচ্ছা সে ট্যাপ করে আপডেট দিবে।</div>
+            </div>
 
             <div class="grid-2">
                 <!-- Maintenance Control Card -->
@@ -3840,6 +4075,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span class="pill pill-blue"><?= count($notifHistoryRows) ?> Messages</span>
                 </h2>
             </div>
+            <div class="bn-note">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>অ্যাডমিন মেসেজ ও নোটিফিকেশন বেল:</strong> এখান থেকে সব ইউজারের ফোনে একসাথে ঘোষণা/নোটিশ পাঠান। মেসেজটি ইউজারের ফোনের <b>স্ট্যাটাস বারে সাউন্ডসহ নোটিফিকেশন</b> হিসেবে এবং অ্যাপের উপরের <b>বেল (Bell) আইকনে</b> জমা হবে। চাইলে ক্লিকেবল ওয়েব/টেলিগ্রাম লিংকও যোগ করতে পারবেন।</div>
+            </div>
 
             <div class="grid-2">
                 <!-- Composer Card -->
@@ -3978,6 +4217,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span class="icon-badge icon-badge-sm" style="--c: var(--indigo);"><?= icon_svg('sliders', 16) ?></span>
                     <span>Remote App Feature Controls (All Devices)</span>
                 </h2>
+            </div>
+            <div class="bn-note bn-indigo">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>রিমোট অ্যাপ ফিচার কন্ট্রোল:</strong> কোনো আপডেট ছাড়াই এখান থেকে সব ইউজারের অ্যাপের নির্দিষ্ট ফিচার <b>চালু/বন্ধ (ON/OFF)</b>, <b>Maintenance মোড</b> অথবা <b>টাইটেল/সাবটাইটেল পরিবর্তন</b> করতে পারবেন (যেমন: SIP কল, SIM কল, P2P মেসেজিং, অটো কল রেকর্ডিং, ব্যালেন্স শো ইত্যাদি)।</div>
             </div>
 
             <div class="card">
@@ -4194,6 +4437,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span class="pill pill-green"><?= count($dynamicItemsList) ?> Items</span>
                 </h2>
             </div>
+            <div class="bn-note bn-emerald">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>ডাইনামিক OTA অ্যাপ আইটেম:</strong> প্লে-স্টোর বা নতুন APK ছাড়াই ইউজার অ্যাপের সেটিংস বা হোমে নতুন মেনু, রিচার্জ লিংক, হোয়াটসঅ্যাপ/টেলিগ্রাম সাপোর্ট বাটন বা কাস্টম নোটিশ কার্ড এখান থেকে সরাসরি যোগ করুন।</div>
+            </div>
 
             <div class="grid-2">
                 <div class="card" id="dynItemFormCard">
@@ -4393,6 +4640,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span id="liveChatUnreadPill" class="pill pill-red <?= $totalUnreadChat > 0 ? '' : 'hidden' ?>"><?= $totalUnreadChat ?> Unread</span>
                 </h2>
             </div>
+            <div class="bn-note bn-emerald">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>লাইভ সাপোর্ট চ্যাট (প্রাইভেট মেসেঞ্জার):</strong> বাম পাশ থেকে ইউজার সিলেক্ট করে সরাসরি মেসেজ বা ছবি/ফাইল পাঠান। <b>আপনি রিপ্লাই দেওয়ার সাথে সাথেই ইউজারের ফোনের স্ট্যাটাস বারে সাউন্ড ও ভাইব্রেশনসহ নোটিফিকেশন যাবে</b> — ইউজার নোটিফিকেশনে ট্যাপ করলেই সরাসরি এই চ্যাট খুলে যাবে।</div>
+            </div>
 
             <div class="messenger-wrap">
                 <div class="chat-sidebar">
@@ -4523,6 +4774,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     </form>
                 </div>
             </div>
+            <div class="bn-note">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>টেলিগ্রাম ইনস্ট্যান্ট রিপোর্ট কাউন্টার:</strong> আপনার cPanel হোস্টিংয়ে কোনো বড় ফাইল জমা না রেখেই কল ও ডিভাইস লগ সরাসরি টেলিগ্রাম বটে পাঠানো হয়। এখানে মোট কতগুলো রিপোর্ট পাঠানো হয়েছে তার হিসাব ও সিরিয়াল দেখা যায়; চাইলে <b>Reset Counters</b> দিয়ে ০ থেকে শুরু করতে পারবেন।</div>
+            </div>
 
             <div class="kpi-grid">
                 <div class="kpi-tile">
@@ -4599,6 +4854,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span>Telegram Bot Relay &amp; Admin Security</span>
                 </h2>
             </div>
+            <div class="bn-note">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>টেলিগ্রাম বট রিলে ও অ্যাডমিন সিকিউরিটি:</strong> এখানে আপনার <b>Telegram Bot Token</b> ও <b>Chat ID</b> বসালে নতুন ডিভাইস, লাইভ চ্যাট মেসেজ ও কল রিপোর্ট সাথে সাথে টেলিগ্রামে যাবে। নিচে থেকে অ্যাডমিন প্যানেলের <b>পাসওয়ার্ড পরিবর্তন</b> করতে পারবেন।</div>
+            </div>
 
             <div class="grid-2">
                 <div class="card">
@@ -4666,6 +4925,13 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span class="pill <?= $sipApiEnabled ? 'pill-green' : 'pill-red' ?>"><?= $sipApiEnabled ? 'API ON' : 'API OFF' ?></span>
                 </h2>
             </div>
+            <div class="bn-note bn-cyan">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>SIP ব্যালেন্স API কী ও লিমিট কন্ট্রোল (আপডেটেড):</strong>
+                    এখন থেকে <b>১ বার ব্যালেন্স চেক = ঠিক ১টি লিমিট কাটবে</b> (ডাবল রিকোয়েস্ট, ব্রাউজার প্রিফেচ ও ৩ সেকেন্ডের ভেতর একই রিকোয়েস্ট অটো-ব্লক করা আছে)।
+                    <b>API Key ব্যবহারের নিয়ম:</b> নিচে যেকোনো Key লিখে Save করলে তা স্বয়ংক্রিয়ভাবে ডাটাবেজে যুক্ত ও চালু (Active) হয়ে সব ইউজার অ্যাপে সিঙ্ক হয়ে যাবে — তাই Key সেট করলে আর API বন্ধ বা <code>invalid_api_key</code> দেখাবে না।
+                </div>
+            </div>
 
             <div class="grid-2">
                 <!-- Master API Controls -->
@@ -4694,6 +4960,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                             </span>
                             <input type="checkbox" name="sip_api_enabled" value="1" <?= $sipApiEnabled ? 'checked' : '' ?>>
                         </label>
+                        <div class="bn-hint">চালু (ON) রাখলে ব্যালেন্স API কাজ করবে। বন্ধ (OFF) করলে কোনো অ্যাপ বা ব্রাউজার থেকে ব্যালেন্স চেক করা যাবে না।</div>
 
                         <label class="switch-tile">
                             <span style="display:flex; align-items:center; gap:9px;">
@@ -4702,24 +4969,28 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                             </span>
                             <input type="checkbox" name="sip_api_require_key" value="1" <?= $sipApiRequireKey ? 'checked' : '' ?>>
                         </label>
+                        <div class="bn-hint"><b>OFF:</b> Key ছাড়াও সবাই Global Limit পর্যন্ত ব্যবহার করতে পারবে। <b>ON:</b> শুধু বৈধ API Key থাকলেই কাজ করবে (Key ফাঁকা থাকলে চালু থাকা Key অটো সিঙ্ক হবে)।</div>
 
                         <label>Global Request Limit (0 = Unlimited, or 1 to 10,00,000 [10 Lakh])</label>
                         <input type="number" id="globalApiLimitInput" name="sip_api_global_limit" min="0" max="1000000" value="<?= (int)$sipApiGlobalLimit ?>">
                         <div class="preset-row">
                             <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='0'">Unlimited</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='10'">10</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='50'">50</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='100'">100</button>
                             <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='1000'">1,000</button>
                             <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='10000'">10,000</button>
                             <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='100000'">1 Lakh</button>
-                            <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='500000'">5 Lakh</button>
                             <button type="button" class="preset-btn" onclick="document.getElementById('globalApiLimitInput').value='1000000'">10 Lakh</button>
                         </div>
+                        <div class="bn-hint">সব ইউজার মিলিয়ে সর্বোচ্চ কতবার API কল করা যাবে। <b>0 দিলে Unlimited</b>। যেমন <b>10</b> দিলে ঠিক ১০ বার চেক করা যাবে (প্রতি রিকোয়েস্টে ১টি করে কমবে)।</div>
 
                         <?php
                             $gPct = ($sipApiGlobalLimit > 0) ? min(100, (int)round(($sipApiGlobalUsed / $sipApiGlobalLimit) * 100)) : 0;
                         ?>
                         <div style="background:var(--surface-soft); border:1px solid var(--border); border-radius:14px; padding:10px 12px; margin-bottom:12px;">
                             <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:700;">
-                                <span>Global Requests Used</span>
+                                <span>Global Requests Used (ব্যবহৃত সংখ্যা)</span>
                                 <span class="mono"><?= number_format($sipApiGlobalUsed) ?> / <?= $sipApiGlobalLimit > 0 ? number_format($sipApiGlobalLimit) : '∞' ?></span>
                             </div>
                             <?php if ($sipApiGlobalLimit > 0): ?>
@@ -4727,15 +4998,17 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                             <?php endif; ?>
                             <label style="display:flex; align-items:center; gap:7px; margin:6px 0 0; font-size:11.5px; cursor:pointer;">
                                 <input type="checkbox" name="reset_global_used" value="1" style="width:auto; margin:0;">
-                                <span>Reset global counter back to 0 on save</span>
+                                <span>Reset global counter back to 0 on save (সেভ করলে ০ হবে)</span>
                             </label>
                         </div>
 
                         <label>Live User App API Key (Auto-synced to Android "API to Balance Show")</label>
                         <input type="text" name="sip_api_app_key" value="<?= h($sipApiAppKey) ?>" placeholder="Optional key synced to all user apps (e.g. sk_live_...)" class="mono">
+                        <div class="bn-hint">এখানে যে Key লিখবেন তা <b>অটোমেটিক ডাটাবেজে অ্যাক্টিভ হয়ে</b> সব ইউজার অ্যাপে যুক্ত হয়ে যাবে। পুরোনো Key থাকলে সেটিও অটো রিপ্লেস হবে।</div>
 
                         <label>Live Balance API URL Template</label>
                         <input type="text" name="balance_api_template" value="<?= h($balanceApiTemplate) ?>" class="mono">
+                        <div class="bn-hint">ইউজার অ্যাপ যে লিংকে ব্যালেন্স চেক করবে। <code>{domain}</code>, <code>{user}</code>, <code>{port}</code>, <code>{pass}</code> পরিবর্তন করবেন না; Key শেষে অটোমেটিক যুক্ত হবে।</div>
                         <div style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:12px; padding:9px 11px; margin-bottom:12px; font-size:11.5px;">
                             <div style="font-weight:800; color:var(--blue); margin-bottom:3px;">Active App Endpoint Preview:</div>
                             <div class="mono" style="color:var(--text);"><?= h($effectiveBalanceApiTemplate) ?></div>
@@ -4764,28 +5037,32 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
 
                         <label>Client / App Name *</label>
                         <input type="text" name="key_label" placeholder="e.g. Salam Caller App Key / Reseller VIP" required>
+                        <div class="bn-hint">ক্লায়েন্ট বা অ্যাপের চেনার মতো একটি নাম লিখুন (যেমন: <em>Main App Key</em> বা রিসেলারের নাম)।</div>
 
                         <label>API Key (Leave blank to auto-generate securely)</label>
                         <input type="text" name="api_key" placeholder="Auto-generated sk_live_..." class="mono">
+                        <div class="bn-hint">নিজের মতো Key দিতে পারেন অথবা ফাঁকা রাখলে সিস্টেম নিজে নিরাপদ <code>sk_live_...</code> Key তৈরি করে দিবে।</div>
 
                         <label>Request Limit (0 = Unlimited, or 1 to 10,00,000)</label>
                         <input type="number" id="newKeyLimitInput" name="request_limit" min="0" max="1000000" value="10000">
                         <div class="preset-row">
                             <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='0'">Unlimited</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='10'">10</button>
+                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='50'">50</button>
                             <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='500'">500</button>
                             <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='5000'">5,000</button>
                             <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='100000'">1 Lakh</button>
-                            <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='500000'">5 Lakh</button>
                             <button type="button" class="preset-btn" onclick="document.getElementById('newKeyLimitInput').value='1000000'">10 Lakh</button>
                         </div>
+                        <div class="bn-hint">শুধু এই Key-এর জন্য আলাদা লিমিট। ব্রাউজার বা অন্য অ্যাপ থেকে কল করতে URL-এর শেষে <code>:key:YOUR_KEY</code> বা <code>&amp;key=YOUR_KEY</code> অথবা <code>X-Api-Key</code> হেডার দিন।</div>
 
                         <label class="switch-tile">
-                            <span>Key Active Immediately</span>
+                            <span>Key Active Immediately (তৈরির সাথে সাথে চালু)</span>
                             <input type="checkbox" name="is_enabled" value="1" checked>
                         </label>
 
                         <label class="switch-tile">
-                            <span>Sync This Key Live to User Apps</span>
+                            <span>Sync This Key Live to User Apps (অ্যাপে অটো বসাও)</span>
                             <input type="checkbox" name="assign_to_app" value="1">
                         </label>
 
@@ -4901,6 +5178,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         <?= !empty($ringtoneControls['maintenance_mode']) ? 'MAINTENANCE ON' : count($soundPresetsList) . ' Sounds Live' ?>
                     </span>
                 </h2>
+            </div>
+            <div class="bn-note bn-amber">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>নোটিফিকেশন ও রিংটোন সাউন্ড ম্যানেজার:</strong> এখান থেকে ইউজার অ্যাপের <b>কল রিংটোন</b> এবং <b>P2P মেসেজ / লাইভ চ্যাট নোটিফিকেশন টোন</b> নিয়ন্ত্রণ করুন। নতুন বিল্ট-ইন টোন বা সরাসরি MP3/WAV লিংক যোগ করতে পারবেন। <b>Admin Lock</b> অন করলে ইউজাররা নিজেরা সাউন্ড পরিবর্তন করতে পারবে না।</div>
             </div>
 
             <div class="grid-2">
@@ -5106,6 +5387,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                     <span class="icon-badge icon-badge-sm" style="--c: var(--cobalt);"><?= icon_svg('user', 16) ?></span>
                     <span>Developer &amp; About</span>
                 </h2>
+            </div>
+            <div class="bn-note">
+                <span class="bn-note-badge">বাংলা বিবরণ</span>
+                <div><strong>ডেভেলপার ও যোগাযোগ সেকশন:</strong> ইউজার অ্যাপের সেটিংসের ভেতরে থাকা <b>About Developer</b> কার্ডে মোবাইল কল, আইপি কল, ইমেইল, জিমেইল, ফেসবুক, মেসেঞ্জার ও টেলিগ্রাম বাটনগুলোর কোনটি দেখাবে আর কোনটি লুকানো থাকবে তা এখান থেকে চালু/বন্ধ করুন।</div>
             </div>
 
             <div class="card">

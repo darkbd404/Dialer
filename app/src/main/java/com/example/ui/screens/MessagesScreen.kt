@@ -19,9 +19,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,8 +59,17 @@ fun MessagesScreen(
     onRefreshBalance: () -> Unit,
     onOpenSipSettings: () -> Unit,
     onRequestSmsPermission: () -> Unit,
-    onShowStatusMessage: (String) -> Unit = {}
+    onShowStatusMessage: (String) -> Unit = {},
+    onStartP2pChat: () -> Unit = { onOpenConversation("") },
+    onRefreshP2pMessages: () -> Unit = {},
+    onStartP2pPolling: () -> Unit = {},
+    onStopP2pPolling: () -> Unit = {}
 ) {
+    DisposableEffect(Unit) {
+        onStartP2pPolling()
+        onDispose { onStopP2pPolling() }
+    }
+
     val composeEnabled = state.remoteMessagingEnabled && state.isFeatureEnabled("messages_compose")
     val composeMaint = state.isFeatureMaint("messages_compose")
     val activePeer = state.activeMessagePeer
@@ -72,6 +84,7 @@ fun MessagesScreen(
             onDeleteThread = onDeleteConversation,
             onCallNumber = onCallNumber,
             onRefreshBalance = onRefreshBalance,
+            onRefreshP2p = onRefreshP2pMessages,
             onRequestSmsPermission = onRequestSmsPermission
         )
         return
@@ -123,7 +136,7 @@ fun MessagesScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = state.featureSubtitle("tab_messages", "Send via SIM 1, SIM 2, or SIP Balance"),
+                    text = state.featureSubtitle("tab_messages", "Free SIP P2P Chat, SIP, or SIM SMS"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -208,14 +221,145 @@ fun MessagesScreen(
                 }
                 IconButton(
                     onClick = {
-                        if (state.sipUsername.isBlank()) onOpenSipSettings() else onRefreshBalance()
-                    }
+                        if (state.sipUsername.isBlank()) {
+                            onOpenSipSettings()
+                        } else {
+                            onRefreshBalance()
+                            onRefreshP2pMessages()
+                        }
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("messages_refresh_p2p_btn")
                 ) {
                     Icon(
                         imageVector = if (state.sipUsername.isBlank()) Icons.Rounded.Settings else Icons.Rounded.Refresh,
-                        contentDescription = "Sync SIP Balance",
+                        contentDescription = "Sync SIP Balance & P2P Messages",
                         tint = MaterialTheme.colorScheme.primary
                     )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Free SIP-to-SIP App-to-App P2P Messaging Banner
+        val clipboardManager = LocalClipboardManager.current
+        val mySipHandle = remember(state.sipUsername, state.sipServer) {
+            if (state.sipUsername.isBlank()) ""
+            else if (state.sipServer.isNotBlank() && !state.sipUsername.contains("@")) {
+                "${state.sipUsername}@${state.sipServer}"
+            } else {
+                state.sipUsername
+            }
+        }
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, EmeraldCall.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                .testTag("free_sip_p2p_card"),
+            shape = RoundedCornerShape(20.dp),
+            color = EmeraldCall.copy(alpha = 0.08f)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(EmeraldCall.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Forum,
+                        contentDescription = null,
+                        tint = EmeraldCall,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Free SIP P2P Chat",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = EmeraldCall.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = "FREE",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = EmeraldCall,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (mySipHandle.isNotBlank()) {
+                            "Your ID: ${state.sipUsername} • Salam Caller app users only"
+                        } else {
+                            "Sign in to SIP • Works only between Salam Caller app users"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (mySipHandle.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(mySipHandle))
+                            onShowStatusMessage("Copied SIP ID: $mySipHandle")
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("copy_sip_p2p_id_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy SIP ID",
+                            tint = EmeraldCall,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (composeEnabled) {
+                    Button(
+                        onClick = {
+                            if (composeMaint) {
+                                onShowStatusMessage(
+                                    state.featureMaintenanceMessage("messages_compose", "Free P2P Chat")
+                                )
+                            } else if (mySipHandle.isBlank()) {
+                                onOpenSipSettings()
+                            } else {
+                                onStartP2pChat()
+                            }
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldCall),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("new_p2p_chat_button")
+                    ) {
+                        Text(
+                            text = if (mySipHandle.isBlank()) "Setup" else "Chat",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
             }
         }
@@ -452,6 +596,7 @@ private fun MessageThreadView(
     onDeleteThread: (String) -> Unit,
     onCallNumber: (String) -> Unit,
     onRefreshBalance: () -> Unit,
+    onRefreshP2p: () -> Unit,
     onRequestSmsPermission: () -> Unit
 ) {
     var recipient by remember(initialPeer) { mutableStateOf(initialPeer) }
@@ -516,7 +661,7 @@ private fun MessageThreadView(
                     OutlinedTextField(
                         value = recipient,
                         onValueChange = { recipient = it },
-                        placeholder = { Text("Enter number or SIP ID") },
+                        placeholder = { Text("SIP ID (e.g. 1002) or number") },
                         singleLine = true,
                         shape = CircleShape,
                         trailingIcon = {
@@ -545,6 +690,16 @@ private fun MessageThreadView(
                                 maxLines = 1
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = onRefreshP2p,
+                        modifier = Modifier.testTag("thread_sync_p2p_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Sync,
+                            contentDescription = "Sync incoming P2P messages",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                     IconButton(onClick = { onCallNumber(cleanPeer) }) {
                         Icon(Icons.Rounded.Call, contentDescription = "Call $cleanPeer", tint = EmeraldCall)
@@ -589,6 +744,7 @@ private fun MessageThreadView(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
                     ) {
+                        val isP2pMsg = msg.channel.equals(IPDialFeatureStore.CHANNEL_SIP_P2P, ignoreCase = true)
                         Surface(
                             shape = RoundedCornerShape(
                                 topStart = 20.dp,
@@ -596,8 +752,11 @@ private fun MessageThreadView(
                                 bottomStart = if (isOutgoing) 20.dp else 4.dp,
                                 bottomEnd = if (isOutgoing) 4.dp else 20.dp
                             ),
-                            color = if (isOutgoing) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surface,
+                            color = when {
+                                isOutgoing && isP2pMsg -> EmeraldCall
+                                isOutgoing -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.surface
+                            },
                             modifier = Modifier.widthIn(max = 300.dp)
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -660,11 +819,39 @@ private fun MessageThreadView(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Channel strip (SIM 1 / SIM 2 / SIP with live balance)
+                    // Channel strip (Free SIP P2P / SIM 1 / SIM 2 / SIP with live balance)
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        item {
+                            val isP2pSelected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIP_P2P
+                            FilterChip(
+                                selected = isP2pSelected,
+                                onClick = { onSelectChannel(IPDialFeatureStore.CHANNEL_SIP_P2P) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Forum,
+                                        contentDescription = null,
+                                        tint = if (isP2pSelected) EmeraldCall else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "Free SIP (P2P)",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = EmeraldCall.copy(alpha = 0.16f),
+                                    selectedLabelColor = EmeraldCall
+                                ),
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("msg_channel_sip_p2p")
+                            )
+                        }
                         item {
                             FilterChip(
                                 selected = state.messageChannel == IPDialFeatureStore.CHANNEL_SIM1,
@@ -706,7 +893,31 @@ private fun MessageThreadView(
                         }
                     }
 
-                    if (state.messageChannel != IPDialFeatureStore.CHANNEL_SIP && !state.hasSmsPermission) {
+                    if (state.messageChannel == IPDialFeatureStore.CHANNEL_SIP_P2P) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(EmeraldCall.copy(alpha = 0.10f))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = EmeraldCall,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Salam Caller app-to-app only • Instant sound & status-bar alert",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldCall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else if (state.messageChannel != IPDialFeatureStore.CHANNEL_SIP && !state.hasSmsPermission) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -742,6 +953,7 @@ private fun MessageThreadView(
                                 val chName = when (state.messageChannel) {
                                     IPDialFeatureStore.CHANNEL_SIM1 -> sim1Label
                                     IPDialFeatureStore.CHANNEL_SIM2 -> sim2Label
+                                    IPDialFeatureStore.CHANNEL_SIP_P2P -> "Free SIP P2P"
                                     else -> "SIP"
                                 }
                                 Text("Message via $chName...")

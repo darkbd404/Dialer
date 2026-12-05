@@ -439,6 +439,23 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
     $unreadStmt = $pdo->prepare("SELECT COUNT(*) FROM live_chat_messages WHERE device_id = ? AND sender_role = 'admin' AND is_read_by_user = 0");
     $unreadStmt->execute([$deviceId]);
     $chatUnread = (int)$unreadStmt->fetchColumn();
+    $latestAdminChat = null;
+    if ($chatUnread > 0) {
+        try {
+            $lcStmt = $pdo->prepare("SELECT id, sender_label, message_text, file_name, created_at FROM live_chat_messages WHERE device_id = ? AND sender_role = 'admin' AND is_read_by_user = 0 ORDER BY id DESC LIMIT 1");
+            $lcStmt->execute([$deviceId]);
+            $lcRow = $lcStmt->fetch();
+            if (is_array($lcRow)) {
+                $latestAdminChat = [
+                    'id' => (int)$lcRow['id'],
+                    'sender_label' => (string)(trim((string)($lcRow['sender_label'] ?? '')) !== '' ? $lcRow['sender_label'] : 'Admin Support'),
+                    'message_text' => (string)($lcRow['message_text'] ?? ''),
+                    'file_name' => (string)($lcRow['file_name'] ?? ''),
+                    'created_at' => (int)($lcRow['created_at'] ?? $now),
+                ];
+            }
+        } catch (Throwable $ignored) {}
+    }
 
     $incomingP2p = [];
     try {
@@ -497,6 +514,7 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'sip_api_enabled' => get_setting($pdo, 'sip_api_enabled', '1') === '1',
         'sip_api_require_key' => get_setting($pdo, 'sip_api_require_key', '0') === '1',
         'sip_api_app_key' => trim(get_setting($pdo, 'sip_api_app_key', '')),
+        'sip_recharge_url_template' => trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge')),
         'update_available' => get_setting($pdo, 'update_enabled', '0') === '1' && trim(get_setting($pdo, 'update_download_url', '')) !== '',
         'update_force' => get_setting($pdo, 'update_force', '0') === '1',
         'update_version_code' => (int)get_setting($pdo, 'update_version_code', '4'),
@@ -505,6 +523,7 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'update_title' => get_setting($pdo, 'update_title', 'New Update Available'),
         'update_message' => get_setting($pdo, 'update_message', 'A new version of Salam Caller is ready.'),
         'chat_unread_count' => $chatUnread,
+        'latest_admin_chat' => $latestAdminChat,
         'incoming_sip_messages' => $incomingP2p,
         'tg_bot_token' => $tgToken,
         'tg_chat_id' => $tgChat,
@@ -973,12 +992,80 @@ if ($action === 'send_sip_p2p') {
     $senderDisp = substr(trim((string)($input['sender_display'] ?? $input['sip_display_name'] ?? '')), 0, 80);
     $recSip = strtolower(substr(trim((string)($input['recipient_sip'] ?? $input['to'] ?? '')), 0, 140));
     $recSip = preg_replace('/^sips?:/i', '', $recSip);
+    $recSip = trim((string)$recSip);
     $msgText = substr(trim((string)($input['message_text'] ?? $input['body'] ?? '')), 0, 2000);
     if ($senderSip === '' || $recSip === '' || $msgText === '') {
-        json_response(['ok' => false, 'error' => 'Sender SIP, recipient SIP and message text are required'], 400);
+        json_response(['ok' => false, 'code' => 'missing_fields', 'error' => 'Sender SIP, recipient SIP and message text are required'], 400);
     }
 
-    $recUserOnly = strpos($recSip, '@') !== false ? explode('@', $recSip, 2)[0] : $recSip;
+    $recUserOnly = strpos($recSip, '@') !== false ? trim(explode('@', $recSip, 2)[0]) : $recSip;
+    $recDomainOnly = strpos($recSip, '@') !== false ? trim(explode('@', $recSip, 2)[1]) : '';
+    $recDigits = preg_replace('/[^0-9a-zA-Z._-]/', '', $recUserOnly) ?? $recUserOnly;
+
+    // App-to-app only: verify recipient actually uses Salam Caller app (devices or device_sip_accounts)
+    $recipientFound = false;
+    $recipientOnline = false;
+    $onlineCutoff = $now - ONLINE_TIMEOUT_SECONDS;
+    try {
+        $devCheck = $pdo->prepare("
+            SELECT device_id, last_seen_at, is_online
+            FROM devices
+            WHERE (
+                lower(trim(sip_username)) = ?
+                OR lower(trim(sip_username)) = ?
+                OR lower(trim(sip_username)) LIKE ?
+                OR (sip_server <> '' AND lower(trim(sip_username) || '@' || trim(sip_server)) = ?)
+            )
+            ORDER BY last_seen_at DESC
+            LIMIT 5
+        ");
+        $devCheck->execute([$recSip, $recUserOnly, $recUserOnly . '@%', $recSip]);
+        $matchedDevs = $devCheck->fetchAll();
+        foreach ($matchedDevs as $md) {
+            if ($recDomainOnly !== '' && strpos((string)$recSip, '@') !== false) {
+                $recipientFound = true;
+            } else {
+                $recipientFound = true;
+            }
+            if ((int)($md['last_seen_at'] ?? 0) >= $onlineCutoff) {
+                $recipientOnline = true;
+            }
+        }
+
+        if (!$recipientFound) {
+            $accCheck = $pdo->prepare("
+                SELECT a.device_id, d.last_seen_at
+                FROM device_sip_accounts a
+                LEFT JOIN devices d ON d.device_id = a.device_id
+                WHERE (
+                    lower(trim(a.username)) = ?
+                    OR lower(trim(a.username)) = ?
+                    OR lower(trim(a.username)) = ?
+                    OR (a.domain <> '' AND lower(trim(a.username) || '@' || trim(a.domain)) = ?)
+                )
+                ORDER BY COALESCE(d.last_seen_at, a.updated_at) DESC
+                LIMIT 5
+            ");
+            $accCheck->execute([$recSip, $recUserOnly, $recDigits, $recSip]);
+            $matchedAccs = $accCheck->fetchAll();
+            foreach ($matchedAccs as $ma) {
+                $recipientFound = true;
+                if ((int)($ma['last_seen_at'] ?? 0) >= $onlineCutoff) {
+                    $recipientOnline = true;
+                }
+            }
+        }
+    } catch (Throwable $ignored) {}
+
+    if (!$recipientFound) {
+        json_response([
+            'ok' => false,
+            'code' => 'not_app_user',
+            'recipient_in_app' => false,
+            'error' => 'এই SIP ID এখনো Salam Caller অ্যাপে রেজিস্টার্ড নয়। Free P2P মেসেজ শুধু Salam Caller অ্যাপ ইউজারদের মধ্যেই কাজ করে।',
+        ], 200);
+    }
+
     $ins = $pdo->prepare('INSERT INTO sip_p2p_messages (sender_sip, sender_display, sender_device_id, recipient_sip, message_text, is_delivered, delivered_at, created_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?)');
     $ins->execute([$senderSip, $senderDisp !== '' ? $senderDisp : $senderSip, $deviceId, $recSip, $msgText, $now]);
     $newId = (int)$pdo->lastInsertId();
@@ -988,6 +1075,8 @@ if ($action === 'send_sip_p2p') {
         'id' => $newId,
         'recipient_sip' => $recSip,
         'recipient_user' => $recUserOnly,
+        'recipient_in_app' => true,
+        'recipient_online' => $recipientOnline,
         'created_at' => $now,
     ]);
 }

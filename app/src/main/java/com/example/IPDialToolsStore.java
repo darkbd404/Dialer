@@ -317,6 +317,18 @@ public final class IPDialToolsStore {
         return c == null ? 0 : Math.max(0, p(c).getInt("chat_unread_count", 0));
     }
 
+    public static void setLastNotifiedAdminChatId(Context c, long msgId) {
+        if (c == null || msgId <= 0L) return;
+        long cur = getLastNotifiedAdminChatId(c);
+        if (msgId > cur) {
+            p(c).edit().putLong("last_notified_admin_chat_id", msgId).apply();
+        }
+    }
+
+    public static long getLastNotifiedAdminChatId(Context c) {
+        return c == null ? 0L : Math.max(0L, p(c).getLong("last_notified_admin_chat_id", 0L));
+    }
+
     public static synchronized void setCachedChatMessagesJson(Context c, String jsonStr) {
         if (c == null) return;
         String safe = (jsonStr != null && jsonStr.trim().startsWith("[")) ? jsonStr.trim() : "[]";
@@ -490,6 +502,15 @@ public final class IPDialToolsStore {
         } catch (Exception e) {
             return true;
         }
+    }
+
+    public static void setLastNotifiedUpdateTag(Context c, String tag) {
+        if (c == null) return;
+        p(c).edit().putString("last_notified_update_tag", tag == null ? "" : tag.trim()).apply();
+    }
+
+    public static String getLastNotifiedUpdateTag(Context c) {
+        return c == null ? "" : p(c).getString("last_notified_update_tag", "").trim();
     }
 
     private IPDialToolsStore() {}

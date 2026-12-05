@@ -821,11 +821,11 @@ fun AppUpdateDialog(
 ) {
     AlertDialog(
         onDismissRequest = {
-            if (!state.updateForce && !state.isDownloadingUpdate) onDismiss()
+            if (!state.isDownloadingUpdate) onDismiss()
         },
         properties = DialogProperties(
-            dismissOnBackPress = !state.updateForce && !state.isDownloadingUpdate,
-            dismissOnClickOutside = !state.updateForce && !state.isDownloadingUpdate
+            dismissOnBackPress = !state.isDownloadingUpdate,
+            dismissOnClickOutside = !state.isDownloadingUpdate
         ),
         modifier = Modifier.testTag("update_dialog"),
         icon = {
@@ -953,7 +953,7 @@ fun AppUpdateDialog(
                 )
             }
         },
-        dismissButton = if (!state.updateForce && !state.isDownloadingUpdate) {
+        dismissButton = if (!state.isDownloadingUpdate) {
             {
                 TextButton(
                     onClick = onDismiss,
@@ -971,7 +971,8 @@ fun TopAppNotificationHeader(
     state: DialerUiState,
     currentTabTitle: String,
     onOpenInbox: () -> Unit,
-    onRefreshStatus: () -> Unit
+    onRefreshStatus: () -> Unit,
+    onOpenUpdate: () -> Unit = onOpenInbox
 ) {
     val bellVisible = state.isFeatureEnabled("notification_bell")
     val bellMaint = state.isFeatureMaint("notification_bell")
@@ -1040,25 +1041,43 @@ fun TopAppNotificationHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (state.updateAvailable && bellVisible) {
+                if (state.updateAvailable) {
+                    val pulseTransition = rememberInfiniteTransition(label = "top_update_pulse")
+                    val dotScale by pulseTransition.animateFloat(
+                        initialValue = 0.8f,
+                        targetValue = 1.25f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "update_dot_scale"
+                    )
                     Surface(
+                        onClick = onOpenUpdate,
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenInbox)
+                            .minimumInteractiveComponentSize()
+                            .border(1.dp, EmeraldCall.copy(alpha = 0.35f), CircleShape)
                             .testTag("top_update_pill"),
                         shape = CircleShape,
-                        color = EmeraldCall.copy(alpha = 0.16f)
+                        color = EmeraldCall.copy(alpha = 0.14f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .scale(dotScale)
+                                    .clip(CircleShape)
+                                    .background(EmeraldCall)
+                            )
                             Icon(
                                 imageVector = Icons.Rounded.SystemUpdate,
-                                contentDescription = null,
+                                contentDescription = "App update available",
                                 tint = EmeraldCall,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = if (state.updateVersionName.isNotBlank()) "v${state.updateVersionName}" else "Update",

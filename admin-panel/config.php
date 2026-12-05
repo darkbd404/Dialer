@@ -817,19 +817,29 @@ function build_effective_balance_api_template(PDO $pdo): string
         $tpl = 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}';
     }
     $appKey = trim(get_setting($pdo, 'sip_api_app_key', ''));
+    $isManaged = stripos($tpl, 'salam864.shop/sip_api') !== false;
     if ($appKey === '') {
+        if ($isManaged) {
+            $tpl = preg_replace('/:(?:key|api_key):[^:&]*/i', '', $tpl) ?? $tpl;
+            $tpl = preg_replace('/([?&])(?:key|api_key)=[^&]*&?/i', '$1', $tpl) ?? $tpl;
+            $tpl = rtrim($tpl, '?&:');
+        }
         return $tpl;
     }
+    $encKey = rawurlencode($appKey);
     if (strpos($tpl, '{key}') !== false) {
-        return str_replace('{key}', rawurlencode($appKey), $tpl);
+        return str_replace('{key}', $encKey, $tpl);
     }
-    if (preg_match('/(?:[?&:]key[=:])/i', $tpl)) {
-        return $tpl;
+    if (preg_match('/:(?:key|api_key):/i', $tpl)) {
+        return preg_replace('/(:(?:key|api_key):)[^:&]*/i', '${1}' . $encKey, $tpl, 1) ?? $tpl;
+    }
+    if (preg_match('/[?&](?:key|api_key)=/i', $tpl)) {
+        return preg_replace('/([?&](?:key|api_key)=)[^&]*/i', '${1}' . $encKey, $tpl, 1) ?? $tpl;
     }
     if (strpos($tpl, '?domain:') !== false || strpos($tpl, ':{pass}') !== false || strpos($tpl, ':pass:') !== false) {
-        return rtrim($tpl, ':') . ':key:' . rawurlencode($appKey);
+        return rtrim($tpl, ':') . ':key:' . $encKey;
     }
-    return $tpl . (strpos($tpl, '?') !== false ? '&' : '?') . 'key=' . rawurlencode($appKey);
+    return $tpl . (strpos($tpl, '?') !== false ? '&' : '?') . 'key=' . $encKey;
 }
 
 function compute_device_exact_signature(array $dRow): string

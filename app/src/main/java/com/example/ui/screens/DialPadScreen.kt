@@ -716,6 +716,8 @@ fun ChannelChipSmall(channel: String, simSlots: List<SimDisplayInfo> = emptyList
             (simSlots.getOrNull(0)?.displayTitle ?: "SIM 1") to CobaltPrimary
         channel.contains("SIM2", ignoreCase = true) || channel.contains("SIM 2", ignoreCase = true) ->
             (simSlots.getOrNull(1)?.displayTitle ?: "SIM 2") to AmberSim2
+        channel.contains("P2P", ignoreCase = true) ->
+            "Free P2P" to EmeraldCall
         else ->
             "SIP" to CyanSip
     }
@@ -737,6 +739,7 @@ fun ChannelChipSmall(channel: String, simSlots: List<SimDisplayInfo> = emptyList
 fun channelLabel(code: String, simSlots: List<SimDisplayInfo> = emptyList()): String = when (code) {
     IPDialFeatureStore.CHANNEL_SIM1 -> simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
     IPDialFeatureStore.CHANNEL_SIM2 -> simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
+    IPDialFeatureStore.CHANNEL_SIP_P2P -> "Free P2P"
     IPDialFeatureStore.CHANNEL_SIP -> "SIP"
     else -> "Ask"
 }

@@ -1,8 +1,11 @@
 package com.example
 
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -73,6 +76,7 @@ import com.example.ui.screens.InCallOverlay
 import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SoundSettingsSheet
 import com.example.ui.theme.SalamCallerTheme
 
 class MainActivity : ComponentActivity() {
@@ -123,6 +127,82 @@ class MainActivity : ComponentActivity() {
             } catch (_: Exception) {}
         }
         viewModel.onDriveFolderPicked(treeUri)
+    }
+
+    private var pendingSystemSoundKind: String = "ringtone"
+
+    private val ringtonePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val kind = pendingSystemSoundKind
+        if (res.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val data = res.data
+        val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+        }
+        if (pickedUri == null) {
+            viewModel.selectSilentSound(kind)
+        } else {
+            val title = try {
+                RingtoneManager.getRingtone(this, pickedUri)?.getTitle(this)?.takeIf { it.isNotBlank() }
+            } catch (_: Exception) {
+                null
+            } ?: "Phone Sound"
+            viewModel.selectSystemSound(kind, pickedUri, title)
+        }
+    }
+
+    private val audioDocumentPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val kind = pendingSystemSoundKind
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+            val title = try {
+                RingtoneManager.getRingtone(this, uri)?.getTitle(this)?.takeIf { it.isNotBlank() }
+            } catch (_: Exception) {
+                null
+            } ?: (uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')?.ifBlank { null } ?: "Custom Audio")
+            viewModel.selectSystemSound(kind, uri, title)
+        }
+    }
+
+    private fun launchSystemSoundPicker(kind: String) {
+        pendingSystemSoundKind = kind
+        val isNotif = kind.equals("notification", ignoreCase = true)
+        val currentSel = if (isNotif) viewModel.uiState.value.selectedNotification else viewModel.uiState.value.selectedRingtone
+        val existingUri = currentSel.systemUri.takeIf { it.isNotBlank() }?.let {
+            try { Uri.parse(it) } catch (_: Exception) { null }
+        } ?: RingtoneManager.getDefaultUri(
+            if (isNotif) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_RINGTONE
+        )
+        val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_TYPE,
+                if (isNotif) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_RINGTONE
+            )
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_TITLE,
+                if (isNotif) "Choose Notification Tone" else "Choose Call Ringtone"
+            )
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+        }
+        try {
+            ringtonePickerLauncher.launch(pickerIntent)
+        } catch (_: Exception) {
+            try {
+                audioDocumentPickerLauncher.launch(arrayOf("audio/*"))
+            } catch (e: Exception) {
+                viewModel.showStatusMessage("Sound picker unavailable on this device")
+            }
+        }
     }
 
     private val saveToDrivePickerLauncher = registerForActivityResult(
@@ -258,6 +338,9 @@ class MainActivity : ComponentActivity() {
                         } catch (e: Exception) {
                             viewModel.showStatusMessage("Unable to share recording: ${e.message}")
                         }
+                    },
+                    onPickSystemSound = { kind ->
+                        launchSystemSoundPicker(kind)
                     }
                 )
             }
@@ -286,6 +369,16 @@ class MainActivity : ComponentActivity() {
         val openTab = intent.getIntExtra("open_tab", -1)
         if (openTab in 0..4) {
             viewModel.selectTab(openTab)
+        }
+        val peerExtra = intent.getStringExtra("peer_number")?.trim()
+        if (!peerExtra.isNullOrEmpty()) {
+            viewModel.openConversationWith(peerExtra, IPDialFeatureStore.CHANNEL_SIP_P2P)
+        }
+        if (intent.getBooleanExtra("open_update_dialog", false)) {
+            viewModel.openExplicitUpdateDialog()
+        }
+        if (intent.getBooleanExtra("open_live_chat", false)) {
+            viewModel.requestOpenLiveChat()
         }
         val data: Uri? = intent.data
         if (data != null && "tel".equals(data.scheme, ignoreCase = true)) {
@@ -327,7 +420,8 @@ private fun SalamCallerApp(
     onBackupRecordingToDrive: (RecordingEntry) -> Unit,
     onBackupAllRecordingsToDrive: () -> Unit,
     onSaveRecordingViaDrivePicker: (RecordingEntry) -> Unit,
-    onExportRecording: (RecordingEntry) -> Unit
+    onExportRecording: (RecordingEntry) -> Unit,
+    onPickSystemSound: (String) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -423,7 +517,8 @@ private fun SalamCallerApp(
                     state = state,
                     currentTabTitle = activeTabTitle,
                     onOpenInbox = viewModel::openNotificationInbox,
-                    onRefreshStatus = { viewModel.checkRemoteStatus(silent = false) }
+                    onRefreshStatus = { viewModel.checkRemoteStatus(silent = false) },
+                    onOpenUpdate = viewModel::openExplicitUpdateDialog
                 )
 
                 Box(
@@ -505,7 +600,7 @@ private fun SalamCallerApp(
                                 )
                                 3 -> MessagesScreen(
                                     state = state,
-                                    onOpenConversation = viewModel::openConversationWith,
+                                    onOpenConversation = { peer -> viewModel.openConversationWith(peer) },
                                     onCloseConversation = viewModel::closeConversation,
                                     onSelectMessageChannel = viewModel::setMessageChannel,
                                     onSendMessage = viewModel::sendMessage,
@@ -517,7 +612,13 @@ private fun SalamCallerApp(
                                     onRefreshBalance = viewModel::refreshBalance,
                                     onOpenSipSettings = { viewModel.selectTab(4) },
                                     onRequestSmsPermission = onRequestAllPermissions,
-                                    onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
+                                    onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) },
+                                    onStartP2pChat = {
+                                        viewModel.openConversationWith("", IPDialFeatureStore.CHANNEL_SIP_P2P)
+                                    },
+                                    onRefreshP2pMessages = { viewModel.refreshSipP2pMessages(silent = false) },
+                                    onStartP2pPolling = viewModel::startSipP2pPolling,
+                                    onStopP2pPolling = viewModel::stopSipP2pPolling
                                 )
                                 else -> SettingsScreen(
                             state = state,
@@ -569,7 +670,9 @@ private fun SalamCallerApp(
                                 viewModel.initiateCall(num, forceShowPicker = true)
                             },
                             onOpenDynamicUrl = viewModel::openDynamicUrl,
-                            onShowStatusMessage = viewModel::showStatusMessage
+                            onShowStatusMessage = viewModel::showStatusMessage,
+                            onOpenSoundSettings = viewModel::openSoundSettings,
+                            onConsumeOpenLiveChat = viewModel::consumeOpenLiveChatRequest
                         )
                             }
                         }
@@ -594,6 +697,24 @@ private fun SalamCallerApp(
             )
         }
 
+        if (state.showSoundSettingsSheet) {
+            BackHandler { viewModel.closeSoundSettings() }
+            SoundSettingsSheet(
+                presets = state.soundPresets,
+                controls = state.ringtoneControls,
+                selectedRingtone = state.selectedRingtone,
+                selectedNotification = state.selectedNotification,
+                previewingKey = state.soundPreviewKey,
+                onSelectPreset = viewModel::selectSoundPreset,
+                onSelectSilent = viewModel::selectSilentSound,
+                onPickSystemSound = onPickSystemSound,
+                onPreviewPreset = viewModel::previewSoundPreset,
+                onPreviewSelected = viewModel::previewSelectedSound,
+                onStopPreview = viewModel::stopSoundPreview,
+                onDismiss = viewModel::closeSoundSettings
+            )
+        }
+
         if (state.callScreenMode != CallScreenMode.NONE) {
             InCallOverlay(
                 state = state,
@@ -606,7 +727,11 @@ private fun SalamCallerApp(
                 onToggleKeypad = viewModel::toggleInCallKeypad,
                 onSendDtmf = viewModel::sendInCallDtmf,
                 onToggleRecording = viewModel::toggleRecordingInCall,
-                onToggleBluetooth = viewModel::toggleBluetoothAudio
+                onToggleBluetooth = viewModel::toggleBluetoothAudio,
+                onOpenAddParticipant = viewModel::openAddParticipantDialog,
+                onDismissAddParticipant = viewModel::dismissAddParticipantDialog,
+                onAddParticipant = viewModel::initiateGroupConferenceCall,
+                onRemoveParticipant = viewModel::removeGroupParticipant
             )
         }
 
@@ -615,7 +740,11 @@ private fun SalamCallerApp(
                 state = state,
                 onDismiss = viewModel::closeNotificationInbox,
                 onRefresh = { viewModel.checkRemoteStatus(silent = false) },
-                onUpdateNow = viewModel::openUpdateDownloadUrl,
+                onUpdateNow = {
+                    viewModel.closeNotificationInbox()
+                    viewModel.openExplicitUpdateDialog()
+                    viewModel.openUpdateDownloadUrl()
+                },
                 onOpenUrl = viewModel::openDynamicUrl
             )
         }
@@ -625,14 +754,12 @@ private fun SalamCallerApp(
                 state = state,
                 onRetry = { viewModel.checkRemoteStatus(silent = false) }
             )
-        } else if ((state.showExplicitUpdateDialog || state.updateForce || !state.updateDialogDismissed) && state.updateAvailable && state.callScreenMode == CallScreenMode.NONE) {
+        } else if (state.showExplicitUpdateDialog && state.updateAvailable && state.callScreenMode == CallScreenMode.NONE) {
             AppUpdateDialog(
                 state = state,
                 onUpdateNow = viewModel::openUpdateDownloadUrl,
                 onDismiss = {
-                    if (state.showExplicitUpdateDialog) {
-                        viewModel.dismissExplicitUpdateDialog()
-                    }
+                    viewModel.dismissExplicitUpdateDialog()
                     viewModel.dismissUpdateDialog()
                 }
             )

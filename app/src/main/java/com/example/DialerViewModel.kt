@@ -345,6 +345,7 @@ data class DialerUiState(
     val isChatLoading: Boolean = false,
     val isChatSending: Boolean = false,
     val chatErrorMessage: String = "",
+    val openLiveChatRequested: Boolean = false,
 
     // Sound & Ringtone Customization
     val soundPresets: List<SoundPresetItem> = IPDialSoundManager.defaultBuiltInPresets,
@@ -382,6 +383,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private var callTimerJob: Job? = null
     private var balancePollJob: Job? = null
     private var chatPollJob: Job? = null
+    private var sipP2pPollJob: Job? = null
     private var callStartedAtMs: Long = 0L
     private var activeCallDirection: String = "Outgoing"
     private var activeCallLogged: Boolean = false
@@ -400,6 +402,27 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         loadAllState()
         registerAudioRoutingCallbacks()
         attachSipListener()
+        IPDialRemoteConfigManager.setSipP2pListener { count ->
+            mainHandler.post {
+                refreshMessages()
+                if (count > 0) {
+                    showStatusMessage(
+                        if (count == 1) "New free SIP P2P message received"
+                        else "$count new free SIP P2P messages received"
+                    )
+                }
+            }
+        }
+        IPDialRemoteConfigManager.setLiveChatUnreadListener { unreadCount, _, preview ->
+            mainHandler.post {
+                val prev = _uiState.value.chatUnreadCount
+                _uiState.update { it.copy(chatUnreadCount = unreadCount) }
+                if (unreadCount > prev && !IPDialRemoteConfigManager.isLiveChatVisible) {
+                    val msg = if (preview.isNotBlank()) "Admin reply: $preview" else "New reply from Admin in Live Chat"
+                    showStatusMessage(msg)
+                }
+            }
+        }
         IPDialCore.start(ctx)
         if (IPDialFeatureStore.isBackgroundEnabled(ctx)) {
             IPDialBackgroundService.start(ctx)
@@ -547,6 +570,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         refreshHistory()
         refreshMessages()
         refreshRecordings()
+        refreshSoundState()
     }
 
     private fun readBlacklistEntries(): List<BlacklistEntry> {
@@ -1720,14 +1744,23 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun openConversationWith(peerNumber: String) {
+    fun openConversationWith(peerNumber: String, preferredChannel: String? = null) {
         val clean = peerNumber.trim()
         val lastCh = IPDialFeatureStore.getLastChannelForNumber(ctx, clean)
-        val initialCh = when (lastCh) {
-            IPDialFeatureStore.CHANNEL_SIM1,
-            IPDialFeatureStore.CHANNEL_SIM2,
-            IPDialFeatureStore.CHANNEL_SIP -> lastCh
-            else -> if (_uiState.value.sipRegistered) IPDialFeatureStore.CHANNEL_SIP else IPDialFeatureStore.CHANNEL_SIM1
+        val hasSipConfigured = IPDialFeatureStore.getSipUser(ctx).isNotBlank()
+        val looksLikeSipHandle = clean.contains("@") || clean.any { it.isLetter() }
+        val initialCh = when {
+            preferredChannel == IPDialFeatureStore.CHANNEL_SIP_P2P ||
+                preferredChannel == IPDialFeatureStore.CHANNEL_SIP ||
+                preferredChannel == IPDialFeatureStore.CHANNEL_SIM1 ||
+                preferredChannel == IPDialFeatureStore.CHANNEL_SIM2 -> preferredChannel
+            lastCh == IPDialFeatureStore.CHANNEL_SIP_P2P ||
+                lastCh == IPDialFeatureStore.CHANNEL_SIM1 ||
+                lastCh == IPDialFeatureStore.CHANNEL_SIM2 ||
+                lastCh == IPDialFeatureStore.CHANNEL_SIP -> lastCh
+            hasSipConfigured && looksLikeSipHandle -> IPDialFeatureStore.CHANNEL_SIP_P2P
+            _uiState.value.sipRegistered -> IPDialFeatureStore.CHANNEL_SIP_P2P
+            else -> IPDialFeatureStore.CHANNEL_SIM1
         }
         _uiState.update {
             it.copy(
@@ -1745,6 +1778,50 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setMessageChannel(channel: String) {
         _uiState.update { it.copy(messageChannel = channel) }
+    }
+
+    fun refreshSipP2pMessages(silent: Boolean = true) {
+        if (IPDialFeatureStore.getSipUser(ctx).isBlank()) {
+            if (!silent) showStatusMessage("Sign in to a SIP account in Settings to sync free P2P messages")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = try {
+                IPDialRemoteConfigManager.fetchSipP2pMessages(ctx)
+            } catch (_: Exception) {
+                0
+            }
+            mainHandler.post {
+                if (count > 0) {
+                    refreshMessages()
+                }
+                if (!silent) {
+                    showStatusMessage(
+                        if (count > 0) "Synced $count new free SIP message(s)"
+                        else "Free SIP P2P inbox is up to date"
+                    )
+                }
+            }
+        }
+    }
+
+    fun startSipP2pPolling() {
+        sipP2pPollJob?.cancel()
+        sipP2pPollJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                if (IPDialFeatureStore.getSipUser(ctx).isNotBlank() && isNetworkAvailable()) {
+                    try {
+                        IPDialRemoteConfigManager.fetchSipP2pMessages(ctx)
+                    } catch (_: Exception) {}
+                }
+                delay(6_000L)
+            }
+        }
+    }
+
+    fun stopSipP2pPolling() {
+        sipP2pPollJob?.cancel()
+        sipP2pPollJob = null
     }
 
     fun deleteConversation(peerNumber: String) {
@@ -1773,7 +1850,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val channelLabel = when (channel) {
             IPDialFeatureStore.CHANNEL_SIM1 -> sim1Name
             IPDialFeatureStore.CHANNEL_SIM2 -> sim2Name
+            IPDialFeatureStore.CHANNEL_SIP_P2P -> "SIP Free P2P"
             else -> "SIP"
+        }
+
+        if (channel == IPDialFeatureStore.CHANNEL_SIP_P2P && IPDialFeatureStore.getSipUser(ctx).isBlank()) {
+            showStatusMessage("Add your SIP account in Settings first to use free P2P messaging")
+            return
         }
 
         val msgId = "msg_" + System.currentTimeMillis()
@@ -1798,26 +1881,94 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
         refreshMessages()
 
-        if (channel == IPDialFeatureStore.CHANNEL_SIP) {
+        if (channel == IPDialFeatureStore.CHANNEL_SIP_P2P) {
+            val senderDisplay = IPDialFeatureStore.getAccountName(ctx)
+                .ifBlank { IPDialFeatureStore.getSipUser(ctx) }
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = IPDialRemoteConfigManager.sendSipP2pMessageDetailed(ctx, target, body, senderDisplay)
+                mainHandler.post {
+                    val statusLabel = when {
+                        res.ok && res.recipientOnline -> "Sent • User Online"
+                        res.ok -> "Sent • Waiting (Offline)"
+                        res.code == "not_app_user" -> "Not on Salam Caller"
+                        else -> "Failed (Check Internet)"
+                    }
+                    IPDialFeatureStore.updateChatMessageStatus(ctx, msgId, statusLabel)
+                    _uiState.update { it.copy(isSendingMessage = false) }
+                    refreshMessages()
+                    if (!res.ok) {
+                        val userMsg = if (res.code == "not_app_user") {
+                            res.error.ifBlank {
+                                "This SIP ID is not registered on Salam Caller. Free P2P works only between app users."
+                            }
+                        } else {
+                            res.error.ifBlank { "Could not deliver P2P message. Check internet connection." }
+                        }
+                        showStatusMessage(userMsg)
+                    }
+                }
+            }
+        } else if (channel == IPDialFeatureStore.CHANNEL_SIP) {
+            val hasSipUser = IPDialFeatureStore.getSipUser(ctx).isNotBlank()
+            val senderDisplay = IPDialFeatureStore.getAccountName(ctx)
+                .ifBlank { IPDialFeatureStore.getSipUser(ctx) }
             if (!IPDialCore.sip(ctx).isRegistered()) {
-                IPDialFeatureStore.updateChatMessageStatus(ctx, msgId, "Failed (SIP Offline)")
-                _uiState.update { it.copy(isSendingMessage = false) }
-                refreshMessages()
-                showStatusMessage("SIP account is offline. Connect SIP in Settings.")
+                if (hasSipUser && isNetworkAvailable()) {
+                    // Seamless fallback to free app-to-app SIP P2P relay when SIP UDP is offline
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val ok = IPDialRemoteConfigManager.sendSipP2pMessage(ctx, target, body, senderDisplay)
+                        mainHandler.post {
+                            IPDialFeatureStore.updateChatMessageStatus(
+                                ctx,
+                                msgId,
+                                if (ok) "Sent (Free P2P)" else "Failed (SIP Offline)"
+                            )
+                            _uiState.update { it.copy(isSendingMessage = false) }
+                            refreshMessages()
+                            if (ok) {
+                                showStatusMessage("Delivered via Free SIP P2P chat")
+                            } else {
+                                showStatusMessage("SIP account is offline. Connect SIP in Settings.")
+                            }
+                        }
+                    }
+                } else {
+                    IPDialFeatureStore.updateChatMessageStatus(ctx, msgId, "Failed (SIP Offline)")
+                    _uiState.update { it.copy(isSendingMessage = false) }
+                    refreshMessages()
+                    showStatusMessage("SIP account is offline. Connect SIP in Settings.")
+                }
                 return
             }
             IPDialCore.sip(ctx).sendSipMessage(target, body) { success, statusMsg ->
-                mainHandler.post {
-                    IPDialFeatureStore.updateChatMessageStatus(
-                        ctx,
-                        msgId,
-                        if (success) "Sent" else statusMsg
-                    )
-                    _uiState.update { it.copy(isSendingMessage = false) }
-                    refreshMessages()
-                    refreshBalance()
-                    if (!success) {
-                        showStatusMessage(statusMsg)
+                if (success) {
+                    mainHandler.post {
+                        IPDialFeatureStore.updateChatMessageStatus(ctx, msgId, "Sent")
+                        _uiState.update { it.copy(isSendingMessage = false) }
+                        refreshMessages()
+                        refreshBalance()
+                    }
+                } else {
+                    // Fallback to free app-to-app P2P relay if SIP server doesn't support MESSAGE
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val p2pOk = if (hasSipUser) {
+                            IPDialRemoteConfigManager.sendSipP2pMessage(ctx, target, body, senderDisplay)
+                        } else false
+                        mainHandler.post {
+                            IPDialFeatureStore.updateChatMessageStatus(
+                                ctx,
+                                msgId,
+                                if (p2pOk) "Sent (Free P2P)" else statusMsg
+                            )
+                            _uiState.update { it.copy(isSendingMessage = false) }
+                            refreshMessages()
+                            refreshBalance()
+                            if (p2pOk) {
+                                showStatusMessage("Delivered via Free SIP P2P chat")
+                            } else {
+                                showStatusMessage(statusMsg)
+                            }
+                        }
                     }
                 }
             }
@@ -2127,7 +2278,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         balancePollJob?.cancel()
         balancePollJob = viewModelScope.launch {
             while (isActive) {
-                delay(30_000L)
+                delay(120_000L)
                 if (_uiState.value.sipRegistered ||
                     _uiState.value.sipUsername.isNotBlank() ||
                     _uiState.value.balanceApiUrl.isNotBlank()
@@ -2701,6 +2852,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
             IPDialToolsStore.setRemoteFeatureControlsJson(ctx, m.featureControls.toString())
             IPDialToolsStore.setRemoteDynamicItemsJson(ctx, m.dynamicItems.toString())
+            if (m.soundPresets != null && m.soundPresets.length() > 0) {
+                IPDialToolsStore.setSoundPresetsJson(ctx, m.soundPresets.toString())
+            }
+            if (m.ringtoneControls != null && m.ringtoneControls.length() > 0) {
+                IPDialToolsStore.setRingtoneControlsJson(ctx, m.ringtoneControls.toString())
+            }
             if (m.balanceApiTemplate.isNotBlank()) {
                 IPDialToolsStore.setRemoteBalanceApiTemplate(ctx, m.balanceApiTemplate)
             }
@@ -2717,6 +2874,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 IPDialCallNotificationManager.showAdminPushNotification(
                     ctx, n.id, n.title, n.message, n.actionUrl
                 )
+            }
+            if (u.updateAvailable) {
+                val updateTag = u.latestVersionName.ifBlank { "v${u.latestVersionCode}" }
+                if (updateTag != IPDialToolsStore.getLastNotifiedUpdateTag(ctx)) {
+                    IPDialToolsStore.setLastNotifiedUpdateTag(ctx, updateTag)
+                    IPDialCallNotificationManager.showAppUpdateNotification(
+                        ctx, u.latestVersionName, u.title, u.message
+                    )
+                }
             }
 
             // Persist notification history locally so all announcements & links stay in Notification Bell Inbox
@@ -2810,9 +2976,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     updateMessage = u.message,
                     updateDownloadUrl = u.downloadUrl,
                     updateUntilTs = u.untilTimestamp,
-                    showExplicitUpdateDialog = if (u.updateAvailable && (!silent || u.forceUpdate)) true else prev.showExplicitUpdateDialog,
-                    updateDialogDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateDialogDismissed,
-                    updateBannerDismissed = if (!u.updateAvailable) false else if (!silent || updateTurnedOn) false else prev.updateBannerDismissed,
+                    // Non-intrusive: only open update dialog when user taps Check/Update explicitly, never auto-popup on launch
+                    showExplicitUpdateDialog = if (!u.updateAvailable) false else if (!silent) true else prev.showExplicitUpdateDialog,
+                    updateDialogDismissed = true,
+                    updateBannerDismissed = true,
                     adminNotifActive = n.enabled,
                     adminNotifId = n.id,
                     adminNotifTitle = n.title,
@@ -2823,6 +2990,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     unreadInboxCount = unreadBadge
                 )
             }
+            refreshSoundState()
 
             if (!silent && !m.enabled && !u.updateAvailable) {
                 showStatusMessage("You are using the latest version (v${BuildConfig.VERSION_NAME})")
@@ -2866,7 +3034,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissExplicitUpdateDialog() {
-        if (_uiState.value.updateForce && _uiState.value.isDownloadingUpdate) return
+        if (_uiState.value.isDownloadingUpdate) return
         _uiState.update { it.copy(showExplicitUpdateDialog = false) }
     }
 
@@ -2879,12 +3047,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissUpdateDialog() {
-        if (_uiState.value.updateForce) return
-        _uiState.update { it.copy(updateDialogDismissed = true) }
+        if (_uiState.value.isDownloadingUpdate) return
+        _uiState.update { it.copy(updateDialogDismissed = true, showExplicitUpdateDialog = false) }
     }
 
     fun dismissUpdateBanner() {
-        if (_uiState.value.updateForce) return
         _uiState.update { it.copy(updateBannerDismissed = true) }
     }
 
@@ -3028,16 +3195,24 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun playRingtone() {
         try {
-            if (ringtone == null) {
-                ringtone = RingtoneManager.getRingtone(
-                    ctx, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                )
-            }
-            ringtone?.play()
-        } catch (_: Exception) {}
+            stopRingtone()
+            IPDialSoundManager.startIncomingRingtone(ctx)
+        } catch (_: Exception) {
+            try {
+                if (ringtone == null) {
+                    ringtone = RingtoneManager.getRingtone(
+                        ctx, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    )
+                }
+                ringtone?.play()
+            } catch (_: Exception) {}
+        }
     }
 
     private fun stopRingtone() {
+        try {
+            IPDialSoundManager.stopAll()
+        } catch (_: Exception) {}
         try {
             if (ringtone?.isPlaying == true) ringtone?.stop()
         } catch (_: Exception) {}
@@ -3359,6 +3534,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val res = IPDialChatManager.fetchChatMessages(ctx, markRead)
                 val parsed = parseChatMessagesArray(res.messages)
+                if (res.ok && parsed.isNotEmpty()) {
+                    val maxAdminId = parsed
+                        .filter { it.senderRole.equals("admin", ignoreCase = true) }
+                        .maxOfOrNull { it.id.toLong() } ?: 0L
+                    if (maxAdminId > 0L) {
+                        IPDialToolsStore.setLastNotifiedAdminChatId(ctx, maxAdminId)
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         isChatLoading = false,
@@ -3371,6 +3554,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 isChatFetchInFlight = false
             }
         }
+    }
+
+    fun requestOpenLiveChat() {
+        _uiState.update { it.copy(selectedTab = 4, openLiveChatRequested = true) }
+    }
+
+    fun consumeOpenLiveChatRequest() {
+        _uiState.update { it.copy(openLiveChatRequested = false) }
     }
 
     fun clearChatError() {
@@ -3421,6 +3612,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startChatPolling() {
+        IPDialRemoteConfigManager.isLiveChatVisible = true
         refreshLiveChat(markRead = true)
         chatPollJob?.cancel()
         chatPollJob = viewModelScope.launch {
@@ -3432,6 +3624,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopChatPolling() {
+        IPDialRemoteConfigManager.isLiveChatVisible = false
         chatPollJob?.cancel()
         chatPollJob = null
     }
@@ -3550,6 +3743,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         stopChatPolling()
+        stopSipP2pPolling()
+        IPDialRemoteConfigManager.setSipP2pListener(null)
+        IPDialRemoteConfigManager.setLiveChatUnreadListener(null)
         stopPlayback()
         stopRingtone()
         try {

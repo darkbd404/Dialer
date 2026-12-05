@@ -162,45 +162,144 @@ public final class IPDialCallNotificationManager {
             if (nm == null) return;
 
             String soundKey = IPDialSoundManager.getNotificationSoundChannelKey(c);
-            String channelId = "incoming_sip_messages_v2_" + soundKey;
+            String channelId = "incoming_sip_messages_v3_" + soundKey;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Clean up older muted v2 channels if present
+                try {
+                    for (NotificationChannel existing : nm.getNotificationChannels()) {
+                        String id = existing.getId();
+                        if (id != null && id.startsWith("incoming_sip_messages_v2_")) {
+                            nm.deleteNotificationChannel(id);
+                        }
+                    }
+                } catch (Exception ignored) {}
                 ensureCustomNotificationChannel(
                         c,
                         nm,
                         channelId,
-                        "incoming_sip_messages_v2_",
-                        "SIP Messages",
-                        "Incoming free app-to-app SIP messages"
+                        "incoming_sip_messages_v3_",
+                        "Free P2P Messages",
+                        "High-priority sound alerts for incoming Salam Caller app-to-app P2P messages"
                 );
             }
 
             String cleanSenderName = IPDialContactReader.sanitizeName(senderName);
-            String title = !cleanSenderName.isEmpty()
-                    ? cleanSenderName + " (SIP)"
-                    : ((senderNumber == null || senderNumber.trim().isEmpty()) ? "SIP Message" : senderNumber.trim());
+            String cleanNum = (senderNumber == null) ? "" : senderNumber.trim();
+            String displaySender = !cleanSenderName.isEmpty()
+                    ? cleanSenderName
+                    : (cleanNum.isEmpty() ? "Salam Caller User" : cleanNum);
+            String title = "Free P2P • " + displaySender;
+            String bodyText = messageBody == null ? "" : messageBody.trim();
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
                     (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
             Intent open = new Intent(c, MainActivity.class);
-            open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             open.putExtra("open_tab", 3);
-            PendingIntent pi = PendingIntent.getActivity(c, 4501, open, piFlags);
+            if (!cleanNum.isEmpty()) {
+                open.putExtra("peer_number", cleanNum);
+            }
+            PendingIntent pi = PendingIntent.getActivity(
+                    c,
+                    4501 + Math.abs(cleanNum.hashCode() % 40),
+                    open,
+                    piFlags
+            );
 
+            Uri soundUri = IPDialSoundManager.getNotificationChannelSoundUri(c);
             NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
                     .setSmallIcon(R.drawable.ic_stat_message)
-                    .setColor(0xFF0B57D0)
+                    .setColor(0xFF10B981)
                     .setColorized(false)
                     .setContentTitle(title)
-                    .setContentText(messageBody == null ? "" : messageBody)
-                    .setStyle(new NotificationCompat.BigTextStyle().bigText(messageBody == null ? "" : messageBody))
+                    .setSubText("Salam Caller P2P")
+                    .setContentText(bodyText)
+                    .setTicker(displaySender + ": " + bodyText)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(bodyText))
                     .setAutoCancel(true)
+                    .setOnlyAlertOnce(false)
+                    .setShowWhen(true)
+                    .setWhen(System.currentTimeMillis())
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVibrate(new long[]{0L, 220L, 120L, 220L})
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                     .setContentIntent(pi);
+            if (soundUri != null) {
+                b.setSound(soundUri);
+            }
 
             int notifId = 4500 + (int) (System.currentTimeMillis() % 50);
             nm.notify(notifId, b.build());
         } catch (Exception e) {
             Log.e(TAG, "Failed message notification", e);
+        }
+    }
+
+    public static void showAdminChatReplyNotification(Context c, long msgId, String senderName, String messageBody) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            String soundKey = IPDialSoundManager.getNotificationSoundChannelKey(c);
+            String channelId = "live_chat_admin_v1_" + soundKey;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ensureCustomNotificationChannel(
+                        c,
+                        nm,
+                        channelId,
+                        "live_chat_admin_v1_",
+                        "Admin Live Chat Replies",
+                        "Instant sound & status-bar alerts when Admin replies in Live Chat"
+                );
+            }
+
+            String cleanSender = (senderName == null || senderName.trim().isEmpty()) ? "Admin Support" : senderName.trim();
+            String bodyText = (messageBody == null || messageBody.trim().isEmpty())
+                    ? "Admin sent you an attachment. Tap to open Live Chat."
+                    : messageBody.trim();
+            String title = "Admin Reply • " + cleanSender;
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Intent open = new Intent(c, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            open.putExtra("open_tab", 4);
+            open.putExtra("open_live_chat", true);
+            PendingIntent pi = PendingIntent.getActivity(
+                    c,
+                    4801 + (int) (Math.abs(msgId) % 40),
+                    open,
+                    piFlags
+            );
+
+            Uri soundUri = IPDialSoundManager.getNotificationChannelSoundUri(c);
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_message)
+                    .setColor(0xFF0B57D0)
+                    .setColorized(false)
+                    .setContentTitle(title)
+                    .setSubText("Live Support Chat")
+                    .setContentText(bodyText)
+                    .setTicker(title + ": " + bodyText)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(bodyText))
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(false)
+                    .setShowWhen(true)
+                    .setWhen(System.currentTimeMillis())
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVibrate(new long[]{0L, 220L, 120L, 220L})
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setContentIntent(pi);
+            if (soundUri != null) {
+                b.setSound(soundUri);
+            }
+
+            int notifId = 4800 + (int) (Math.abs(msgId) % 50);
+            nm.notify(notifId, b.build());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed admin chat reply notification", e);
         }
     }
 
@@ -264,6 +363,63 @@ public final class IPDialCallNotificationManager {
         }
     }
 
+    public static void showAppUpdateNotification(
+            Context c,
+            String versionName,
+            String title,
+            String message
+    ) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            String soundKey = IPDialSoundManager.getNotificationSoundChannelKey(c);
+            String channelId = "app_updates_v1_" + soundKey;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ensureCustomNotificationChannel(
+                        c,
+                        nm,
+                        channelId,
+                        "app_updates_v1_",
+                        "App Updates",
+                        "Optional notifications when a new Salam Caller update is available"
+                );
+            }
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Intent open = new Intent(c, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            open.putExtra("open_update_dialog", true);
+            PendingIntent pi = PendingIntent.getActivity(c, 4701, open, piFlags);
+
+            String verLabel = (versionName != null && !versionName.trim().isEmpty()) ? ("v" + versionName.trim()) : "";
+            String finalTitle = (title == null || title.trim().isEmpty())
+                    ? ("Update Available" + (verLabel.isEmpty() ? "" : " (" + verLabel + ")"))
+                    : title.trim();
+            String finalMsg = (message == null || message.trim().isEmpty())
+                    ? "Tap to view and install the latest version inside the app whenever you're ready."
+                    : message.trim();
+
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_call)
+                    .setColor(0xFF10B981)
+                    .setColorized(false)
+                    .setContentTitle(finalTitle)
+                    .setContentText(finalMsg)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(finalMsg))
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(pi);
+
+            nm.notify(4701, b.build());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed update notification", e);
+        }
+    }
+
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
     private static void ensureCustomNotificationChannel(
             Context c,
@@ -285,6 +441,10 @@ public final class IPDialCallNotificationManager {
         NotificationChannel ch = new NotificationChannel(activeChannelId, name, NotificationManager.IMPORTANCE_HIGH);
         ch.setDescription(description);
         ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        ch.setShowBadge(true);
+        ch.enableLights(true);
+        ch.enableVibration(true);
+        ch.setVibrationPattern(new long[]{0L, 220L, 120L, 220L});
         Uri soundUri = IPDialSoundManager.getNotificationChannelSoundUri(c);
         if (soundUri != null) {
             AudioAttributes attrs = new AudioAttributes.Builder()
