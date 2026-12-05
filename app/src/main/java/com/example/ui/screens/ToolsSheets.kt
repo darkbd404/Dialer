@@ -644,7 +644,6 @@ fun BalanceApiTesterDialog(
     onSavePersonalKey: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
     var personalKeyInput by remember(state.userPersonalApiKey) {
         mutableStateOf(state.userPersonalApiKey)
     }
@@ -719,7 +718,7 @@ fun BalanceApiTesterDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "LIVE SIP BALANCE",
+                                text = "APP SIP BALANCE",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -808,9 +807,9 @@ fun BalanceApiTesterDialog(
                         }
                         Text(
                             text = if (isPublicFree) {
-                                "Administrator has enabled Public Free mode (no API key or limit required)."
+                                "Public Free mode enabled for API to Balance Check (no key or limit required). Regular in-app balance stays active everywhere."
                             } else {
-                                "Managed strictly by Administrator with API key & per-request limit protection."
+                                "Key & limit lock applies only to API to Balance Check. Normal in-app SIP balance remains active everywhere."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

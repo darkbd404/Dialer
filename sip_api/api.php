@@ -10,31 +10,33 @@ declare(strict_types=1);
  *      https://salam864.shop/sip_api/api.php?domain={domain}&user={user}&port={port}&pass={pass}
  */
 
-@set_time_limit(35);
-@ini_set('display_errors', '0');
-if (function_exists('ob_start')) {
-    @ob_start();
+if (!defined('SALAM_SIP_API_LIB_ONLY')) {
+    @set_time_limit(35);
+    @ini_set('display_errors', '0');
+    if (function_exists('ob_start')) {
+        @ob_start();
+    }
+
+    header('Access-Control-Allow-Origin: *');
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+    header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Api-Key');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('X-Robots-Tag: noindex, nofollow');
+    header('X-Content-Type-Options: nosniff');
+
+    $__reqMethod = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    if ($__reqMethod === 'OPTIONS' || $__reqMethod === 'HEAD') {
+        http_response_code(204);
+        exit;
+    }
+
+    $__secPurpose = strtolower((string)($_SERVER['HTTP_SEC_PURPOSE'] ?? $_SERVER['HTTP_PURPOSE'] ?? $_SERVER['HTTP_X_PURPOSE'] ?? ''));
+    $__isPrefetch = (
+        strpos($__secPurpose, 'prefetch') !== false ||
+        strpos($__secPurpose, 'preview') !== false ||
+        strpos($__secPurpose, 'prerender') !== false
+    );
 }
-
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Api-Key');
-header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-header('X-Robots-Tag: noindex, nofollow');
-header('X-Content-Type-Options: nosniff');
-
-$__reqMethod = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
-if ($__reqMethod === 'OPTIONS' || $__reqMethod === 'HEAD') {
-    http_response_code(204);
-    exit;
-}
-
-$__secPurpose = strtolower((string)($_SERVER['HTTP_SEC_PURPOSE'] ?? $_SERVER['HTTP_PURPOSE'] ?? $_SERVER['HTTP_X_PURPOSE'] ?? ''));
-$__isPrefetch = (
-    strpos($__secPurpose, 'prefetch') !== false ||
-    strpos($__secPurpose, 'preview') !== false ||
-    strpos($__secPurpose, 'prerender') !== false
-);
 
 function get_developer_info(): array
 {
@@ -2392,98 +2394,100 @@ function emit_json_output(array $payload, int $statusCode = 200): void
     exit;
 }
 
-if ($__isPrefetch) {
-    http_response_code(204);
-    exit;
-}
+if (!defined('SALAM_SIP_API_LIB_ONLY')) {
+    if (!empty($__isPrefetch)) {
+        http_response_code(204);
+        exit;
+    }
 
-$params = parse_sip_request_params();
-$isReadyPing = ($params['domain'] === '' && $params['user'] === '' && $params['pass'] === '');
+    $params = parse_sip_request_params();
+    $isReadyPing = ($params['domain'] === '' && $params['user'] === '' && $params['pass'] === '');
 
-// First verify master API ON/OFF without deducting quota
-$preCheck = enforce_sip_api_access_and_quota($params['key'], false);
-if (empty($preCheck['allowed'])) {
-    emit_json_output([
-        'ok'         => false,
-        'status'     => (string)($preCheck['status'] ?? 'forbidden'),
-        'error'      => (string)($preCheck['error'] ?? 'API request blocked.'),
-        'checked_at' => date('Y-m-d H:i:s'),
-        'developer'  => get_developer_info(),
-    ], (int)($preCheck['http_code'] ?? 403));
-}
-
-if ($isReadyPing) {
-    $accessMode = (string)($preCheck['access_mode'] ?? 'private_key');
-    if ($accessMode !== 'public_free' && empty($preCheck['key_valid'])) {
+    // First verify master API ON/OFF without deducting quota
+    $preCheck = enforce_sip_api_access_and_quota($params['key'], false);
+    if (empty($preCheck['allowed'])) {
         emit_json_output([
-            'ok'          => false,
-            'status'      => 'authorities_unavailable',
-            'access_mode' => $accessMode,
-            'error'       => 'Authorities Unavailable — API access requires Admin authorization.',
-            'checked_at'  => date('Y-m-d H:i:s'),
-        ], 403);
+            'ok'         => false,
+            'status'     => (string)($preCheck['status'] ?? 'forbidden'),
+            'error'      => (string)($preCheck['error'] ?? 'API request blocked.'),
+            'checked_at' => date('Y-m-d H:i:s'),
+            'developer'  => get_developer_info(),
+        ], (int)($preCheck['http_code'] ?? 403));
     }
-    $readyPayload = [
-        'ok'           => true,
-        'status'       => 'ready',
-        'api_enabled'  => true,
-        'access_mode'  => $accessMode,
-        'key_required' => !empty($preCheck['require_key']),
-        'message'      => $accessMode === 'public_free'
-            ? 'Salam Caller Balance Gateway is online (Public Free Mode)'
-            : 'Salam Caller Balance Gateway is online (Authorized Key)',
-        'checked_at'   => date('Y-m-d H:i:s'),
-        'version'      => '4.1',
-    ];
-    if (!empty($preCheck['quota']) && $accessMode !== 'public_free') {
-        $readyPayload['quota'] = $preCheck['quota'];
-    }
-    emit_json_output($readyPayload);
-}
 
-// Validate parameters BEFORE consuming quota so broken/partial calls never waste limits
-$safeDomain = sanitize_public_host($params['domain']);
-if ($safeDomain === '' || $params['user'] === '' || $params['pass'] === '') {
-    $accessMode = (string)($preCheck['access_mode'] ?? 'private_key');
-    if ($accessMode !== 'public_free' && empty($preCheck['key_valid'])) {
+    if ($isReadyPing) {
+        $accessMode = (string)($preCheck['access_mode'] ?? 'private_key');
+        if ($accessMode !== 'public_free' && empty($preCheck['key_valid'])) {
+            emit_json_output([
+                'ok'          => false,
+                'status'      => 'authorities_unavailable',
+                'access_mode' => $accessMode,
+                'error'       => 'Authorities Unavailable — API access requires Admin authorization.',
+                'checked_at'  => date('Y-m-d H:i:s'),
+            ], 403);
+        }
+        $readyPayload = [
+            'ok'           => true,
+            'status'       => 'ready',
+            'api_enabled'  => true,
+            'access_mode'  => $accessMode,
+            'key_required' => !empty($preCheck['require_key']),
+            'message'      => $accessMode === 'public_free'
+                ? 'Salam Caller Balance Gateway is online (Public Free Mode)'
+                : 'Salam Caller Balance Gateway is online (Authorized Key)',
+            'checked_at'   => date('Y-m-d H:i:s'),
+            'version'      => '4.1',
+        ];
+        if (!empty($preCheck['quota']) && $accessMode !== 'public_free') {
+            $readyPayload['quota'] = $preCheck['quota'];
+        }
+        emit_json_output($readyPayload);
+    }
+
+    // Validate parameters BEFORE consuming quota so broken/partial calls never waste limits
+    $safeDomain = sanitize_public_host($params['domain']);
+    if ($safeDomain === '' || $params['user'] === '' || $params['pass'] === '') {
+        $accessMode = (string)($preCheck['access_mode'] ?? 'private_key');
+        if ($accessMode !== 'public_free' && empty($preCheck['key_valid'])) {
+            emit_json_output([
+                'ok'          => false,
+                'status'      => 'authorities_unavailable',
+                'access_mode' => $accessMode,
+                'error'       => 'Authorities Unavailable — API access requires Admin authorization.',
+                'checked_at'  => date('Y-m-d H:i:s'),
+            ], 403);
+        }
         emit_json_output([
-            'ok'          => false,
-            'status'      => 'authorities_unavailable',
-            'access_mode' => $accessMode,
-            'error'       => 'Authorities Unavailable — API access requires Admin authorization.',
-            'checked_at'  => date('Y-m-d H:i:s'),
-        ], 403);
+            'ok'         => false,
+            'status'     => 'invalid_parameters',
+            'error'      => 'Missing required SIP parameters (domain, user, pass).',
+            'checked_at' => date('Y-m-d H:i:s'),
+        ], 400);
     }
-    emit_json_output([
-        'ok'         => false,
-        'status'     => 'invalid_parameters',
-        'error'      => 'Missing required SIP parameters (domain, user, pass).',
-        'checked_at' => date('Y-m-d H:i:s'),
-    ], 400);
-}
 
-$dedupFp = hash('sha256', implode('|', [
-    get_sip_api_client_ip(),
-    $params['key'],
-    strtolower($safeDomain),
-    strtolower($params['user']),
-    (string)(int)$params['port'],
-]));
+    $dedupFp = hash('sha256', implode('|', [
+        get_sip_api_client_ip(),
+        $params['key'],
+        strtolower($safeDomain),
+        strtolower($params['user']),
+        (string)(int)$params['port'],
+    ]));
 
-$accessCheck = enforce_sip_api_access_and_quota($params['key'], true, $dedupFp);
-if (empty($accessCheck['allowed'])) {
-    emit_json_output([
-        'ok'         => false,
-        'status'     => (string)($accessCheck['status'] ?? 'forbidden'),
-        'error'      => (string)($accessCheck['error'] ?? 'API request blocked.'),
-        'checked_at' => date('Y-m-d H:i:s'),
-        'developer'  => get_developer_info(),
-    ], (int)($accessCheck['http_code'] ?? 403));
-}
+    $accessCheck = enforce_sip_api_access_and_quota($params['key'], true, $dedupFp);
+    if (empty($accessCheck['allowed'])) {
+        emit_json_output([
+            'ok'         => false,
+            'status'     => (string)($accessCheck['status'] ?? 'forbidden'),
+            'error'      => (string)($accessCheck['error'] ?? 'API request blocked.'),
+            'checked_at' => date('Y-m-d H:i:s'),
+            'developer'  => get_developer_info(),
+        ], (int)($accessCheck['http_code'] ?? 403));
+    }
 
-$result = fetch_live_sip_balance($safeDomain, $params['user'], (int)$params['port'], $params['pass']);
-if (!empty($accessCheck['quota'])) {
-    $result['quota'] = $accessCheck['quota'];
+    $result = fetch_live_sip_balance($safeDomain, $params['user'], (int)$params['port'], $params['pass']);
+    if (!empty($accessCheck['quota'])) {
+        $result['quota'] = $accessCheck['quota'];
+    }
+    emit_json_output($result);
 }
-emit_json_output($result);
 

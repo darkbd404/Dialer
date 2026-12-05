@@ -1266,5 +1266,161 @@ if ($action === 'fetch_sip_p2p') {
     ]);
 }
 
+if ($action === 'app_sip_balance') {
+    // Internal Salam Caller in-app balance relay (independent of external Balance API key/limit lock).
+    // Strictly requires a registered, non-blocked device_id and enforces per-device + per-IP rate limits.
+    $devStmt = $pdo->prepare('SELECT device_id, is_blocked, sip_balance, sip_username, sip_server FROM devices WHERE device_id = ? LIMIT 1');
+    $devStmt->execute([$deviceId]);
+    $devRow = $devStmt->fetch();
+    if (!$devRow) {
+        json_response(['ok' => false, 'error' => 'Unregistered device'], 403);
+    }
+    if ((int)($devRow['is_blocked'] ?? 0) === 1) {
+        json_response(['ok' => false, 'error' => 'Device blocked'], 403);
+    }
+
+    $rawDomain = trim((string)($input['sip_domain'] ?? ''));
+    $sipUser = trim((string)($input['sip_user'] ?? ''));
+    $sipPass = (string)($input['sip_pass'] ?? '');
+    $sipPort = (int)($input['sip_port'] ?? 5060);
+    if ($sipPort < 1 || $sipPort > 65535) {
+        $sipPort = 5060;
+    }
+    if (
+        $rawDomain === '' || strlen($rawDomain) > 190 ||
+        $sipUser === '' || strlen($sipUser) > 120 ||
+        $sipPass === '' || strlen($sipPass) > 180
+    ) {
+        json_response(['ok' => false, 'error' => 'Missing SIP parameters'], 400);
+    }
+
+    // Per-device and per-IP sliding-window rate limits + 3s dedup cooldown
+    $clientIp = resolve_client_ip();
+    try {
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS app_balance_rate_limits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                ip_addr TEXT NOT NULL DEFAULT '',
+                fp TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+        ");
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_abrl_dev_time ON app_balance_rate_limits(device_id, created_at)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_abrl_ip_time ON app_balance_rate_limits(ip_addr, created_at)');
+
+        $hourCutoff = $now - 3600;
+        $pdo->prepare('DELETE FROM app_balance_rate_limits WHERE created_at < ?')->execute([$now - 7200]);
+
+        $devCountStmt = $pdo->prepare('SELECT COUNT(*) FROM app_balance_rate_limits WHERE device_id = ? AND created_at >= ?');
+        $devCountStmt->execute([$deviceId, $hourCutoff]);
+        if ((int)$devCountStmt->fetchColumn() >= 60) {
+            json_response(['ok' => false, 'error' => 'Rate limit reached'], 429);
+        }
+
+        if ($clientIp !== '') {
+            $ipCountStmt = $pdo->prepare('SELECT COUNT(*) FROM app_balance_rate_limits WHERE ip_addr = ? AND created_at >= ?');
+            $ipCountStmt->execute([$clientIp, $hourCutoff]);
+            if ((int)$ipCountStmt->fetchColumn() >= 120) {
+                json_response(['ok' => false, 'error' => 'Rate limit reached'], 429);
+            }
+        }
+
+        $fp = hash('sha256', strtolower($deviceId . '|' . $rawDomain . '|' . $sipUser . '|' . $sipPort));
+        $recentStmt = $pdo->prepare('SELECT created_at FROM app_balance_rate_limits WHERE fp = ? AND created_at >= ? ORDER BY id DESC LIMIT 1');
+        $recentStmt->execute([$fp, $now - 3]);
+        if ($recentStmt->fetch()) {
+            $cachedBalText = trim((string)($devRow['sip_balance'] ?? ''));
+            if (
+                $cachedBalText !== '' &&
+                $cachedBalText !== '—' &&
+                strtolower(trim((string)($devRow['sip_username'] ?? ''))) === strtolower($sipUser) &&
+                strtolower(trim((string)($devRow['sip_server'] ?? ''))) === strtolower($rawDomain)
+            ) {
+                json_response([
+                    'ok'           => true,
+                    'balance'      => $cachedBalText,
+                    'currency'     => '',
+                    'balance_text' => $cachedBalText,
+                    'cached'       => true,
+                    'checked_at'   => date('Y-m-d H:i:s', $now),
+                ]);
+            }
+        }
+
+        $pdo->prepare('INSERT INTO app_balance_rate_limits (device_id, ip_addr, fp, created_at) VALUES (?, ?, ?, ?)')
+            ->execute([$deviceId, $clientIp, $fp, $now]);
+    } catch (Throwable $ignored) {}
+
+    // Locate sibling sip_api/api.php safely from fixed server directories only
+    $docRoot = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
+    $candidates = [
+        dirname(__DIR__) . DIRECTORY_SEPARATOR . 'sip_api' . DIRECTORY_SEPARATOR . 'api.php',
+    ];
+    if ($docRoot !== '') {
+        $candidates[] = $docRoot . DIRECTORY_SEPARATOR . 'sip_api' . DIRECTORY_SEPARATOR . 'api.php';
+    }
+    $sipApiPath = '';
+    foreach ($candidates as $cand) {
+        $resolved = realpath($cand);
+        if ($resolved !== false && is_file($resolved) && is_readable($resolved)) {
+            $sipApiPath = $resolved;
+            break;
+        }
+    }
+    if ($sipApiPath === '') {
+        json_response(['ok' => false, 'error' => 'Balance resolver unavailable'], 200);
+    }
+
+    @set_time_limit(28);
+    if (!defined('SALAM_SIP_API_LIB_ONLY')) {
+        define('SALAM_SIP_API_LIB_ONLY', true);
+    }
+    require_once $sipApiPath;
+
+    if (!function_exists('sanitize_public_host') || !function_exists('fetch_live_sip_balance')) {
+        json_response(['ok' => false, 'error' => 'Balance resolver unavailable'], 200);
+    }
+
+    $safeDomain = sanitize_public_host($rawDomain);
+    if ($safeDomain === '') {
+        json_response(['ok' => false, 'error' => 'Invalid SIP server host'], 400);
+    }
+
+    try {
+        $res = fetch_live_sip_balance($safeDomain, $sipUser, $sipPort, $sipPass);
+    } catch (Throwable $e) {
+        json_response(['ok' => false, 'error' => 'Unable to fetch SIP balance'], 200);
+    }
+
+    $bal = trim((string)($res['balance'] ?? ''));
+    $cur = trim((string)($res['currency'] ?? ''));
+    $balText = trim((string)($res['balance_text'] ?? ''));
+    if ($balText === '' && $bal !== '') {
+        $balText = ($cur !== '' && stripos($bal, $cur) === false) ? trim($bal . ' ' . $cur) : $bal;
+    }
+
+    if (!empty($res['ok']) && $bal !== '') {
+        try {
+            $pdo->prepare('UPDATE devices SET sip_balance = ?, last_seen_at = ? WHERE device_id = ?')
+                ->execute([$balText, $now, $deviceId]);
+        } catch (Throwable $ignored) {}
+
+        json_response([
+            'ok'           => true,
+            'balance'      => $bal,
+            'currency'     => $cur,
+            'balance_text' => $balText,
+            'checked_at'   => date('Y-m-d H:i:s', $now),
+        ]);
+    }
+
+    json_response([
+        'ok'         => false,
+        'error'      => 'Balance not exposed by SIP server',
+        'checked_at' => date('Y-m-d H:i:s', $now),
+    ], 200);
+}
+
 json_response(['ok' => false, 'error' => 'Unknown action'], 400);
 

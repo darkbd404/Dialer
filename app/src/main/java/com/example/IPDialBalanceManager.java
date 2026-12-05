@@ -232,7 +232,6 @@ public final class IPDialBalanceManager {
         final String remoteTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(context);
         final boolean adminApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(context);
         final String accessMode = IPDialToolsStore.getRemoteSipApiAccessMode(context);
-        final String effectiveKey = resolveEffectiveApiKey(context);
         final String snapshotKey = buildAccountSnapshotKey(user, rawServer, port);
 
         // Coalesce concurrent requests or rapid duplicate triggers within 4 seconds for the same account
@@ -273,44 +272,12 @@ public final class IPDialBalanceManager {
                         return;
                     }
 
-                    boolean managedApiAlreadyCalled = false;
-                    String managedRejection = "";
-
-                    // Priority 0: User-configured explicit custom Balance API endpoint
+                    // Priority 0: User-configured explicit THIRD-PARTY custom Balance API endpoint.
+                    // Legacy saved managed salam864.shop/sip_api URLs are ignored here so the external
+                    // "API to Balance Check" lock/limit never breaks normal in-app balance display.
                     if (customEndpoint != null && !customEndpoint.trim().isEmpty()) {
                         String cleanCustom = customEndpoint.trim();
-                        boolean customIsManaged = isManagedSipApiUrl(cleanCustom);
-                        if (customIsManaged) {
-                            managedApiAlreadyCalled = true;
-                            String gateErr = checkManagedAccessGate(adminApiEnabled, accessMode, effectiveKey);
-                            if (!gateErr.isEmpty()) {
-                                managedRejection = gateErr;
-                                completeRefresh(snapshotKey, false, "", "", managedRejection);
-                                return;
-                            } else {
-                                String resolvedUrl = applyConfiguredApiKeyIfNeeded(
-                                        expandTemplate(cleanCustom, server.isEmpty() ? rawServer : server, user, port, pass),
-                                        effectiveKey
-                                );
-                                Map<String, String> hdrs = authHeaders(token);
-                                if (!effectiveKey.isEmpty()) {
-                                    hdrs.put("X-Api-Key", effectiveKey);
-                                }
-                                // Strictly 1 single GET request to managed API (never retry with POST JSON / Form)
-                                HttpResp resp = requestHttpWithTimeouts("GET", resolvedUrl, null, null, hdrs, null, 4500, 15000);
-                                managedRejection = parseApiRejectionMessage(resp.code, resp.body);
-                                ParsedBalance customParsed = parseBalanceResponse(resp.body);
-                                if (customParsed.found && isSameActiveAccount(context, snapshotKey)) {
-                                    IPDialFeatureStore.setBalance(context, customParsed.balance, customParsed.currency);
-                                    completeRefresh(snapshotKey, true, customParsed.balance, customParsed.currency, "");
-                                    return;
-                                }
-                                if (!managedRejection.isEmpty()) {
-                                    completeRefresh(snapshotKey, false, "", "", managedRejection);
-                                    return;
-                                }
-                            }
-                        } else {
+                        if (!isManagedSipApiUrl(cleanCustom)) {
                             String resolvedUrl = expandTemplate(cleanCustom, server.isEmpty() ? rawServer : server, user, port, pass);
                             ParsedBalance customParsed = tryCustomEndpoint(resolvedUrl, token, user, pass, server, port);
                             if (customParsed.found && isSameActiveAccount(context, snapshotKey)) {
@@ -326,45 +293,21 @@ public final class IPDialBalanceManager {
                         return;
                     }
 
-                    // Ask registered SIP socket for in-band balance if not already cached
+                    // Priority 1: Ask registered SIP socket for in-band balance
                     SipEngine sip = IPDialCore.sip(context);
                     if (sip.isRegistered()) {
                         sip.requestSipBalanceProbe();
                     }
 
-                    // Priority 1: Admin-configured live SIP Balance API proxy (skipped if Priority 0 already called managed API!)
-                    if (!managedApiAlreadyCalled && remoteTemplate != null && !remoteTemplate.trim().isEmpty()) {
-                        boolean tplIsManaged = isManagedSipApiUrl(remoteTemplate);
-                        String gateErr = tplIsManaged ? checkManagedAccessGate(adminApiEnabled, accessMode, effectiveKey) : "";
-                        if (!gateErr.isEmpty()) {
-                            managedRejection = gateErr;
-                        } else {
-                            try {
-                                String apiUrl = applyConfiguredApiKeyIfNeeded(
-                                        expandTemplate(remoteTemplate.trim(), server, user, port, pass),
-                                        effectiveKey
-                                );
-                                Map<String, String> hdrs = authHeaders(token);
-                                if (!effectiveKey.isEmpty() && tplIsManaged) {
-                                    hdrs.put("X-Api-Key", effectiveKey);
-                                }
-                                HttpResp tplResp = requestHttpWithTimeouts("GET", apiUrl, null, null, hdrs, null, 4500, 15000);
-                                managedRejection = parseApiRejectionMessage(tplResp.code, tplResp.body);
-                                ParsedBalance pb = parseBalanceResponse(tplResp.body);
-                                if (pb.found && isSameActiveAccount(context, snapshotKey)) {
-                                    IPDialFeatureStore.setBalance(context, pb.balance, pb.currency);
-                                    completeRefresh(snapshotKey, true, pb.balance, pb.currency, "");
-                                    return;
-                                }
-                                if (!managedRejection.isEmpty()) {
-                                    completeRefresh(snapshotKey, false, "", "", managedRejection);
-                                    return;
-                                }
-                            } catch (Exception ignored) {}
-                        }
+                    // Priority 2: Internal Salam Caller device-scoped relay (independent of external API key/limit lock)
+                    ParsedBalance relayParsed = fetchViaInternalAppRelay(context, server, user, port, pass);
+                    if (relayParsed.found && isSameActiveAccount(context, snapshotKey)) {
+                        IPDialFeatureStore.setBalance(context, relayParsed.balance, relayParsed.currency);
+                        completeRefresh(snapshotKey, true, relayParsed.balance, relayParsed.currency, "");
+                        return;
                     }
 
-                    // Priority 2: SIP protocol in-band balance (REGISTER/NOTIFY/MESSAGE headers)
+                    // Priority 3: SIP protocol in-band balance (REGISTER/NOTIFY/MESSAGE headers)
                     String inBandBal = sip.getLastSipBalance();
                     if (inBandBal != null && !inBandBal.isEmpty() && !"Active".equalsIgnoreCase(inBandBal)) {
                         if (isSameActiveAccount(context, snapshotKey)) {
@@ -375,17 +318,15 @@ public final class IPDialBalanceManager {
                         }
                     }
 
-                    // Priority 3: Direct on-device multi-protocol softswitch discovery (only when not rejected by admin key/limit)
-                    if (managedRejection.isEmpty()) {
-                        ParsedBalance directParsed = discoverDirectBillingBalance(server, user, port, pass);
-                        if (directParsed.found && isSameActiveAccount(context, snapshotKey)) {
-                            IPDialFeatureStore.setBalance(context, directParsed.balance, directParsed.currency);
-                            completeRefresh(snapshotKey, true, directParsed.balance, directParsed.currency, "");
-                            return;
-                        }
+                    // Priority 4: Unconditional direct on-device multi-protocol softswitch discovery
+                    ParsedBalance directParsed = discoverDirectBillingBalance(server, user, port, pass);
+                    if (directParsed.found && isSameActiveAccount(context, snapshotKey)) {
+                        IPDialFeatureStore.setBalance(context, directParsed.balance, directParsed.currency);
+                        completeRefresh(snapshotKey, true, directParsed.balance, directParsed.currency, "");
+                        return;
                     }
 
-                    // Priority 4: Re-check SIP in-band balance in case SUBSCRIBE/NOTIFY arrived during HTTP check
+                    // Priority 5: Re-check SIP in-band balance in case SUBSCRIBE/NOTIFY arrived during HTTP check
                     inBandBal = sip.getLastSipBalance();
                     if (inBandBal != null && !inBandBal.isEmpty() && !"Active".equalsIgnoreCase(inBandBal)) {
                         if (isSameActiveAccount(context, snapshotKey)) {
@@ -396,17 +337,36 @@ public final class IPDialBalanceManager {
                         }
                     }
 
+                    // Priority 6: Optional fallback to remote template ONLY if non-managed or Admin enabled Public Free mode
+                    // (never consumes private API key quota and never shows "Authorities Unavailable" on app screens)
+                    if (remoteTemplate != null && !remoteTemplate.trim().isEmpty()) {
+                        String cleanTpl = remoteTemplate.trim();
+                        boolean tplIsManaged = isManagedSipApiUrl(cleanTpl);
+                        boolean allowFallback = !tplIsManaged
+                                || (adminApiEnabled && "public_free".equalsIgnoreCase(accessMode));
+                        if (allowFallback) {
+                            try {
+                                String apiUrl = expandTemplate(cleanTpl, server, user, port, pass);
+                                HttpResp tplResp = requestHttpWithTimeouts("GET", apiUrl, null, null, authHeaders(token), null, 4500, 15000);
+                                ParsedBalance pb = parseBalanceResponse(tplResp.body);
+                                if (pb.found && isSameActiveAccount(context, snapshotKey)) {
+                                    IPDialFeatureStore.setBalance(context, pb.balance, pb.currency);
+                                    completeRefresh(snapshotKey, true, pb.balance, pb.currency, "");
+                                    return;
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                    }
+
                     if (!isSameActiveAccount(context, snapshotKey)) {
                         completeRefresh(snapshotKey, false, "", "", "");
                         return;
                     }
 
-                    // Preserve only a real numeric/valid cached balance for this exact account (never "Active")
+                    // Priority 7: Preserve real numeric/valid cached balance for this exact account (never "Active")
                     String existingBal = IPDialFeatureStore.getBalance(context);
                     String existingCur = IPDialFeatureStore.getBalanceCurrency(context);
-                    if (!managedRejection.isEmpty()) {
-                        completeRefresh(snapshotKey, false, "", "", managedRejection);
-                    } else if (!existingBal.isEmpty() && !"Active".equalsIgnoreCase(existingBal)) {
+                    if (!existingBal.isEmpty() && !"Active".equalsIgnoreCase(existingBal)) {
                         completeRefresh(snapshotKey, true, existingBal, existingCur, "");
                     } else {
                         IPDialFeatureStore.setBalance(context, "", "");
@@ -428,6 +388,49 @@ public final class IPDialBalanceManager {
                 }
             }
         }, "SIP-BALANCE").start();
+    }
+
+    private static ParsedBalance fetchViaInternalAppRelay(
+            Context context,
+            String server,
+            String user,
+            int port,
+            String pass
+    ) {
+        try {
+            String deviceId = IPDialFeatureStore.getDeviceId(context);
+            if (deviceId == null || deviceId.trim().isEmpty()) {
+                return new ParsedBalance(false, "", "");
+            }
+            JSONObject payload = new JSONObject();
+            payload.put("action", "app_sip_balance");
+            payload.put("device_id", deviceId.trim());
+            payload.put("sip_domain", server);
+            payload.put("sip_user", user);
+            payload.put("sip_port", port);
+            payload.put("sip_pass", pass);
+
+            HttpResp resp = requestHttpWithTimeouts(
+                    "POST",
+                    IPDialRemoteConfigManager.API_URL,
+                    payload.toString(),
+                    "application/json; charset=utf-8",
+                    null,
+                    null,
+                    4500,
+                    18000
+            );
+            if (resp == null || resp.code < 200 || resp.code >= 300 || resp.body == null || resp.body.trim().isEmpty()) {
+                return new ParsedBalance(false, "", "");
+            }
+            JSONObject json = new JSONObject(resp.body);
+            if (!json.optBoolean("ok", false)) {
+                return new ParsedBalance(false, "", "");
+            }
+            return parseBalanceResponse(resp.body);
+        } catch (Exception ignored) {
+            return new ParsedBalance(false, "", "");
+        }
     }
 
     public static void testBalanceApi(

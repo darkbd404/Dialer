@@ -3653,7 +3653,6 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         showStatusMessage(if (saved.isNotBlank()) "Personal API key saved" else "Personal API key cleared")
-        refreshBalance()
     }
 
     fun saveBalanceApiConfig(customUrl: String, token: String) {
