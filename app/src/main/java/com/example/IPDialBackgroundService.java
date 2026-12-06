@@ -426,7 +426,9 @@ public class IPDialBackgroundService extends Service {
                 @Override public void run() {
                     try {
                         SipEngine engine = IPDialCore.sip(IPDialBackgroundService.this);
-                        if (!engine.isRegistered()) {
+                        if (engine.isInCall()) {
+                            engine.onNetworkChangedDuringCall();
+                        } else if (!engine.isRegistered()) {
                             engine.login(u, p, s, port);
                         } else {
                             engine.reconnect();

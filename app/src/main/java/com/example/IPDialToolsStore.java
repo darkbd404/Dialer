@@ -603,5 +603,20 @@ public final class IPDialToolsStore {
         return c == null ? "" : p(c).getString("pending_update_apk_path", "").trim();
     }
 
+    public static void setVoiceQualityMode(Context c, String mode) {
+        if (c == null) return;
+        String clean = mode == null ? SipHdAudioEngine.MODE_AUTO : mode.trim();
+        if (!SipHdAudioEngine.MODE_MOBILE_STABLE.equals(clean)
+                && !SipHdAudioEngine.MODE_WIFI_LOW_LATENCY.equals(clean)) {
+            clean = SipHdAudioEngine.MODE_AUTO;
+        }
+        p(c).edit().putString("voice_quality_mode", clean).apply();
+    }
+
+    public static String getVoiceQualityMode(Context c) {
+        if (c == null) return SipHdAudioEngine.MODE_AUTO;
+        return p(c).getString("voice_quality_mode", SipHdAudioEngine.MODE_AUTO);
+    }
+
     private IPDialToolsStore() {}
 }

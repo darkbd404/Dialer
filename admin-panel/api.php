@@ -1422,5 +1422,423 @@ if ($action === 'app_sip_balance') {
     ], 200);
 }
 
+if (in_array($action, ['media_session_invite', 'media_session_poll', 'media_session_respond', 'media_frame_push', 'media_frame_pull'], true)) {
+    // App-to-app live SIP Video Call & Screen Share signaling + single-slot latest-frame relay.
+    // Strictly requires a registered, non-blocked device_id and session participant authorization.
+    $devStmt = $pdo->prepare('SELECT device_id, is_blocked, sip_username, sip_server FROM devices WHERE device_id = ? LIMIT 1');
+    $devStmt->execute([$deviceId]);
+    $devRow = $devStmt->fetch();
+    if (!$devRow) {
+        json_response(['ok' => false, 'error' => 'Unregistered device'], 403);
+    }
+    if ((int)($devRow['is_blocked'] ?? 0) === 1) {
+        json_response(['ok' => false, 'error' => 'Device blocked'], 403);
+    }
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS app_media_sessions (
+            session_id TEXT PRIMARY KEY,
+            caller_device_id TEXT NOT NULL,
+            caller_sip TEXT NOT NULL,
+            caller_display TEXT NOT NULL DEFAULT '',
+            callee_sip TEXT NOT NULL,
+            callee_user TEXT NOT NULL DEFAULT '',
+            callee_device_id TEXT NOT NULL DEFAULT '',
+            initial_mode TEXT NOT NULL DEFAULT 'video',
+            caller_mode TEXT NOT NULL DEFAULT 'video',
+            callee_mode TEXT NOT NULL DEFAULT 'off',
+            status TEXT NOT NULL DEFAULT 'ringing',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    ");
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS app_media_latest_frames (
+            session_id TEXT NOT NULL,
+            sender_device_id TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'video',
+            seq INTEGER NOT NULL DEFAULT 0,
+            width INTEGER NOT NULL DEFAULT 0,
+            height INTEGER NOT NULL DEFAULT 0,
+            frame_b64 TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, sender_device_id)
+        )
+    ");
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_ams_callee ON app_media_sessions(callee_user, status, updated_at)');
+
+    // Lightweight automatic cleanup so SQLite stays tiny and fast
+    if (($now % 5) === 0 || $action === 'media_session_invite') {
+        $pdo->prepare("UPDATE app_media_sessions SET status = 'ended', updated_at = ? WHERE status = 'ringing' AND created_at < ?")
+            ->execute([$now, $now - 60]);
+        $pdo->prepare("UPDATE app_media_sessions SET status = 'ended', updated_at = ? WHERE status = 'accepted' AND updated_at < ?")
+            ->execute([$now, $now - 180]);
+        $pdo->prepare('DELETE FROM app_media_latest_frames WHERE updated_at < ?')->execute([$now - 120]);
+        $pdo->prepare('DELETE FROM app_media_sessions WHERE updated_at < ?')->execute([$now - 900]);
+    }
+
+    $normalizeMode = static function (string $m, string $fallback = 'off'): string {
+        $x = strtolower(trim($m));
+        return in_array($x, ['video', 'screen', 'off'], true) ? $x : $fallback;
+    };
+
+    if ($action === 'media_session_invite') {
+        $callerSip = substr(trim((string)($input['sender_sip'] ?? $devRow['sip_username'] ?? '')), 0, 140);
+        $callerDisp = substr(trim((string)($input['sender_display'] ?? $callerSip)), 0, 80);
+        $rawTarget = strtolower(substr(trim((string)($input['recipient_sip'] ?? $input['target_sip'] ?? '')), 0, 140));
+        $rawTarget = trim((string)preg_replace('/^sips?:/i', '', $rawTarget));
+        $mode = $normalizeMode((string)($input['mode'] ?? 'video'), 'video');
+        if ($mode === 'off') $mode = 'video';
+
+        if ($callerSip === '' || $rawTarget === '') {
+            json_response(['ok' => false, 'code' => 'missing_fields', 'error' => 'SIP account and target SIP ID are required'], 400);
+        }
+
+        $targetUser = strpos($rawTarget, '@') !== false ? trim(explode('@', $rawTarget, 2)[0]) : $rawTarget;
+        $targetDigits = preg_replace('/[^0-9a-zA-Z._-]/', '', $targetUser) ?? $targetUser;
+
+        // Verify recipient uses Salam Caller app
+        $foundDevId = '';
+        $recipientFound = false;
+        $recipientOnline = false;
+        $onlineCutoff = $now - ONLINE_TIMEOUT_SECONDS;
+
+        $dc = $pdo->prepare("
+            SELECT device_id, last_seen_at
+            FROM devices
+            WHERE is_blocked = 0 AND device_id <> ? AND (
+                lower(trim(sip_username)) = ?
+                OR lower(trim(sip_username)) = ?
+                OR lower(trim(sip_username)) LIKE ?
+                OR (sip_server <> '' AND lower(trim(sip_username) || '@' || trim(sip_server)) = ?)
+            )
+            ORDER BY last_seen_at DESC
+            LIMIT 1
+        ");
+        $dc->execute([$deviceId, $rawTarget, $targetUser, $targetUser . '@%', $rawTarget]);
+        $mDev = $dc->fetch();
+        if ($mDev) {
+            $recipientFound = true;
+            $foundDevId = (string)$mDev['device_id'];
+            if ((int)($mDev['last_seen_at'] ?? 0) >= $onlineCutoff) {
+                $recipientOnline = true;
+            }
+        } else {
+            $ac = $pdo->prepare("
+                SELECT a.device_id, d.last_seen_at
+                FROM device_sip_accounts a
+                LEFT JOIN devices d ON d.device_id = a.device_id
+                WHERE a.device_id <> ? AND COALESCE(d.is_blocked, 0) = 0 AND (
+                    lower(trim(a.username)) = ?
+                    OR lower(trim(a.username)) = ?
+                    OR lower(trim(a.username)) = ?
+                    OR (a.domain <> '' AND lower(trim(a.username) || '@' || trim(a.domain)) = ?)
+                )
+                ORDER BY COALESCE(d.last_seen_at, a.updated_at) DESC
+                LIMIT 1
+            ");
+            $ac->execute([$deviceId, $rawTarget, $targetUser, $targetDigits, $rawTarget]);
+            $mAcc = $ac->fetch();
+            if ($mAcc) {
+                $recipientFound = true;
+                $foundDevId = (string)$mAcc['device_id'];
+                if ((int)($mAcc['last_seen_at'] ?? 0) >= $onlineCutoff) {
+                    $recipientOnline = true;
+                }
+            }
+        }
+
+        if (!$recipientFound) {
+            json_response([
+                'ok' => false,
+                'code' => 'not_app_user',
+                'error' => 'Ei SIP user ekhono Salam Caller app-e registered noy. Video call & Screen share shudhu app-to-app kaj kore.',
+            ], 200);
+        }
+
+        // Rate-limit invite creation per device (max 30 per 10 mins)
+        $invCnt = $pdo->prepare('SELECT COUNT(*) FROM app_media_sessions WHERE caller_device_id = ? AND created_at >= ?');
+        $invCnt->execute([$deviceId, $now - 600]);
+        if ((int)$invCnt->fetchColumn() >= 30) {
+            json_response(['ok' => false, 'error' => 'Too many invitations. Try again shortly.'], 429);
+        }
+
+        // Close prior ringing/active sessions initiated by this caller
+        $pdo->prepare("UPDATE app_media_sessions SET status = 'ended', updated_at = ? WHERE caller_device_id = ? AND status IN ('ringing', 'accepted')")
+            ->execute([$now, $deviceId]);
+
+        $sessionId = bin2hex(random_bytes(12));
+        $ins = $pdo->prepare("
+            INSERT INTO app_media_sessions
+                (session_id, caller_device_id, caller_sip, caller_display, callee_sip, callee_user, callee_device_id, initial_mode, caller_mode, callee_mode, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'off', 'ringing', ?, ?)
+        ");
+        $ins->execute([
+            $sessionId,
+            $deviceId,
+            $callerSip,
+            $callerDisp !== '' ? $callerDisp : $callerSip,
+            $rawTarget,
+            $targetUser,
+            $foundDevId,
+            $mode,
+            $mode,
+            $now,
+            $now,
+        ]);
+
+        json_response([
+            'ok' => true,
+            'session_id' => $sessionId,
+            'mode' => $mode,
+            'callee_sip' => $rawTarget,
+            'callee_online' => $recipientOnline,
+            'status' => 'ringing',
+        ]);
+    }
+
+    if ($action === 'media_session_poll') {
+        $handles = resolve_device_sip_handles($pdo, $deviceId, $input);
+        $incoming = null;
+
+        if (!empty($handles)) {
+            $ph = implode(',', array_fill(0, count($handles), '?'));
+            $stmtIn = $pdo->prepare("
+                SELECT session_id, caller_sip, caller_display, callee_sip, initial_mode, caller_mode, status, created_at
+                FROM app_media_sessions
+                WHERE status = 'ringing'
+                  AND caller_device_id <> ?
+                  AND created_at >= ?
+                  AND (
+                      callee_device_id = ?
+                      OR lower(callee_sip) IN ({$ph})
+                      OR lower(callee_user) IN ({$ph})
+                  )
+                ORDER BY created_at DESC
+                LIMIT 1
+            ");
+            $stmtIn->execute(array_merge([$deviceId, $now - 50, $deviceId], $handles, $handles));
+            $rowIn = $stmtIn->fetch();
+            if ($rowIn) {
+                $incoming = [
+                    'session_id' => (string)$rowIn['session_id'],
+                    'caller_sip' => (string)$rowIn['caller_sip'],
+                    'caller_display' => (string)$rowIn['caller_display'],
+                    'mode' => (string)$rowIn['initial_mode'],
+                    'created_at' => (int)$rowIn['created_at'],
+                ];
+            }
+        } else {
+            $stmtIn = $pdo->prepare("
+                SELECT session_id, caller_sip, caller_display, callee_sip, initial_mode, caller_mode, status, created_at
+                FROM app_media_sessions
+                WHERE status = 'ringing' AND caller_device_id <> ? AND callee_device_id = ? AND created_at >= ?
+                ORDER BY created_at DESC LIMIT 1
+            ");
+            $stmtIn->execute([$deviceId, $deviceId, $now - 50]);
+            $rowIn = $stmtIn->fetch();
+            if ($rowIn) {
+                $incoming = [
+                    'session_id' => (string)$rowIn['session_id'],
+                    'caller_sip' => (string)$rowIn['caller_sip'],
+                    'caller_display' => (string)$rowIn['caller_display'],
+                    'mode' => (string)$rowIn['initial_mode'],
+                    'created_at' => (int)$rowIn['created_at'],
+                ];
+            }
+        }
+
+        $activeState = null;
+        $reqSid = preg_replace('/[^a-f0-9]/i', '', (string)($input['session_id'] ?? ''));
+        if ($reqSid !== '' && strlen($reqSid) <= 40) {
+            $sStmt = $pdo->prepare('SELECT * FROM app_media_sessions WHERE session_id = ? LIMIT 1');
+            $sStmt->execute([$reqSid]);
+            $sRow = $sStmt->fetch();
+            if ($sRow && ((string)$sRow['caller_device_id'] === $deviceId || (string)$sRow['callee_device_id'] === $deviceId)) {
+                $isCaller = ((string)$sRow['caller_device_id'] === $deviceId);
+                $activeState = [
+                    'session_id' => (string)$sRow['session_id'],
+                    'status' => (string)$sRow['status'],
+                    'peer_mode' => $isCaller ? (string)$sRow['callee_mode'] : (string)$sRow['caller_mode'],
+                    'my_mode' => $isCaller ? (string)$sRow['caller_mode'] : (string)$sRow['callee_mode'],
+                    'updated_at' => (int)$sRow['updated_at'],
+                ];
+            }
+        }
+
+        json_response([
+            'ok' => true,
+            'incoming' => $incoming,
+            'session' => $activeState,
+        ]);
+    }
+
+    if ($action === 'media_session_respond') {
+        $sid = preg_replace('/[^a-f0-9]/i', '', (string)($input['session_id'] ?? ''));
+        $decision = strtolower(trim((string)($input['decision'] ?? '')));
+        if ($sid === '' || !in_array($decision, ['accept', 'reject', 'end', 'set_mode'], true)) {
+            json_response(['ok' => false, 'error' => 'Invalid session response parameters'], 400);
+        }
+
+        $sStmt = $pdo->prepare('SELECT * FROM app_media_sessions WHERE session_id = ? LIMIT 1');
+        $sStmt->execute([$sid]);
+        $sRow = $sStmt->fetch();
+        if (!$sRow) {
+            json_response(['ok' => false, 'error' => 'Session not found'], 404);
+        }
+
+        $isCaller = ((string)$sRow['caller_device_id'] === $deviceId);
+        $isCallee = ((string)$sRow['callee_device_id'] === $deviceId);
+        if (!$isCaller && !$isCallee) {
+            $handles = resolve_device_sip_handles($pdo, $deviceId, $input);
+            if (in_array(strtolower((string)$sRow['callee_sip']), $handles, true)
+                || in_array(strtolower((string)$sRow['callee_user']), $handles, true)) {
+                $isCallee = true;
+            }
+        }
+        if (!$isCaller && !$isCallee) {
+            json_response(['ok' => false, 'error' => 'Forbidden'], 403);
+        }
+
+        if ($decision === 'accept') {
+            $myMode = $normalizeMode((string)($input['mode'] ?? 'video'), 'video');
+            $pdo->prepare("UPDATE app_media_sessions SET status = 'accepted', callee_device_id = ?, callee_mode = ?, updated_at = ? WHERE session_id = ?")
+                ->execute([$deviceId, $myMode, $now, $sid]);
+            json_response(['ok' => true, 'session_id' => $sid, 'status' => 'accepted', 'my_mode' => $myMode]);
+        }
+
+        if ($decision === 'reject') {
+            $pdo->prepare("UPDATE app_media_sessions SET status = 'rejected', updated_at = ? WHERE session_id = ?")
+                ->execute([$now, $sid]);
+            $pdo->prepare('DELETE FROM app_media_latest_frames WHERE session_id = ?')->execute([$sid]);
+            json_response(['ok' => true, 'session_id' => $sid, 'status' => 'rejected']);
+        }
+
+        if ($decision === 'end') {
+            $pdo->prepare("UPDATE app_media_sessions SET status = 'ended', updated_at = ? WHERE session_id = ?")
+                ->execute([$now, $sid]);
+            $pdo->prepare('DELETE FROM app_media_latest_frames WHERE session_id = ?')->execute([$sid]);
+            json_response(['ok' => true, 'session_id' => $sid, 'status' => 'ended']);
+        }
+
+        // set_mode
+        $newMode = $normalizeMode((string)($input['mode'] ?? 'off'), 'off');
+        if ($isCaller) {
+            $pdo->prepare('UPDATE app_media_sessions SET caller_mode = ?, updated_at = ? WHERE session_id = ?')
+                ->execute([$newMode, $now, $sid]);
+        } else {
+            $pdo->prepare('UPDATE app_media_sessions SET callee_mode = ?, updated_at = ? WHERE session_id = ?')
+                ->execute([$newMode, $now, $sid]);
+        }
+        if ($newMode === 'off') {
+            $pdo->prepare('DELETE FROM app_media_latest_frames WHERE session_id = ? AND sender_device_id = ?')
+                ->execute([$sid, $deviceId]);
+        }
+        json_response(['ok' => true, 'session_id' => $sid, 'mode' => $newMode]);
+    }
+
+    if ($action === 'media_frame_push') {
+        $sid = preg_replace('/[^a-f0-9]/i', '', (string)($input['session_id'] ?? ''));
+        $kind = $normalizeMode((string)($input['kind'] ?? 'video'), 'video');
+        $seq = max(1, (int)($input['seq'] ?? 1));
+        $w = max(0, min(1920, (int)($input['width'] ?? 0)));
+        $h = max(0, min(1920, (int)($input['height'] ?? 0)));
+        $frameB64 = trim((string)($input['frame_b64'] ?? ''));
+
+        if ($sid === '' || $frameB64 === '' || strlen($frameB64) > 220000) {
+            json_response(['ok' => false, 'error' => 'Invalid or oversized frame'], 400);
+        }
+        // Only accept valid base64-encoded JPEG frames (header FF D8 FF -> /9j/)
+        if (strpos($frameB64, '/9j/') !== 0 || !preg_match('/^[A-Za-z0-9+\/=]+$/', $frameB64)) {
+            json_response(['ok' => false, 'error' => 'Invalid JPEG frame encoding'], 400);
+        }
+
+        $sStmt = $pdo->prepare('SELECT caller_device_id, callee_device_id, status FROM app_media_sessions WHERE session_id = ? LIMIT 1');
+        $sStmt->execute([$sid]);
+        $sRow = $sStmt->fetch();
+        if (!$sRow) {
+            json_response(['ok' => false, 'status' => 'ended', 'error' => 'Session ended'], 200);
+        }
+        $isCaller = ((string)$sRow['caller_device_id'] === $deviceId);
+        $isCallee = ((string)$sRow['callee_device_id'] === $deviceId);
+        if (!$isCaller && !$isCallee) {
+            json_response(['ok' => false, 'error' => 'Forbidden'], 403);
+        }
+        $status = (string)$sRow['status'];
+        if ($status === 'ended' || $status === 'rejected') {
+            json_response(['ok' => false, 'status' => $status], 200);
+        }
+
+        $pdo->prepare("
+            INSERT OR REPLACE INTO app_media_latest_frames
+                (session_id, sender_device_id, kind, seq, width, height, frame_b64, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ")->execute([$sid, $deviceId, $kind, $seq, $w, $h, $frameB64, $now]);
+
+        $col = $isCaller ? 'caller_mode' : 'callee_mode';
+        $pdo->prepare("UPDATE app_media_sessions SET {$col} = ?, updated_at = ? WHERE session_id = ?")
+            ->execute([$kind, $now, $sid]);
+
+        json_response(['ok' => true, 'status' => $status, 'seq' => $seq]);
+    }
+
+    if ($action === 'media_frame_pull') {
+        $sid = preg_replace('/[^a-f0-9]/i', '', (string)($input['session_id'] ?? ''));
+        $sinceSeq = max(0, (int)($input['since_seq'] ?? 0));
+        if ($sid === '') {
+            json_response(['ok' => false, 'error' => 'session_id required'], 400);
+        }
+
+        $sStmt = $pdo->prepare('SELECT caller_device_id, callee_device_id, caller_mode, callee_mode, status FROM app_media_sessions WHERE session_id = ? LIMIT 1');
+        $sStmt->execute([$sid]);
+        $sRow = $sStmt->fetch();
+        if (!$sRow) {
+            json_response(['ok' => true, 'status' => 'ended', 'peer_mode' => 'off', 'has_frame' => false]);
+        }
+        $isCaller = ((string)$sRow['caller_device_id'] === $deviceId);
+        $isCallee = ((string)$sRow['callee_device_id'] === $deviceId);
+        if (!$isCaller && !$isCallee) {
+            json_response(['ok' => false, 'error' => 'Forbidden'], 403);
+        }
+
+        $status = (string)$sRow['status'];
+        $peerMode = $isCaller ? (string)$sRow['callee_mode'] : (string)$sRow['caller_mode'];
+
+        if ($status !== 'accepted') {
+            json_response([
+                'ok' => true,
+                'status' => $status,
+                'peer_mode' => $peerMode,
+                'has_frame' => false,
+            ]);
+        }
+
+        $fStmt = $pdo->prepare('SELECT kind, seq, width, height, frame_b64, updated_at FROM app_media_latest_frames WHERE session_id = ? AND sender_device_id <> ? LIMIT 1');
+        $fStmt->execute([$sid, $deviceId]);
+        $fRow = $fStmt->fetch();
+        if ($fRow && (int)$fRow['seq'] > $sinceSeq) {
+            json_response([
+                'ok' => true,
+                'status' => $status,
+                'peer_mode' => $peerMode,
+                'has_frame' => true,
+                'kind' => (string)$fRow['kind'],
+                'seq' => (int)$fRow['seq'],
+                'width' => (int)$fRow['width'],
+                'height' => (int)$fRow['height'],
+                'frame_b64' => (string)$fRow['frame_b64'],
+                'updated_at' => (int)$fRow['updated_at'],
+            ]);
+        }
+
+        json_response([
+            'ok' => true,
+            'status' => $status,
+            'peer_mode' => $peerMode,
+            'has_frame' => false,
+        ]);
+    }
+}
+
 json_response(['ok' => false, 'error' => 'Unknown action'], 400);
 

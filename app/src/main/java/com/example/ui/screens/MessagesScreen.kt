@@ -63,7 +63,9 @@ fun MessagesScreen(
     onStartP2pChat: () -> Unit = { onOpenConversation("") },
     onRefreshP2pMessages: () -> Unit = {},
     onStartP2pPolling: () -> Unit = {},
-    onStopP2pPolling: () -> Unit = {}
+    onStopP2pPolling: () -> Unit = {},
+    onStartVideoCall: (String) -> Unit = {},
+    onStartScreenShare: (String) -> Unit = {}
 ) {
     DisposableEffect(Unit) {
         onStartP2pPolling()
@@ -85,7 +87,9 @@ fun MessagesScreen(
             onCallNumber = onCallNumber,
             onRefreshBalance = onRefreshBalance,
             onRefreshP2p = onRefreshP2pMessages,
-            onRequestSmsPermission = onRequestSmsPermission
+            onRequestSmsPermission = onRequestSmsPermission,
+            onStartVideoCall = onStartVideoCall,
+            onStartScreenShare = onStartScreenShare
         )
         return
     }
@@ -597,7 +601,9 @@ private fun MessageThreadView(
     onCallNumber: (String) -> Unit,
     onRefreshBalance: () -> Unit,
     onRefreshP2p: () -> Unit,
-    onRequestSmsPermission: () -> Unit
+    onRequestSmsPermission: () -> Unit,
+    onStartVideoCall: (String) -> Unit = {},
+    onStartScreenShare: (String) -> Unit = {}
 ) {
     var recipient by remember(initialPeer) { mutableStateOf(initialPeer) }
     var messageBody by remember { mutableStateOf("") }
@@ -703,6 +709,26 @@ private fun MessageThreadView(
                     }
                     IconButton(onClick = { onCallNumber(cleanPeer) }) {
                         Icon(Icons.Rounded.Call, contentDescription = "Call $cleanPeer", tint = EmeraldCall)
+                    }
+                    IconButton(
+                        onClick = { onStartVideoCall(cleanPeer) },
+                        modifier = Modifier.testTag("thread_video_call_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Videocam,
+                            contentDescription = "SIP video call $cleanPeer",
+                            tint = GoogleBlue
+                        )
+                    }
+                    IconButton(
+                        onClick = { onStartScreenShare(cleanPeer) },
+                        modifier = Modifier.testTag("thread_screen_share_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.ScreenShare,
+                            contentDescription = "Share screen with $cleanPeer",
+                            tint = CyanSip
+                        )
                     }
                     IconButton(onClick = { onDeleteThread(cleanPeer) }) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete conversation", tint = CrimsonAlert)

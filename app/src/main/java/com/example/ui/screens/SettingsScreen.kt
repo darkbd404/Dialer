@@ -125,13 +125,15 @@ fun SettingsScreen(
     onOpenDynamicUrl: (String) -> Unit,
     onShowStatusMessage: (String) -> Unit,
     onOpenSoundSettings: () -> Unit = {},
-    onConsumeOpenLiveChat: () -> Unit = {}
+    onConsumeOpenLiveChat: () -> Unit = {},
+    onSelectVoiceQualityMode: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var showSipAccountSheet by remember { mutableStateOf(false) }
     var showRecordingsSheet by remember { mutableStateOf(false) }
     var showSimNamesDialog by remember { mutableStateOf(false) }
     var showDefaultChannelDialog by remember { mutableStateOf(false) }
+    var showVoiceQualityDialog by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showInstallGuideDialog by remember { mutableStateOf(false) }
     var showBalanceTransferDialog by remember { mutableStateOf(false) }
@@ -934,14 +936,31 @@ fun SettingsScreen(
                     )
                 }
             }
+            add { mod ->
+                val modePill = when (state.voiceQualityMode) {
+                    com.example.SipHdAudioEngine.MODE_MOBILE_STABLE -> "Mobile HD"
+                    com.example.SipHdAudioEngine.MODE_WIFI_LOW_LATENCY -> "WiFi Fast"
+                    else -> "Auto HD"
+                }
+                SettingsGridTile(
+                    icon = Icons.Rounded.SurroundSound,
+                    badgeColor = EmeraldCall,
+                    title = "HD Voice Engine",
+                    subtitle = "Anti-jitter, PLC & DSP",
+                    pillText = modePill,
+                    pillColor = EmeraldCall,
+                    modifier = mod.testTag("tile_hd_voice_mode"),
+                    onClick = { showVoiceQualityDialog = true }
+                )
+            }
             if (isFeatureEnabled("app_version")) {
                 add { mod ->
                     val maint = isFeatureMaint("app_version")
                     val defaultTitle = if (state.updateAvailable) "Update Ready" else "App Version"
                     val defaultSub = if (state.updateAvailable && state.updateVersionName.isNotBlank()) {
-                        "v${state.updateVersionName} available"
+                        "v${com.example.BuildConfig.VERSION_NAME} → v${state.updateVersionName}"
                     } else {
-                        "v${com.example.BuildConfig.VERSION_NAME}"
+                        "Version ${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})"
                     }
                     SettingsGridTile(
                         icon = Icons.Rounded.SystemUpdate,
@@ -952,7 +971,7 @@ fun SettingsScreen(
                             maint -> "Maint"
                             state.isCheckingRemoteStatus -> "Checking"
                             state.updateAvailable -> "Update Now"
-                            else -> "Check"
+                            else -> "v${com.example.BuildConfig.VERSION_NAME}"
                         },
                         pillColor = if (maint) AmberSim2 else if (state.updateAvailable) EmeraldCall else GoogleBlue,
                         modifier = mod.testTag("tile_app_version"),
@@ -1252,7 +1271,142 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(28.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 18.dp, bottom = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        if (state.updateAvailable) onUpdateNow() else onCheckForUpdates()
+                    }
+                    .testTag("settings_version_footer_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (state.updateAvailable) AmberSim2 else EmeraldCall)
+                    )
+                    Text(
+                        text = if (state.updateAvailable && state.updateVersionName.isNotBlank()) {
+                            "Salam Caller • Version ${com.example.BuildConfig.VERSION_NAME} (Update v${state.updateVersionName})"
+                        } else {
+                            "Salam Caller • Version ${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = JetBrainsMonoFontFamily
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+
+    if (showVoiceQualityDialog) {
+        val options = listOf(
+            Triple(
+                com.example.SipHdAudioEngine.MODE_AUTO,
+                "Auto HD Adaptive (Recommended)",
+                "Automatically adjusts jitter buffer, echo/noise cancellation & packet-loss concealment for Mobile Data and WiFi."
+            ),
+            Triple(
+                com.example.SipHdAudioEngine.MODE_MOBILE_STABLE,
+                "Ultra-Stable Mobile Data",
+                "Extra anti-jitter smoothing for weak 3G/4G/5G signals so voice stays smooth without chopping or cutting out."
+            ),
+            Triple(
+                com.example.SipHdAudioEngine.MODE_WIFI_LOW_LATENCY,
+                "Low-Latency WiFi HD",
+                "Tightest response delay for fast, stable broadband WiFi networks with full 16 kHz wideband voice DSP."
+            )
+        )
+        AlertDialog(
+            onDismissRequest = { showVoiceQualityDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.SurroundSound,
+                    contentDescription = null,
+                    tint = EmeraldCall
+                )
+            },
+            title = { Text("HD Voice & Network Stability") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Changes apply immediately — even during an active SIP call.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    options.forEach { (key, title, desc) ->
+                        val selected = state.voiceQualityMode == key
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) {
+                                EmeraldCall.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onSelectVoiceQualityMode(key)
+                                    showVoiceQualityDialog = false
+                                }
+                                .testTag("voice_mode_option_$key")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = {
+                                        onSelectVoiceQualityMode(key)
+                                        showVoiceQualityDialog = false
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVoiceQualityDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     if (showDefaultChannelDialog) {

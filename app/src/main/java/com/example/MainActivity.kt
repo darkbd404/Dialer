@@ -1,12 +1,15 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.media.RingtoneManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -62,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -78,10 +82,12 @@ import com.example.ui.screens.CallTariffSheet
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.DialPadScreen
 import com.example.ui.screens.InCallOverlay
+import com.example.ui.screens.IncomingMediaInviteBanner
 import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SoundSettingsSheet
+import com.example.ui.screens.StandaloneAppMediaOverlay
 import com.example.ui.screens.TransferRechargeHistorySheet
 import com.example.ui.theme.SalamCallerTheme
 
@@ -251,6 +257,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var pendingCameraAction: (() -> Unit)? = null
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingCameraAction
+        pendingCameraAction = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            viewModel.showStatusMessage("Camera permission is required for SIP video calls")
+        }
+    }
+
+    private fun runWithCameraPermission(action: () -> Unit) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            action()
+        } else {
+            pendingCameraAction = action
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        viewModel.onScreenCapturePermissionResult(res.resultCode, res.data)
+    }
+
+    private fun launchScreenShare(target: String, displayName: String = "") {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        if (mpm == null) {
+            viewModel.showStatusMessage("Screen sharing is unavailable on this device")
+            return
+        }
+        viewModel.prepareScreenShareTarget(target, displayName)
+        try {
+            screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+        } catch (e: Exception) {
+            viewModel.showStatusMessage("Unable to request screen share permission: ${e.message}")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -393,6 +442,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onInstallPendingApk = {
                         viewModel.resumePendingApkInstallIfAllowed(this, userTriggered = true)
+                    },
+                    onRunWithCameraPermission = { action ->
+                        runWithCameraPermission(action)
+                    },
+                    onRequestScreenShare = { target, displayName ->
+                        launchScreenShare(target, displayName)
                     }
                 )
             }
@@ -490,9 +545,12 @@ private fun SalamCallerApp(
     onExportRecording: (RecordingEntry) -> Unit,
     onPickSystemSound: (String) -> Unit,
     onStartInAppUpdate: () -> Unit,
-    onInstallPendingApk: () -> Unit
+    onInstallPendingApk: () -> Unit,
+    onRunWithCameraPermission: (() -> Unit) -> Unit,
+    onRequestScreenShare: (String, String) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    val mediaState by viewModel.appMediaState.collectAsStateWithLifecycle()
 
     LaunchedEffect(state.statusBannerMessage) {
         val msg = state.statusBannerMessage
@@ -666,6 +724,20 @@ private fun SalamCallerApp(
                                     onRefreshBalance = viewModel::refreshBalance,
                                     onOpenSipSettings = { viewModel.selectTab(4) },
                                     onOpenCallTariffs = { q -> viewModel.openCallTariffSheet(q) },
+                                    onStartVideoCall = { num ->
+                                        val clean = num.trim()
+                                        if (clean.isNotEmpty()) {
+                                            onRunWithCameraPermission {
+                                                viewModel.startSipVideoCall(clean, alsoStartVoice = true)
+                                            }
+                                        }
+                                    },
+                                    onStartScreenShare = { num ->
+                                        val clean = num.trim()
+                                        if (clean.isNotEmpty()) {
+                                            onRequestScreenShare(clean, "")
+                                        }
+                                    },
                                     onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
                                 )
                                 3 -> MessagesScreen(
@@ -688,7 +760,21 @@ private fun SalamCallerApp(
                                     },
                                     onRefreshP2pMessages = { viewModel.refreshSipP2pMessages(silent = false) },
                                     onStartP2pPolling = viewModel::startSipP2pPolling,
-                                    onStopP2pPolling = viewModel::stopSipP2pPolling
+                                    onStopP2pPolling = viewModel::stopSipP2pPolling,
+                                    onStartVideoCall = { peer ->
+                                        val clean = peer.trim()
+                                        if (clean.isNotEmpty()) {
+                                            onRunWithCameraPermission {
+                                                viewModel.startSipVideoCall(clean, alsoStartVoice = false)
+                                            }
+                                        }
+                                    },
+                                    onStartScreenShare = { peer ->
+                                        val clean = peer.trim()
+                                        if (clean.isNotEmpty()) {
+                                            onRequestScreenShare(clean, "")
+                                        }
+                                    }
                                 )
                                 else -> SettingsScreen(
                             state = state,
@@ -745,7 +831,8 @@ private fun SalamCallerApp(
                             onOpenDynamicUrl = viewModel::openDynamicUrl,
                             onShowStatusMessage = viewModel::showStatusMessage,
                             onOpenSoundSettings = viewModel::openSoundSettings,
-                            onConsumeOpenLiveChat = viewModel::consumeOpenLiveChatRequest
+                            onConsumeOpenLiveChat = viewModel::consumeOpenLiveChatRequest,
+                            onSelectVoiceQualityMode = viewModel::setVoiceQualityMode
                         )
                             }
                         }
@@ -804,7 +891,70 @@ private fun SalamCallerApp(
                 onOpenAddParticipant = viewModel::openAddParticipantDialog,
                 onDismissAddParticipant = viewModel::dismissAddParticipantDialog,
                 onAddParticipant = viewModel::initiateGroupConferenceCall,
-                onRemoveParticipant = viewModel::removeGroupParticipant
+                onRemoveParticipant = viewModel::removeGroupParticipant,
+                mediaState = mediaState,
+                onToggleVideoCall = {
+                    if (mediaState.active) {
+                        if (mediaState.localMode == "video") {
+                            viewModel.toggleMediaCamera()
+                        } else {
+                            onRunWithCameraPermission { viewModel.toggleMediaCamera() }
+                        }
+                    } else {
+                        val target = state.activeCallNumber.trim()
+                        if (target.isNotEmpty()) {
+                            onRunWithCameraPermission {
+                                viewModel.startSipVideoCall(
+                                    targetRaw = target,
+                                    displayName = state.activeCallName,
+                                    alsoStartVoice = false
+                                )
+                            }
+                        } else {
+                            viewModel.showStatusMessage("No active call peer for video")
+                        }
+                    }
+                },
+                onSwitchCamera = viewModel::switchMediaCamera,
+                onToggleScreenShare = {
+                    if (mediaState.active && mediaState.localMode == "screen") {
+                        viewModel.stopScreenShare()
+                    } else {
+                        val target = state.activeCallNumber.trim()
+                        if (target.isNotEmpty() || mediaState.active) {
+                            onRequestScreenShare(target, state.activeCallName)
+                        } else {
+                            viewModel.showStatusMessage("No active call peer for screen sharing")
+                        }
+                    }
+                }
+            )
+        } else if (mediaState.active) {
+            BackHandler { viewModel.stopMediaSession() }
+            StandaloneAppMediaOverlay(
+                media = mediaState,
+                onToggleCamera = {
+                    if (mediaState.localMode == "video") {
+                        viewModel.toggleMediaCamera()
+                    } else {
+                        onRunWithCameraPermission { viewModel.toggleMediaCamera() }
+                    }
+                },
+                onSwitchCamera = viewModel::switchMediaCamera,
+                onToggleScreenShare = {
+                    if (mediaState.localMode == "screen") {
+                        viewModel.stopScreenShare()
+                    } else {
+                        onRequestScreenShare(mediaState.peerSip, mediaState.peerDisplay)
+                    }
+                },
+                onStartVoiceCall = {
+                    val peer = mediaState.peerSip.trim()
+                    if (peer.isNotEmpty()) {
+                        viewModel.placeCallOnChannel(peer, IPDialFeatureStore.CHANNEL_SIP)
+                    }
+                },
+                onEndSession = viewModel::stopMediaSession
             )
         }
 
@@ -908,6 +1058,22 @@ private fun SalamCallerApp(
                     TextButton(onClick = viewModel::dismissDriveManualLinkDialog) {
                         Text("Cancel")
                     }
+                }
+            )
+        }
+        Box(modifier = Modifier.align(Alignment.TopCenter)) {
+            IncomingMediaInviteBanner(
+                invite = mediaState.incomingInvite,
+                onAcceptVideo = { invite ->
+                    onRunWithCameraPermission {
+                        viewModel.acceptIncomingMediaInvite(invite, withCamera = true)
+                    }
+                },
+                onAcceptViewOnly = { invite ->
+                    viewModel.acceptIncomingMediaInvite(invite, withCamera = false)
+                },
+                onDecline = { invite ->
+                    viewModel.rejectIncomingMediaInvite(invite)
                 }
             )
         }

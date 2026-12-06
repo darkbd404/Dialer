@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,12 +20,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.AppMediaState
 import com.example.CallScreenMode
 import com.example.DialerUiState
 import com.example.IPDialContactReader
@@ -47,53 +51,106 @@ fun InCallOverlay(
     onOpenAddParticipant: () -> Unit = {},
     onDismissAddParticipant: () -> Unit = {},
     onAddParticipant: (String) -> Unit = {},
-    onRemoveParticipant: (String) -> Unit = {}
+    onRemoveParticipant: (String) -> Unit = {},
+    mediaState: AppMediaState = AppMediaState(),
+    onToggleVideoCall: () -> Unit = {},
+    onSwitchCamera: () -> Unit = {},
+    onToggleScreenShare: () -> Unit = {}
 ) {
     val bgBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xFF131314), Color(0xFF192233), Color(0xFF131314))
+        colors = listOf(Color(0xFF0D111A), Color(0xFF162238), Color(0xFF0D111A))
     )
+    val hasRemoteMedia = mediaState.active && mediaState.remoteBitmap != null && !mediaState.remoteBitmap.isRecycled
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(bgBrush)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 24.dp, vertical = 20.dp)
     ) {
+        // Full-bleed live Remote Video / Shared Screen when active during call
+        if (hasRemoteMedia) {
+            val remoteBmp = mediaState.remoteBitmap!!
+            val img = remember(remoteBmp) { remoteBmp.asImageBitmap() }
+            Image(
+                bitmap = img,
+                contentDescription = if (mediaState.remoteKind == "screen") "Shared screen" else "Remote video",
+                contentScale = if (mediaState.remoteKind == "screen") ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            )
+            // Subtle top & bottom readability scrims
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)))
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
+            )
+        }
+
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Clean Pixel Top Chip (NO recording banner/disclosure shown)
+            // Top HD Voice & Live Network Quality HUD
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFF282A2C)
+                    color = Color(0xFF202530).copy(alpha = 0.88f)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Public,
+                            imageVector = when {
+                                mediaState.active && mediaState.remoteKind == "screen" && mediaState.peerMode == "screen" -> Icons.Rounded.ScreenShare
+                                mediaState.active -> Icons.Rounded.Videocam
+                                else -> Icons.Rounded.GraphicEq
+                            },
                             contentDescription = null,
-                            tint = GoogleBlueBright,
+                            tint = if (mediaState.active) EmeraldCallBright else GoogleBlueBright,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (state.callScreenMode == CallScreenMode.INCOMING_SIP)
-                                "Incoming SIP Call"
-                            else
-                                "SIP HD Voice",
+                            text = when {
+                                state.callScreenMode == CallScreenMode.INCOMING_SIP -> "Incoming SIP Call"
+                                mediaState.active && mediaState.localMode == "screen" -> "HD Voice • Sharing Screen"
+                                mediaState.active && mediaState.peerMode == "screen" -> "HD Voice • Viewing Screen"
+                                mediaState.active -> "SIP HD Video Call"
+                                else -> "SIP HD Clear Voice"
+                            },
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = Color(0xFFE3E3E3)
                         )
                     }
+                }
+
+                if (state.isCallConnected) {
+                    CallAudioQualityPill(
+                        codecLabel = state.callCodecLabel,
+                        networkLabel = state.callNetworkLabel,
+                        jitterMs = state.callJitterMs,
+                        lossPercent = state.callLossPercent,
+                        qualityLabel = state.callQualityLabel,
+                        bars = state.callQualityBars
+                    )
                 }
             }
 
@@ -113,21 +170,22 @@ fun InCallOverlay(
                 }
                 val initial = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "S"
 
-                Box(
-                    modifier = Modifier
-                        .size(104.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF0842A0)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = initial,
-                        style = MaterialTheme.typography.displaySmall.copy(fontSize = 40.sp),
-                        color = GoogleBlueContainerLight
-                    )
+                if (!hasRemoteMedia) {
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0842A0)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = initial,
+                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 38.sp),
+                            color = GoogleBlueContainerLight
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
                 }
-
-                Spacer(modifier = Modifier.height(22.dp))
 
                 Text(
                     text = displayName,
@@ -297,11 +355,11 @@ fun InCallOverlay(
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(28.dp),
-                            color = Color(0xFF1E1F20).copy(alpha = 0.9f)
+                            color = Color(0xFF181C24).copy(alpha = if (hasRemoteMedia) 0.80f else 0.92f)
                         ) {
                             Column(
-                                modifier = Modifier.padding(vertical = 18.dp, horizontal = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(18.dp)
+                                modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -314,16 +372,24 @@ fun InCallOverlay(
                                         onClick = onToggleMute
                                     )
                                     PixelCallToolButton(
-                                        label = "Keypad",
-                                        icon = Icons.Rounded.Dialpad,
-                                        active = state.showInCallKeypad,
-                                        onClick = onToggleKeypad
-                                    )
-                                    PixelCallToolButton(
                                         label = "Speaker",
                                         icon = Icons.AutoMirrored.Rounded.VolumeUp,
                                         active = state.isSpeaker,
                                         onClick = onToggleSpeaker
+                                    )
+                                    PixelCallToolButton(
+                                        label = if (mediaState.active && mediaState.localMode == "video") "Cam On" else "Video",
+                                        icon = if (mediaState.active && mediaState.localMode == "video") Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                        active = mediaState.active && mediaState.localMode == "video",
+                                        modifier = Modifier.testTag("incall_video_button"),
+                                        onClick = onToggleVideoCall
+                                    )
+                                    PixelCallToolButton(
+                                        label = if (mediaState.active && mediaState.localMode == "screen") "Stop Share" else "Share",
+                                        icon = if (mediaState.active && mediaState.localMode == "screen") Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                                        active = mediaState.active && mediaState.localMode == "screen",
+                                        modifier = Modifier.testTag("incall_screen_share_button"),
+                                        onClick = onToggleScreenShare
                                     )
                                 }
 
@@ -332,41 +398,44 @@ fun InCallOverlay(
                                     horizontalArrangement = Arrangement.SpaceEvenly
                                 ) {
                                     PixelCallToolButton(
+                                        label = "Keypad",
+                                        icon = Icons.Rounded.Dialpad,
+                                        active = state.showInCallKeypad,
+                                        onClick = onToggleKeypad
+                                    )
+                                    PixelCallToolButton(
                                         label = "Hold",
                                         icon = Icons.Rounded.Pause,
                                         active = state.isOnHold,
                                         onClick = onToggleHold
                                     )
                                     PixelCallToolButton(
-                                        label = "Record",
-                                        icon = Icons.Rounded.FiberManualRecord,
-                                        active = state.isRecordingActive,
-                                        onClick = onToggleRecording
-                                    )
-                                    PixelCallToolButton(
-                                        label = if (state.isGroupCallActive) "Group (${state.groupCallParticipants.size + 1})" else "Group Call",
-                                        icon = Icons.Rounded.GroupAdd,
-                                        active = state.isGroupCallActive,
-                                        modifier = Modifier.testTag("group_call_button"),
-                                        onClick = onOpenAddParticipant
+                                        label = if (mediaState.active && mediaState.localMode == "video") "Flip Cam" else "Record",
+                                        icon = if (mediaState.active && mediaState.localMode == "video") Icons.Rounded.Cameraswitch else Icons.Rounded.FiberManualRecord,
+                                        active = if (mediaState.active && mediaState.localMode == "video") false else state.isRecordingActive,
+                                        onClick = if (mediaState.active && mediaState.localMode == "video") onSwitchCamera else onToggleRecording
                                     )
                                     val btLabel = when {
                                         state.isBluetoothAvailable && state.bluetoothDeviceName.isNotBlank() ->
-                                            state.bluetoothDeviceName.take(8)
+                                            state.bluetoothDeviceName.take(7)
                                         state.isBluetoothAvailable -> "BT"
-                                        else -> "Bluetooth"
+                                        else -> "Group"
                                     }
                                     PixelCallToolButton(
-                                        label = btLabel,
-                                        icon = if (state.isBluetoothActive) Icons.Rounded.BluetoothAudio else Icons.Rounded.Bluetooth,
-                                        active = state.isBluetoothActive,
-                                        modifier = Modifier.testTag("bluetooth_audio_button"),
-                                        onClick = onToggleBluetooth
+                                        label = if (state.isBluetoothAvailable) btLabel else if (state.isGroupCallActive) "Group (${state.groupCallParticipants.size + 1})" else "Group",
+                                        icon = if (state.isBluetoothAvailable) {
+                                            if (state.isBluetoothActive) Icons.Rounded.BluetoothAudio else Icons.Rounded.Bluetooth
+                                        } else {
+                                            Icons.Rounded.GroupAdd
+                                        },
+                                        active = if (state.isBluetoothAvailable) state.isBluetoothActive else state.isGroupCallActive,
+                                        modifier = Modifier.testTag(if (state.isBluetoothAvailable) "bluetooth_audio_button" else "group_call_button"),
+                                        onClick = if (state.isBluetoothAvailable) onToggleBluetooth else onOpenAddParticipant
                                     )
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(22.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
 
                     Row(
@@ -403,6 +472,50 @@ fun InCallOverlay(
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
+        }
+
+        // Corner Local Camera / Screen Share PiP preview during active call
+        val localBmp = mediaState.localPreviewBitmap
+        if (mediaState.active && mediaState.localMode != "off" && localBmp != null && !localBmp.isRecycled) {
+            val lImg = remember(localBmp) { localBmp.asImageBitmap() }
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = 82.dp, end = 14.dp)
+                    .width(92.dp)
+                    .height(128.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { if (mediaState.localMode == "video") onSwitchCamera() },
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.5.dp, if (mediaState.localMode == "screen") CyanSip else Color.White.copy(alpha = 0.6f)),
+                shadowElevation = 8.dp,
+                color = Color.Black
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        bitmap = lImg,
+                        contentDescription = "Local camera preview",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 4.dp),
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.65f)
+                    ) {
+                        Text(
+                            text = if (mediaState.localMode == "screen") "SCREEN" else "YOU",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (mediaState.localMode == "screen") CyanSip else Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
         }

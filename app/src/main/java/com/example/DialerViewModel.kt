@@ -253,6 +253,14 @@ data class DialerUiState(
     val isBluetoothAvailable: Boolean = false,
     val isBluetoothActive: Boolean = false,
     val bluetoothDeviceName: String = "",
+    val voiceQualityMode: String = SipHdAudioEngine.MODE_AUTO,
+    val callCodecLabel: String = "HD Voice",
+    val callNetworkLabel: String = "",
+    val callJitterMs: Int = 0,
+    val callLossPercent: Int = 0,
+    val callBufferMs: Int = 60,
+    val callQualityLabel: String = "HD Clear",
+    val callQualityBars: Int = 4,
 
     // Google Drive Backup (Optional)
     val googleSignedIn: Boolean = false,
@@ -417,6 +425,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private var audioDeviceCallback: Any? = null
     private var scoStateReceiver: BroadcastReceiver? = null
 
+    private val appMediaManager = SipAppMediaManager(ctx)
+    val appMediaState: StateFlow<AppMediaState> = appMediaManager.state
+    private var mediaInvitePollJob: Job? = null
+    private var pendingScreenShareTarget: Pair<String, String>? = null
+
     init {
         loadAllState()
         registerAudioRoutingCallbacks()
@@ -446,10 +459,56 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (IPDialFeatureStore.isBackgroundEnabled(ctx)) {
             IPDialBackgroundService.start(ctx)
         }
+        _uiState.update { it.copy(voiceQualityMode = IPDialToolsStore.getVoiceQualityMode(ctx)) }
+        setupAppMediaManager()
         autoLoginIfSaved()
         startBalancePolling()
+        startMediaInvitePolling()
         IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
         checkRemoteStatus(silent = true)
+    }
+
+    private fun setupAppMediaManager() {
+        appMediaManager.setCallbacks(
+            onIncomingInvite = { invite ->
+                mainHandler.post {
+                    val label = if (invite.mode.equals("screen", ignoreCase = true)) {
+                        "Incoming Screen Share"
+                    } else {
+                        "Incoming SIP Video Call"
+                    }
+                    try {
+                        IPDialCallNotificationManager.showIncomingMessageNotification(
+                            ctx,
+                            invite.callerDisplay.ifBlank { invite.callerSip },
+                            invite.callerSip,
+                            "$label — tap to open Salam Caller"
+                        )
+                    } catch (_: Exception) {}
+                }
+            },
+            onSessionEnded = { reason ->
+                mainHandler.post {
+                    if (reason.isNotBlank()) showStatusMessage(reason)
+                }
+            }
+        )
+    }
+
+    private fun startMediaInvitePolling() {
+        mediaInvitePollJob?.cancel()
+        mediaInvitePollJob = viewModelScope.launch {
+            delay(3500L)
+            while (true) {
+                try {
+                    val st = _uiState.value
+                    if (st.networkOnline && !appMediaState.value.active && st.sipUsername.isNotBlank()) {
+                        appMediaManager.pollIncomingInviteAsync(st.sipUsername, st.sipServer)
+                    }
+                } catch (_: Exception) {}
+                delay(5000L)
+            }
+        }
     }
 
     private fun registerAudioRoutingCallbacks() {
@@ -905,6 +964,22 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
             override fun onCallState(state: String) {
                 mainHandler.post { handleCallStateText(state) }
+            }
+
+            override fun onAudioQuality(snapshot: SipHdAudioEngine.QualitySnapshot) {
+                mainHandler.post {
+                    _uiState.update {
+                        it.copy(
+                            callCodecLabel = snapshot.codecLabel,
+                            callNetworkLabel = snapshot.networkLabel,
+                            callJitterMs = snapshot.jitterMs,
+                            callLossPercent = snapshot.lossPercent,
+                            callBufferMs = snapshot.bufferMs,
+                            callQualityLabel = snapshot.qualityLabel,
+                            callQualityBars = snapshot.bars
+                        )
+                    }
+                }
             }
 
             override fun onIncomingCall(number: String) {
@@ -1429,6 +1504,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun hangupSipCall() {
         stopRingtone()
+        if (appMediaState.value.active) {
+            appMediaManager.stopAll(notifyRemote = true)
+        }
         IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
         IPDialBackgroundService.stopCallForeground(ctx)
         resetVoiceAudio()
@@ -3990,8 +4068,148 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         showStatusMessage("Removed $targetNumber from conference")
     }
 
+    fun setVoiceQualityMode(mode: String) {
+        IPDialToolsStore.setVoiceQualityMode(ctx, mode)
+        val saved = IPDialToolsStore.getVoiceQualityMode(ctx)
+        _uiState.update { it.copy(voiceQualityMode = saved) }
+        try { IPDialCore.sip(ctx).refreshVoiceQualityMode() } catch (_: Exception) {}
+        val label = when (saved) {
+            SipHdAudioEngine.MODE_MOBILE_STABLE -> "Ultra-Stable Mobile Data"
+            SipHdAudioEngine.MODE_WIFI_LOW_LATENCY -> "Low-Latency WiFi"
+            else -> "Auto HD Adaptive"
+        }
+        showStatusMessage("Voice mode: $label")
+    }
+
+    fun startSipVideoCall(targetRaw: String, displayName: String = "", alsoStartVoice: Boolean = false) {
+        val target = targetRaw.trim().ifBlank { _uiState.value.activeCallNumber.trim() }
+        if (target.isEmpty()) {
+            showStatusMessage("Enter a SIP ID or number first")
+            return
+        }
+        val st = _uiState.value
+        val mySip = st.sipUsername.trim()
+        if (mySip.isEmpty()) {
+            showStatusMessage("Log in to your SIP account first")
+            return
+        }
+        val label = displayName.ifBlank {
+            IPDialContactReader.lookupContactName(ctx, target).ifBlank { target }
+        }
+        if (alsoStartVoice && st.callScreenMode == CallScreenMode.NONE && st.sipRegistered) {
+            placeCallOnChannel(target, IPDialFeatureStore.CHANNEL_SIP)
+        }
+        appMediaManager.startOutgoingSession(
+            targetSip = target,
+            targetDisplay = label,
+            mySipUser = if (st.sipServer.isNotBlank() && !mySip.contains("@")) "$mySip@${st.sipServer}" else mySip,
+            myDisplay = mySip,
+            mode = "video"
+        ) { ok, err ->
+            mainHandler.post {
+                if (!ok && err.isNotBlank()) showStatusMessage(err)
+            }
+        }
+    }
+
+    fun prepareScreenShareTarget(targetRaw: String, displayName: String = "") {
+        val target = targetRaw.trim().ifBlank { _uiState.value.activeCallNumber.trim() }
+        val label = displayName.ifBlank {
+            if (target.isNotBlank()) IPDialContactReader.lookupContactName(ctx, target).ifBlank { target } else ""
+        }
+        pendingScreenShareTarget = if (target.isNotBlank()) target to label else null
+    }
+
+    fun onScreenCapturePermissionResult(resultCode: Int, data: Intent?) {
+        if (resultCode != android.app.Activity.RESULT_OK || data == null) {
+            pendingScreenShareTarget = null
+            showStatusMessage("Screen share permission cancelled")
+            return
+        }
+        val cur = appMediaState.value
+        if (cur.active) {
+            IPDialMediaProjectionService.startForProjection(ctx, cur.peerDisplay.ifBlank { cur.peerSip })
+            mainHandler.postDelayed({
+                val started = appMediaManager.startScreenShareWithGrant(resultCode, data)
+                if (!started) {
+                    IPDialMediaProjectionService.stopProjection(ctx)
+                    showStatusMessage("Unable to start screen sharing on this device")
+                }
+            }, 220L)
+            return
+        }
+
+        val targetPair = pendingScreenShareTarget
+        pendingScreenShareTarget = null
+        val target = targetPair?.first?.trim().orEmpty().ifBlank { _uiState.value.activeCallNumber.trim() }
+        if (target.isEmpty()) {
+            showStatusMessage("Enter a SIP ID to share your screen with")
+            return
+        }
+        val label = targetPair?.second?.ifBlank { target } ?: target
+        val st = _uiState.value
+        val mySip = st.sipUsername.trim()
+        if (mySip.isEmpty()) {
+            showStatusMessage("Log in to your SIP account first")
+            return
+        }
+        IPDialMediaProjectionService.startForProjection(ctx, label)
+        appMediaManager.startOutgoingSession(
+            targetSip = target,
+            targetDisplay = label,
+            mySipUser = if (st.sipServer.isNotBlank() && !mySip.contains("@")) "$mySip@${st.sipServer}" else mySip,
+            myDisplay = mySip,
+            mode = "screen"
+        ) { ok, err ->
+            mainHandler.post {
+                if (!ok) {
+                    IPDialMediaProjectionService.stopProjection(ctx)
+                    if (err.isNotBlank()) showStatusMessage(err)
+                } else {
+                    val started = appMediaManager.startScreenShareWithGrant(resultCode, data)
+                    if (!started) {
+                        IPDialMediaProjectionService.stopProjection(ctx)
+                        showStatusMessage("Unable to capture screen")
+                    }
+                }
+            }
+        }
+    }
+
+    fun acceptIncomingMediaInvite(invite: IncomingMediaInvite, withCamera: Boolean) {
+        appMediaManager.acceptIncomingInvite(invite, startMyCamera = withCamera) { ok, err ->
+            mainHandler.post {
+                if (!ok && err.isNotBlank()) showStatusMessage(err)
+            }
+        }
+    }
+
+    fun rejectIncomingMediaInvite(invite: IncomingMediaInvite) {
+        appMediaManager.rejectIncomingInvite(invite)
+    }
+
+    fun toggleMediaCamera() {
+        val cur = appMediaState.value
+        if (!cur.active) return
+        appMediaManager.toggleLocalCamera(cur.localMode != "video")
+    }
+
+    fun switchMediaCamera() {
+        appMediaManager.switchCamera()
+    }
+
+    fun stopScreenShare() {
+        appMediaManager.stopScreenShare()
+    }
+
+    fun stopMediaSession() {
+        appMediaManager.stopAll(notifyRemote = true)
+    }
+
     override fun onCleared() {
         super.onCleared()
+        mediaInvitePollJob?.cancel()
+        appMediaManager.stopAll(notifyRemote = true)
         stopChatPolling()
         stopSipP2pPolling()
         IPDialRemoteConfigManager.setSipP2pListener(null)

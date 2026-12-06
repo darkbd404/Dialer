@@ -15,11 +15,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -75,6 +77,8 @@ fun DialPadScreen(
     onRefreshBalance: () -> Unit,
     onOpenSipSettings: () -> Unit,
     onOpenCallTariffs: (String) -> Unit = {},
+    onStartVideoCall: (String) -> Unit = {},
+    onStartScreenShare: (String) -> Unit = {},
     onShowStatusMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -328,7 +332,10 @@ fun DialPadScreen(
             // Pixel Inline Action Pills (Add Contact / Paste / Copy / Rates) - Admin Controlled
             if (showQuickActions) {
                 Row(
-                    modifier = Modifier.padding(bottom = 10.dp),
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -360,6 +367,18 @@ fun DialPadScreen(
                             )
                         }
                     } else {
+                        SmallActionPill(
+                            icon = Icons.Rounded.Videocam,
+                            label = "Video Call",
+                            modifier = Modifier.testTag("dialpad_video_call_btn"),
+                            onClick = { onStartVideoCall(state.dialedNumber) }
+                        )
+                        SmallActionPill(
+                            icon = Icons.Rounded.ScreenShare,
+                            label = "Share Screen",
+                            modifier = Modifier.testTag("dialpad_screen_share_btn"),
+                            onClick = { onStartScreenShare(state.dialedNumber) }
+                        )
                         SmallActionPill(
                             icon = Icons.Rounded.PersonAddAlt1,
                             label = "Create contact",
