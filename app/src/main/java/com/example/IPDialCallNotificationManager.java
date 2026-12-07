@@ -18,8 +18,11 @@ public final class IPDialCallNotificationManager {
 
     private static final String TAG = "SALAM_NOTIFY";
     private static final String INCOMING_CHANNEL_ID = "incoming_sip_calls_v3";
+    private static final String ONGOING_CHANNEL_ID = "ongoing_sip_calls_v1";
     private static final String MISSED_CHANNEL_ID = "missed_calls_v1";
     private static final int INCOMING_NOTIFICATION_ID = 4301;
+    private static final int INCOMING_TAG_NOTIFICATION_ID = 4305;
+    private static final int ONGOING_NOTIFICATION_ID = 4310;
     private static final int MISSED_NOTIFICATION_BASE_ID = 4400;
 
     private static boolean canPostNotifications(Context c) {
@@ -28,6 +31,109 @@ public final class IPDialCallNotificationManager {
                     == PackageManager.PERMISSION_GRANTED;
         }
         return true;
+    }
+
+    public static void showOngoingCallNotification(
+            Context c,
+            String callerNumber,
+            String callerName,
+            String statusText,
+            boolean isConnected,
+            long connectedSinceMs,
+            boolean isMuted,
+            boolean isSpeaker,
+            boolean isMediaActive
+    ) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (nm.getNotificationChannel(ONGOING_CHANNEL_ID) == null) {
+                    NotificationChannel ch = new NotificationChannel(
+                            ONGOING_CHANNEL_ID,
+                            "Active SIP Calls",
+                            NotificationManager.IMPORTANCE_DEFAULT
+                    );
+                    ch.setDescription("Persistent status bar notification to return to an active call");
+                    ch.setSound(null, null);
+                    ch.enableVibration(false);
+                    ch.setShowBadge(false);
+                    ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                    nm.createNotificationChannel(ch);
+                }
+            }
+
+            String cleanName = IPDialContactReader.sanitizeName(callerName);
+            boolean hasNum = !IPDialContactReader.isPlaceholderUnknown(callerNumber);
+            String cleanNum = hasNum ? callerNumber.trim() : "";
+            String displayTitle = !cleanName.isEmpty() ? cleanName : (!cleanNum.isEmpty() ? cleanNum : "SIP Call");
+
+            StringBuilder sub = new StringBuilder();
+            if (isConnected) {
+                sub.append(isMediaActive ? "HD Video / Screen" : "HD Clear Voice");
+                if (isMuted) sub.append(" • Muted");
+                if (isSpeaker) sub.append(" • Speaker");
+            } else {
+                sub.append((statusText != null && !statusText.trim().isEmpty()) ? statusText.trim() : "Calling via SIP...");
+            }
+            sub.append(" • Tap to return to call");
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+
+            Intent returnIntent = new Intent(c, MainActivity.class);
+            returnIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            returnIntent.putExtra("incoming_action", "RETURN_TO_CALL");
+            PendingIntent returnPi = PendingIntent.getActivity(c, 4310, returnIntent, piFlags);
+
+            Intent muteIntent = new Intent(c, MainActivity.class);
+            muteIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            muteIntent.putExtra("incoming_action", "TOGGLE_MUTE");
+            PendingIntent mutePi = PendingIntent.getActivity(c, 4311, muteIntent, piFlags);
+
+            Intent hangupIntent = new Intent(c, MainActivity.class);
+            hangupIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            hangupIntent.putExtra("incoming_action", "HANGUP");
+            PendingIntent hangupPi = PendingIntent.getActivity(c, 4312, hangupIntent, piFlags);
+
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, ONGOING_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_call)
+                    .setColor(0xFF0F9D58)
+                    .setColorized(true)
+                    .setContentTitle((isConnected ? "Ongoing Call • " : "Calling • ") + displayTitle)
+                    .setContentText(sub.toString())
+                    .setSubText(!cleanNum.isEmpty() && !cleanNum.equalsIgnoreCase(displayTitle) ? cleanNum : "Salam Caller")
+                    .setOngoing(true)
+                    .setAutoCancel(false)
+                    .setOnlyAlertOnce(true)
+                    .setShowWhen(isConnected && connectedSinceMs > 0L)
+                    .setUsesChronometer(isConnected && connectedSinceMs > 0L)
+                    .setWhen(isConnected && connectedSinceMs > 0L ? connectedSinceMs : System.currentTimeMillis())
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(returnPi)
+                    .addAction(android.R.drawable.sym_action_call, "Open", returnPi)
+                    .addAction(android.R.drawable.ic_btn_speak_now, isMuted ? "Unmute" : "Mute", mutePi)
+                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hang Up", hangupPi);
+
+            nm.notify(ONGOING_NOTIFICATION_ID, b.build());
+        } catch (Throwable e) {
+            Log.e(TAG, "Failed ongoing call notification", e);
+        }
+    }
+
+    public static void cancelOngoingCallNotification(Context c) {
+        if (c == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(ONGOING_NOTIFICATION_ID);
+        } catch (Throwable ignored) {}
     }
 
     public static void showIncomingCallNotification(Context c, String callerNumber, String callerName) {
@@ -59,19 +165,22 @@ public final class IPDialCallNotificationManager {
                     (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
 
             Intent fullScreenIntent = new Intent(c, MainActivity.class);
-            fullScreenIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            fullScreenIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             fullScreenIntent.putExtra("caller", numberSub);
             fullScreenIntent.putExtra("incoming_action", "OPEN");
             PendingIntent fullScreenPi = PendingIntent.getActivity(c, 4301, fullScreenIntent, piFlags);
 
             Intent answerIntent = new Intent(c, MainActivity.class);
-            answerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            answerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             answerIntent.putExtra("caller", numberSub);
             answerIntent.putExtra("incoming_action", "ANSWER");
             PendingIntent answerPi = PendingIntent.getActivity(c, 4302, answerIntent, piFlags);
 
             Intent rejectIntent = new Intent(c, MainActivity.class);
-            rejectIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            rejectIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             rejectIntent.putExtra("caller", numberSub);
             rejectIntent.putExtra("incoming_action", "REJECT");
             PendingIntent rejectPi = PendingIntent.getActivity(c, 4303, rejectIntent, piFlags);
@@ -105,6 +214,119 @@ public final class IPDialCallNotificationManager {
             NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(INCOMING_NOTIFICATION_ID);
         } catch (Exception ignored) {}
+    }
+
+    public static void showIncomingTagCallNotification(
+            Context c,
+            String callId,
+            String callerTag,
+            String callerDisplay,
+            boolean lowData
+    ) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            // Briefly wake screen if phone is asleep so full-screen call ring appears immediately
+            try {
+                android.os.PowerManager pm = (android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && !pm.isInteractive()) {
+                    @SuppressWarnings("deprecation")
+                    android.os.PowerManager.WakeLock wl = pm.newWakeLock(
+                            android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                    | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                    | android.os.PowerManager.ON_AFTER_RELEASE,
+                            "SalamCaller:IncomingTagCall"
+                    );
+                    wl.acquire(6000L);
+                }
+            } catch (Throwable ignored) {}
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        INCOMING_CHANNEL_ID,
+                        "Incoming SIP Calls",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                ch.setDescription("High-priority alerts for incoming SIP & @Tag voice calls");
+                ch.enableVibration(true);
+                ch.setVibrationPattern(new long[]{0L, 400L, 250L, 400L, 250L, 400L});
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                ch.setSound(null, null);
+                nm.createNotificationChannel(ch);
+            }
+
+            String cleanTag = callerTag == null ? "" : callerTag.trim().replaceFirst("^@", "");
+            String tagLabel = cleanTag.isEmpty() ? "@salam_user" : ("@" + cleanTag);
+            String titleName = (callerDisplay != null && !callerDisplay.trim().isEmpty())
+                    ? callerDisplay.trim()
+                    : tagLabel;
+            String modeSub = lowData
+                    ? (tagLabel + " • Low-Data Voice Call (No number shared)")
+                    : (tagLabel + " • HD @Tag Voice Call (No number shared)");
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+
+            Intent fullScreenIntent = new Intent(c, MainActivity.class);
+            fullScreenIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            fullScreenIntent.putExtra("tag_call_action", "OPEN");
+            fullScreenIntent.putExtra("tag_call_id", callId);
+            fullScreenIntent.putExtra("tag_caller_handle", cleanTag);
+            fullScreenIntent.putExtra("tag_caller_display", titleName);
+            fullScreenIntent.putExtra("tag_call_low_data", lowData);
+            PendingIntent fullScreenPi = PendingIntent.getActivity(c, 4305, fullScreenIntent, piFlags);
+
+            Intent answerIntent = new Intent(c, MainActivity.class);
+            answerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            answerIntent.putExtra("tag_call_action", "ANSWER");
+            answerIntent.putExtra("tag_call_id", callId);
+            answerIntent.putExtra("tag_caller_handle", cleanTag);
+            answerIntent.putExtra("tag_caller_display", titleName);
+            answerIntent.putExtra("tag_call_low_data", lowData);
+            PendingIntent answerPi = PendingIntent.getActivity(c, 4306, answerIntent, piFlags);
+
+            Intent rejectIntent = new Intent(c, MainActivity.class);
+            rejectIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            rejectIntent.putExtra("tag_call_action", "REJECT");
+            rejectIntent.putExtra("tag_call_id", callId);
+            rejectIntent.putExtra("tag_caller_handle", cleanTag);
+            PendingIntent rejectPi = PendingIntent.getActivity(c, 4307, rejectIntent, piFlags);
+
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, INCOMING_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_call)
+                    .setColor(0xFF00838F)
+                    .setColorized(true)
+                    .setContentTitle("Incoming @Tag Call • " + titleName)
+                    .setContentText(modeSub)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(titleName + "\n" + modeSub))
+                    .setOngoing(true)
+                    .setAutoCancel(false)
+                    .setVibrate(new long[]{0L, 400L, 250L, 400L})
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(fullScreenPi)
+                    .setFullScreenIntent(fullScreenPi, true)
+                    .addAction(android.R.drawable.sym_action_call, "Answer", answerPi)
+                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", rejectPi);
+
+            nm.notify(INCOMING_TAG_NOTIFICATION_ID, b.build());
+        } catch (Throwable e) {
+            Log.e(TAG, "Failed incoming @tag call notification", e);
+        }
+    }
+
+    public static void cancelIncomingTagCallNotification(Context c) {
+        if (c == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(INCOMING_TAG_NOTIFICATION_ID);
+        } catch (Throwable ignored) {}
     }
 
     public static void showMissedCallNotification(Context c, String callerName, String number, String channelLabel) {

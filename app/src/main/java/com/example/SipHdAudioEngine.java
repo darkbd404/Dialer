@@ -20,6 +20,7 @@ public final class SipHdAudioEngine {
     public static final String MODE_AUTO = "auto";
     public static final String MODE_MOBILE_STABLE = "mobile_stable";
     public static final String MODE_WIFI_LOW_LATENCY = "wifi_low_latency";
+    public static final String MODE_LOW_DATA = "low_data";
 
     public static final int PT_PCMU = 0;
     public static final int PT_PCMA = 8;
@@ -515,7 +516,11 @@ public final class SipHdAudioEngine {
         private void updateTargetFrames() {
             int minF;
             int maxF;
-            if (MODE_MOBILE_STABLE.equals(qualityMode)) {
+            if (MODE_LOW_DATA.equals(qualityMode)) {
+                // High resilience on slow/congested mobile networks with VAD/DTX silence saving
+                minF = 5; // 100ms
+                maxF = 14; // 280ms
+            } else if (MODE_MOBILE_STABLE.equals(qualityMode)) {
                 minF = 4; // 80ms
                 maxF = 12; // 240ms
             } else if (MODE_WIFI_LOW_LATENCY.equals(qualityMode)) {

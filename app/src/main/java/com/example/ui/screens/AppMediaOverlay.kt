@@ -22,6 +22,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -191,11 +193,19 @@ fun StandaloneAppMediaOverlay(
                     listOf(Color(0xFF070C17), Color(0xFF0E1B30), Color(0xFF070C17))
                 )
             )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
             .testTag("standalone_media_overlay")
     ) {
         // Remote Live Frame Canvas
         val remoteBmp = media.remoteBitmap
-        if (remoteBmp != null && !remoteBmp.isRecycled) {
+        if (remoteBmp != null && !remoteBmp.isRecycled && remoteBmp.width > 0 && remoteBmp.height > 0) {
             val imgBitmap = remember(remoteBmp) { remoteBmp.asImageBitmap() }
             Image(
                 bitmap = imgBitmap,
@@ -326,7 +336,7 @@ fun StandaloneAppMediaOverlay(
 
         // Local PiP Preview (bottom-right above controls)
         val localBmp = media.localPreviewBitmap
-        if (media.localMode != "off" && localBmp != null && !localBmp.isRecycled) {
+        if (media.localMode != "off" && localBmp != null && !localBmp.isRecycled && localBmp.width > 0 && localBmp.height > 0) {
             val localImg = remember(localBmp) { localBmp.asImageBitmap() }
             Surface(
                 modifier = Modifier

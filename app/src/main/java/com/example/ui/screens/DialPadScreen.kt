@@ -79,6 +79,9 @@ fun DialPadScreen(
     onOpenCallTariffs: (String) -> Unit = {},
     onStartVideoCall: (String) -> Unit = {},
     onStartScreenShare: (String) -> Unit = {},
+    onOpenTagHub: (Int) -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
+    onPasteSalamLink: (String) -> Unit = {},
     onShowStatusMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -341,8 +344,26 @@ fun DialPadScreen(
                 ) {
                     if (state.dialedNumber.isEmpty()) {
                         SmallActionPill(
+                            icon = Icons.Rounded.AlternateEmail,
+                            label = if (state.myTagHandle.isNotBlank()) "@${state.myTagHandle}" else "@Tag Call",
+                            modifier = Modifier.testTag("dialpad_tag_call_btn"),
+                            onClick = { onOpenTagHub(0) }
+                        )
+                        SmallActionPill(
+                            icon = Icons.Rounded.QrCodeScanner,
+                            label = "Scan QR",
+                            modifier = Modifier.testTag("dialpad_scan_qr_btn"),
+                            onClick = onOpenQrScanner
+                        )
+                        SmallActionPill(
+                            icon = Icons.Rounded.LocalFireDepartment,
+                            label = "Secret Room",
+                            modifier = Modifier.testTag("dialpad_secret_room_btn"),
+                            onClick = { onOpenTagHub(2) }
+                        )
+                        SmallActionPill(
                             icon = Icons.Rounded.ContentPaste,
-                            label = "Paste number",
+                            label = "Paste",
                             onClick = {
                                 if (quickActionsMaint) {
                                     onShowStatusMessage(
@@ -352,8 +373,12 @@ fun DialPadScreen(
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     val clipText = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
                                     if (!clipText.isNullOrEmpty()) {
-                                        val cleaned = clipText.filter { it.isDigit() || it in "+*#@" }
-                                        if (cleaned.isNotEmpty()) onPasteNumber(cleaned)
+                                        if (clipText.startsWith("@") || clipText.contains("salamcaller://", true) || clipText.startsWith("ROOM:", true)) {
+                                            onPasteSalamLink(clipText)
+                                        } else {
+                                            val cleaned = clipText.filter { it.isDigit() || it in "+*#@" }
+                                            if (cleaned.isNotEmpty()) onPasteNumber(cleaned)
+                                        }
                                     }
                                 }
                             }
@@ -603,6 +628,7 @@ private fun SipStatusPixelPill(
     onOpenSettings: () -> Unit
 ) {
     val dotColor = when {
+        !state.networkOnline -> CrimsonAlert
         state.sipRegistered -> EmeraldCall
         state.isSipConnecting -> AmberSim2
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
@@ -645,7 +671,7 @@ private fun SipStatusPixelPill(
                     overflow = TextOverflow.Ellipsis
                 )
                 val defaultSub = when {
-                    !state.networkOnline -> "No network connection"
+                    !state.networkOnline -> state.networkOfflineReason.ifBlank { "Offline • No internet connection" }
                     state.sipRegistered -> "Online • ${state.sipTransport}"
                     state.sipUsername.isBlank() -> "Tap to configure SIP"
                     else -> state.sipStatusText

@@ -1091,7 +1091,8 @@ fun TopAppNotificationHeader(
     currentTabTitle: String,
     onOpenInbox: () -> Unit,
     onRefreshStatus: () -> Unit,
-    onOpenUpdate: () -> Unit = onOpenInbox
+    onOpenUpdate: () -> Unit = onOpenInbox,
+    onLockApp: (() -> Unit)? = null
 ) {
     val bellVisible = state.isFeatureEnabled("notification_bell")
     val bellMaint = state.isFeatureMaint("notification_bell")
@@ -1103,7 +1104,11 @@ fun TopAppNotificationHeader(
         else -> GoogleBlue
     }
     val statusLabel = when {
-        !state.networkOnline -> "Offline"
+        !state.networkOnline -> {
+            if (state.networkOfflineReason.contains("MB", ignoreCase = true)) "No MB / Net"
+            else if (state.networkOfflineReason.contains("WiFi", ignoreCase = true)) "WiFi No Net"
+            else "Offline"
+        }
         state.maintenanceActive -> "Maintenance Notice"
         state.sipRegistered -> "SIP Online"
         else -> currentTabTitle
@@ -1225,6 +1230,22 @@ fun TopAppNotificationHeader(
                                 maxLines = 1
                             )
                         }
+                    }
+                }
+
+                if (state.privacyLockEnabled && onLockApp != null) {
+                    IconButton(
+                        onClick = onLockApp,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("top_quick_lock_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Lock app",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
 

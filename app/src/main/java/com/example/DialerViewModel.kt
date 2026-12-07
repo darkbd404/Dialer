@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.BitmapFactory
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -15,6 +16,7 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
@@ -235,7 +237,8 @@ data class DialerUiState(
     val balanceLastSyncTime: Long = 0L,
     val isBalanceSyncing: Boolean = false,
     val balanceError: String? = null,
-    val networkOnline: Boolean = true,
+    val networkOnline: Boolean = false,
+    val networkOfflineReason: String = "",
     val networkInfo: String = "",
 
     // Active Call
@@ -387,6 +390,24 @@ data class DialerUiState(
     val groupCallParticipants: List<String> = emptyList(),
     val showAddParticipantDialog: Boolean = false,
 
+    // @Tag Private Calling, Rooms, Voice Notes & Smart Privacy / Decoy Lock
+    val myTagHandle: String = "",
+    val lowDataMode: Boolean = false,
+    val privacyLockEnabled: Boolean = false,
+    val calculatorDisguiseEnabled: Boolean = false,
+    val isAppLocked: Boolean = false,
+    val isDecoyMode: Boolean = false,
+    val privacyConfig: PrivacyLockStore.PrivacyConfig = PrivacyLockStore.PrivacyConfig(),
+    val showTagHubSheet: Boolean = false,
+    val tagHubInitialTab: Int = 0,
+    val tagHubPrefillRoomCode: String = "",
+    val showQrScanner: Boolean = false,
+    val showPrivacySheet: Boolean = false,
+    val voiceNoteTargetTag: String? = null,
+    val voiceNoteContextNote: String = "",
+    val reportTargetTag: String? = null,
+    val missedTagCallPromptPeer: Pair<String, String>? = null,
+
     val statusBannerMessage: String? = null
 )
 
@@ -428,11 +449,28 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private val appMediaManager = SipAppMediaManager(ctx)
     val appMediaState: StateFlow<AppMediaState> = appMediaManager.state
     private var mediaInvitePollJob: Job? = null
+    private var networkMonitorJob: Job? = null
+    private var vmNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var isAppInForeground: Boolean = true
+    @Volatile private var lastProbeLaunchMs: Long = 0L
     private var pendingScreenShareTarget: Pair<String, String>? = null
+
+    private val tagManager = SalamTagManager(ctx)
+    val tagHubState: StateFlow<TagHubState> = tagManager.hubState
+    val incomingTagCall: StateFlow<IncomingTagCall?> = tagManager.incomingCall
+    val activeTagCall: StateFlow<ActiveTagCallState> = tagManager.activeCall
+    val activeVoiceRoom: StateFlow<ActiveRoomState> = tagManager.activeRoom
+    val inCallChatMessages: StateFlow<List<CallLiveChatMessage>> = tagManager.inCallChatMessages
+    val inCallChatUnread: StateFlow<Int> = tagManager.inCallChatUnread
+
+    private val voiceNoteManager = VoiceNoteManager(ctx)
+    val voiceNotePlaybackState: StateFlow<VoiceNotePlaybackState> = voiceNoteManager.state
+    private var tagCallPollJob: Job? = null
 
     init {
         loadAllState()
         registerAudioRoutingCallbacks()
+        registerRealtimeNetworkCallback()
         attachSipListener()
         IPDialRemoteConfigManager.setSipP2pListener { count ->
             mainHandler.post {
@@ -461,10 +499,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
         _uiState.update { it.copy(voiceQualityMode = IPDialToolsStore.getVoiceQualityMode(ctx)) }
         setupAppMediaManager()
+        setupTagAndPrivacyManagers()
         autoLoginIfSaved()
+        startRealtimeNetworkMonitor()
         startBalancePolling()
         startMediaInvitePolling()
-        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, isNetworkAvailable(), false, "", "")
         checkRemoteStatus(silent = true)
     }
 
@@ -914,19 +954,241 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun isNetworkAvailable(): Boolean {
-        return try {
-            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val net = cm.activeNetwork ?: return false
-                val caps = cm.getNetworkCapabilities(net) ?: return false
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            } else {
-                @Suppress("DEPRECATION")
-                cm.activeNetworkInfo?.isConnected == true
+        return IPDialRemoteConfigManager.hasInternetConnectivity(ctx)
+    }
+
+    private fun registerRealtimeNetworkCallback() {
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    triggerImmediateNetworkProbe(force = true)
+                }
+
+                override fun onLost(network: Network) {
+                    mainHandler.postDelayed({
+                        if (!IPDialRemoteConfigManager.hasRawNetworkTransport(ctx)) {
+                            IPDialRemoteConfigManager.invalidateConnectivityCache(true, "Offline • Data/WiFi off")
+                            applyNetworkProbeResult(online = false, reason = "Offline • Data/WiFi off", triggerReconnect = false)
+                        } else {
+                            triggerImmediateNetworkProbe(force = true)
+                        }
+                    }, 250L)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) {
+                        IPDialRemoteConfigManager.invalidateConnectivityCache(true, "Offline • No MB / Sign-in required")
+                        applyNetworkProbeResult(online = false, reason = "Offline • No MB / Sign-in required", triggerReconnect = false)
+                    } else {
+                        triggerImmediateNetworkProbe(force = false)
+                    }
+                }
             }
-        } catch (_: Exception) {
-            false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(cb)
+                vmNetworkCallback = cb
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun startRealtimeNetworkMonitor() {
+        networkMonitorJob?.cancel()
+        networkMonitorJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                try {
+                    if (isAppInForeground) {
+                        val realOnline = IPDialRemoteConfigManager.probeRealInternetSync(ctx)
+                        val reason = if (realOnline) "" else IPDialRemoteConfigManager.getNetworkOfflineReason(ctx)
+                        applyNetworkProbeResult(realOnline, reason, triggerReconnect = true)
+                    }
+                } catch (_: Throwable) {}
+                val hasTransport = IPDialRemoteConfigManager.hasRawNetworkTransport(ctx)
+                delay(if (!isAppInForeground) 18_000L else if (hasTransport) 6_000L else 4_000L)
+            }
         }
+    }
+
+    fun triggerImmediateNetworkProbe(force: Boolean = true) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastProbeLaunchMs) < 2000L) return
+        lastProbeLaunchMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val realOnline = IPDialRemoteConfigManager.probeRealInternetSync(ctx)
+                val reason = if (realOnline) "" else IPDialRemoteConfigManager.getNetworkOfflineReason(ctx)
+                applyNetworkProbeResult(realOnline, reason, triggerReconnect = true)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun applyNetworkProbeResult(online: Boolean, reason: String, triggerReconnect: Boolean) {
+        val rawInfo = IPDialRemoteConfigManager.resolveDetailedNetworkInfo(ctx)
+        val hasTransport = IPDialRemoteConfigManager.hasRawNetworkTransport(ctx)
+        val displayInfo = when {
+            online -> rawInfo
+            hasTransport && rawInfo.isNotBlank() && !rawInfo.equals("Offline", ignoreCase = true) ->
+                "$rawInfo • No Internet / MB"
+            else -> "Offline"
+        }
+        mainHandler.post {
+            val prevOnline = _uiState.value.networkOnline
+            val engine = IPDialCore.sip(ctx)
+            if (!online) {
+                try { engine.markNetworkOffline() } catch (_: Throwable) {}
+            }
+            val sipRegNow = online && engine.isRegistered()
+            _uiState.update { st ->
+                st.copy(
+                    networkOnline = online,
+                    networkOfflineReason = if (online) "" else reason.ifBlank { "Offline • No Internet" },
+                    networkInfo = displayInfo,
+                    sipRegistered = if (!online) false else st.sipRegistered,
+                    isSipConnecting = if (!online) false else st.isSipConnecting,
+                    sipStatusText = when {
+                        !online -> reason.ifBlank { "Offline • No Internet" }
+                        sipRegNow -> "Online"
+                        st.sipStatusText.contains("No Internet", ignoreCase = true) ||
+                            st.sipStatusText.contains("No MB", ignoreCase = true) ||
+                            st.sipStatusText.contains("Data/WiFi off", ignoreCase = true) ->
+                            if (st.sipUsername.isNotBlank()) "Connecting..." else "Not Configured"
+                        else -> st.sipStatusText
+                    }
+                )
+            }
+            if (prevOnline != online) {
+                IPDialBackgroundService.refreshStatusNotification(ctx)
+                if (online && triggerReconnect) {
+                    val u = IPDialFeatureStore.getSipUser(ctx)
+                    val p = IPDialFeatureStore.getSipPass(ctx)
+                    val s = IPDialFeatureStore.getSipServer(ctx)
+                    val port = IPDialFeatureStore.getSipPort(ctx)
+                    if (u.isNotBlank() && p.isNotBlank() && s.isNotBlank()) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            try {
+                                if (engine.isInCall()) {
+                                    engine.onNetworkChangedDuringCall()
+                                } else if (!engine.isRegistered()) {
+                                    engine.login(u, p, s, port)
+                                } else {
+                                    engine.reconnect()
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                    checkRemoteStatusIfStale()
+                }
+            }
+        }
+    }
+
+    fun updateOngoingCallNotification() {
+        val snap = _uiState.value
+        val mode = snap.callScreenMode
+        if (mode == CallScreenMode.ACTIVE_SIP) {
+            IPDialCallNotificationManager.showOngoingCallNotification(
+                ctx,
+                snap.activeCallNumber,
+                snap.activeCallName,
+                snap.activeCallStatus,
+                snap.isCallConnected,
+                callStartedAtMs,
+                snap.isMuted,
+                snap.isSpeaker,
+                appMediaState.value.active
+            )
+            IPDialBackgroundService.refreshStatusNotification(ctx)
+        } else if (activeTagCall.value.active) {
+            val tc = activeTagCall.value
+            val label = tc.peerDisplay.ifBlank { "@${tc.peerTag}" }
+            val connected = tc.status.equals("accepted", ignoreCase = true)
+            IPDialCallNotificationManager.showOngoingCallNotification(
+                ctx,
+                "@${tc.peerTag}",
+                label,
+                if (connected) (if (tc.lowDataMode) "Low-Data @Tag Call" else "HD @Tag Call") else "Ringing...",
+                connected,
+                if (tc.connectedAtMs > 0L) tc.connectedAtMs else System.currentTimeMillis(),
+                tc.isMuted,
+                tc.isSpeaker,
+                false
+            )
+            IPDialBackgroundService.refreshStatusNotification(ctx)
+        } else if (activeVoiceRoom.value.active) {
+            val rm = activeVoiceRoom.value
+            val roomLabel = rm.title.ifBlank { if (rm.isBurnable) "Secret Room" else "Voice Room" }
+            IPDialCallNotificationManager.showOngoingCallNotification(
+                ctx,
+                "ROOM:${rm.roomCode}",
+                roomLabel,
+                if (rm.isBurnable) "Burnable Room • ${rm.members.size} online" else "Group Room • ${rm.members.size} online",
+                true,
+                if (rm.joinedAtMs > 0L) rm.joinedAtMs else System.currentTimeMillis(),
+                rm.isMuted,
+                rm.isSpeaker,
+                false
+            )
+            IPDialBackgroundService.refreshStatusNotification(ctx)
+        } else if (mode == CallScreenMode.NONE) {
+            IPDialCallNotificationManager.cancelOngoingCallNotification(ctx)
+            IPDialBackgroundService.refreshStatusNotification(ctx)
+        }
+    }
+
+    fun syncActiveCallScreenIfRunning() {
+        try {
+            val engine = IPDialCore.sip(ctx)
+            val snap = _uiState.value
+            if (engine.isInCall()) {
+                val peer = snap.activeCallNumber.ifBlank { engine.activeCallPeerNumber.orEmpty() }
+                val name = snap.activeCallName.ifBlank {
+                    if (peer.isNotBlank()) IPDialContactReader.lookupContactName(ctx, peer) else ""
+                }
+                if (callStartedAtMs <= 0L) callStartedAtMs = System.currentTimeMillis()
+                if (snap.callScreenMode != CallScreenMode.ACTIVE_SIP || !snap.isCallConnected) {
+                    _uiState.update {
+                        it.copy(
+                            callScreenMode = CallScreenMode.ACTIVE_SIP,
+                            activeCallNumber = peer,
+                            activeCallName = name,
+                            activeCallStatus = "Connected",
+                            isCallConnected = true
+                        )
+                    }
+                    if (callTimerJob?.isActive != true) startCallTimer()
+                }
+                updateOngoingCallNotification()
+            } else if (engine.isOutgoingDialing()) {
+                val peer = snap.activeCallNumber.ifBlank { engine.activeCallPeerNumber.orEmpty() }
+                val name = snap.activeCallName.ifBlank {
+                    if (peer.isNotBlank()) IPDialContactReader.lookupContactName(ctx, peer) else ""
+                }
+                if (snap.callScreenMode != CallScreenMode.ACTIVE_SIP) {
+                    _uiState.update {
+                        it.copy(
+                            callScreenMode = CallScreenMode.ACTIVE_SIP,
+                            activeCallNumber = peer,
+                            activeCallName = name,
+                            activeCallStatus = snap.activeCallStatus.ifBlank { "Dialing via SIP..." },
+                            isCallConnected = false
+                        )
+                    }
+                }
+                updateOngoingCallNotification()
+            } else if (engine.isIncomingRinging()) {
+                val peer = snap.activeCallNumber.ifBlank { engine.activeCallPeerNumber.orEmpty() }
+                if (snap.callScreenMode != CallScreenMode.INCOMING_SIP) {
+                    _uiState.update {
+                        it.copy(
+                            callScreenMode = CallScreenMode.INCOMING_SIP,
+                            activeCallNumber = peer,
+                            activeCallStatus = "Incoming SIP Call",
+                            isCallConnected = false
+                        )
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun attachSipListener() {
@@ -1095,9 +1357,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         when {
             lower.contains("calling") -> {
                 _uiState.update { it.copy(activeCallStatus = "Dialing via SIP...") }
+                updateOngoingCallNotification()
             }
             lower.contains("ringing") -> {
                 _uiState.update { it.copy(activeCallStatus = "Ringing...") }
+                updateOngoingCallNotification()
             }
             lower.contains("connected") -> {
                 stopRingtone()
@@ -1116,13 +1380,24 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         isCallConnected = true
                     )
                 }
+                updateOngoingCallNotification()
+                val curSnap = _uiState.value
+                val mySipId = curSnap.sipUsername.trim()
+                val peerSipId = curSnap.activeCallNumber.trim()
+                if (mySipId.isNotEmpty() && peerSipId.isNotEmpty() && !activeTagCall.value.active) {
+                    tagManager.startInCallChatPolling(tagManager.buildSipChatChannelKey(mySipId, peerSipId))
+                }
                 if (!wasConnected || callTimerJob?.isActive != true) {
                     startCallTimer()
                 }
             }
             lower.contains("call ended") || lower.contains("busy") || lower.contains("error") || lower.contains("failed") || lower.contains("terminated") -> {
                 stopRingtone()
+                if (!activeTagCall.value.active) {
+                    tagManager.stopInCallChatPolling()
+                }
                 IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
+                IPDialCallNotificationManager.cancelOngoingCallNotification(ctx)
                 IPDialBackgroundService.stopCallForeground(ctx)
                 resetVoiceAudio()
                 callTimerJob?.cancel()
@@ -1435,7 +1710,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     showInCallKeypad = false
                 )
             }
+            updateOngoingCallNotification()
         } catch (e: Exception) {
+            IPDialCallNotificationManager.cancelOngoingCallNotification(ctx)
             IPDialBackgroundService.stopCallForeground(ctx)
             resetVoiceAudio()
             showStatusMessage("SIP call failed: ${e.message}")
@@ -1466,13 +1743,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         startCallTimer()
+        updateOngoingCallNotification()
         IPDialCore.sip(ctx).answer()
-        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, true, num, "SIP")
+        IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, isNetworkAvailable(), true, num, "SIP")
     }
 
     fun rejectIncomingSipCall() {
         stopRingtone()
         IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
+        IPDialCallNotificationManager.cancelOngoingCallNotification(ctx)
         IPDialBackgroundService.stopCallForeground(ctx)
         val snap = _uiState.value
         val num = snap.activeCallNumber
@@ -1507,7 +1786,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (appMediaState.value.active) {
             appMediaManager.stopAll(notifyRemote = true)
         }
+        if (!activeTagCall.value.active) {
+            tagManager.stopInCallChatPolling()
+        }
         IPDialCallNotificationManager.cancelIncomingCallNotification(ctx)
+        IPDialCallNotificationManager.cancelOngoingCallNotification(ctx)
         IPDialBackgroundService.stopCallForeground(ctx)
         resetVoiceAudio()
         callTimerJob?.cancel()
@@ -1584,6 +1867,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         audioManager?.isMicrophoneMute = next
         IPDialCore.sip(ctx).setMute(next)
         _uiState.update { it.copy(isMuted = next) }
+        updateOngoingCallNotification()
     }
 
     fun toggleSpeaker() {
@@ -1600,6 +1884,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 isBluetoothActive = !next && btAvailable
             )
         }
+        updateOngoingCallNotification()
     }
 
     fun toggleBluetoothAudio() {
@@ -2897,23 +3182,64 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     // Remote Maintenance, Update & Admin Notification Control
     fun onAppForeground() {
+        isAppInForeground = true
+        syncActiveCallScreenIfRunning()
+        triggerImmediateNetworkProbe(force = true)
         val snap = _uiState.value
-        val callRunning = snap.callScreenMode != CallScreenMode.NONE
+        val callRunning = snap.callScreenMode != CallScreenMode.NONE ||
+            activeTagCall.value.active ||
+            activeVoiceRoom.value.active
+        val ringing = snap.callScreenMode == CallScreenMode.INCOMING_SIP || incomingTagCall.value != null
+        if (!callRunning && !ringing && PrivacyLockStore.shouldAutoLockOnForeground(ctx)) {
+            _uiState.update {
+                it.copy(
+                    isAppLocked = true,
+                    showTagHubSheet = false,
+                    showPrivacySheet = false,
+                    showQrScanner = false
+                )
+            }
+        }
+        if (PrivacyLockStore.getCachedTagHandle(ctx).isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try { tagManager.pollIncomingTagCallSync() } catch (_: Throwable) {}
+            }
+        }
         refreshContacts()
         refreshHistory()
-        IPDialRemoteConfigManager.sendHeartbeatAsync(
-            ctx,
-            true,
-            callRunning,
-            if (callRunning) snap.activeCallNumber else "",
-            if (callRunning) "SIP" else ""
-        )
+        if (isNetworkAvailable()) {
+            IPDialRemoteConfigManager.sendHeartbeatAsync(
+                ctx,
+                true,
+                callRunning,
+                if (callRunning) snap.activeCallNumber else "",
+                if (callRunning) "SIP" else ""
+            )
+        }
         checkRemoteStatusIfStale()
     }
 
     fun onAppBackground() {
+        isAppInForeground = false
+        PrivacyLockStore.recordBackgroundTimestamp(ctx)
         val snap = _uiState.value
-        if (!snap.backgroundServiceEnabled && snap.callScreenMode == CallScreenMode.NONE) {
+        if (snap.callScreenMode == CallScreenMode.ACTIVE_SIP ||
+            activeTagCall.value.active ||
+            activeVoiceRoom.value.active
+        ) {
+            updateOngoingCallNotification()
+        } else if (snap.callScreenMode == CallScreenMode.INCOMING_SIP) {
+            IPDialCallNotificationManager.showIncomingCallNotification(
+                ctx,
+                snap.activeCallNumber,
+                snap.activeCallName
+            )
+        }
+        if (!snap.backgroundServiceEnabled &&
+            snap.callScreenMode == CallScreenMode.NONE &&
+            !activeTagCall.value.active &&
+            !activeVoiceRoom.value.active
+        ) {
             IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, false, false, "", "")
         }
     }
@@ -4071,9 +4397,19 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun setVoiceQualityMode(mode: String) {
         IPDialToolsStore.setVoiceQualityMode(ctx, mode)
         val saved = IPDialToolsStore.getVoiceQualityMode(ctx)
-        _uiState.update { it.copy(voiceQualityMode = saved) }
+        val isLow = saved == SipHdAudioEngine.MODE_LOW_DATA
+        PrivacyLockStore.setLowDataMode(ctx, isLow)
+        val updatedCfg = PrivacyLockStore.getConfig(ctx)
+        _uiState.update {
+            it.copy(
+                voiceQualityMode = saved,
+                lowDataMode = isLow,
+                privacyConfig = updatedCfg
+            )
+        }
         try { IPDialCore.sip(ctx).refreshVoiceQualityMode() } catch (_: Exception) {}
         val label = when (saved) {
+            SipHdAudioEngine.MODE_LOW_DATA -> "Low-Data Saver (~65% less data)"
             SipHdAudioEngine.MODE_MOBILE_STABLE -> "Ultra-Stable Mobile Data"
             SipHdAudioEngine.MODE_WIFI_LOW_LATENCY -> "Low-Latency WiFi"
             else -> "Auto HD Adaptive"
@@ -4112,8 +4448,26 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun canStartScreenShare(targetRaw: String): Boolean {
+        val st = _uiState.value
+        if (st.sipUsername.trim().isEmpty()) {
+            showStatusMessage("Log in to your SIP account first")
+            return false
+        }
+        val target = targetRaw.trim()
+            .ifBlank { appMediaState.value.peerSip.trim() }
+            .ifBlank { st.activeCallNumber.trim() }
+        if (target.isEmpty()) {
+            showStatusMessage("Enter a SIP ID to share your screen with")
+            return false
+        }
+        return true
+    }
+
     fun prepareScreenShareTarget(targetRaw: String, displayName: String = "") {
-        val target = targetRaw.trim().ifBlank { _uiState.value.activeCallNumber.trim() }
+        val target = targetRaw.trim()
+            .ifBlank { appMediaState.value.peerSip.trim() }
+            .ifBlank { _uiState.value.activeCallNumber.trim() }
         val label = displayName.ifBlank {
             if (target.isNotBlank()) IPDialContactReader.lookupContactName(ctx, target).ifBlank { target } else ""
         }
@@ -4121,21 +4475,29 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onScreenCapturePermissionResult(resultCode: Int, data: Intent?) {
-        if (resultCode != android.app.Activity.RESULT_OK || data == null) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
             pendingScreenShareTarget = null
             showStatusMessage("Screen share permission cancelled")
             return
         }
+        val grantCopy = try { Intent(data) } catch (_: Throwable) { data }
         val cur = appMediaState.value
         if (cur.active) {
-            IPDialMediaProjectionService.startForProjection(ctx, cur.peerDisplay.ifBlank { cur.peerSip })
-            mainHandler.postDelayed({
-                val started = appMediaManager.startScreenShareWithGrant(resultCode, data)
+            val peerLabel = cur.peerDisplay.ifBlank { cur.peerSip }
+            IPDialMediaProjectionService.startForProjection(ctx, peerLabel) { startedFgs ->
+                if (!startedFgs) {
+                    IPDialMediaProjectionService.stopProjection(ctx)
+                    showStatusMessage("Screen share service permission denied by Android")
+                    return@startForProjection
+                }
+                val started = appMediaManager.startScreenShareWithGrant(resultCode, grantCopy)
                 if (!started) {
                     IPDialMediaProjectionService.stopProjection(ctx)
                     showStatusMessage("Unable to start screen sharing on this device")
+                } else {
+                    updateOngoingCallNotification()
                 }
-            }, 220L)
+            }
             return
         }
 
@@ -4153,24 +4515,27 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             showStatusMessage("Log in to your SIP account first")
             return
         }
-        IPDialMediaProjectionService.startForProjection(ctx, label)
-        appMediaManager.startOutgoingSession(
-            targetSip = target,
-            targetDisplay = label,
-            mySipUser = if (st.sipServer.isNotBlank() && !mySip.contains("@")) "$mySip@${st.sipServer}" else mySip,
-            myDisplay = mySip,
-            mode = "screen"
-        ) { ok, err ->
-            mainHandler.post {
-                if (!ok) {
-                    IPDialMediaProjectionService.stopProjection(ctx)
-                    if (err.isNotBlank()) showStatusMessage(err)
-                } else {
-                    val started = appMediaManager.startScreenShareWithGrant(resultCode, data)
-                    if (!started) {
-                        IPDialMediaProjectionService.stopProjection(ctx)
-                        showStatusMessage("Unable to capture screen")
-                    }
+        val mySipFull = if (st.sipServer.isNotBlank() && !mySip.contains("@")) "$mySip@${st.sipServer}" else mySip
+
+        // Start dedicated MediaProjection FGS FIRST and wait for confirmed startForeground() callback
+        // before calling getMediaProjection() (strictly required on Android 14/15/16).
+        IPDialMediaProjectionService.startForProjection(ctx, label) { startedFgs ->
+            if (!startedFgs) {
+                IPDialMediaProjectionService.stopProjection(ctx)
+                showStatusMessage("Could not start screen sharing service on this device")
+                return@startForProjection
+            }
+            appMediaManager.startOutgoingScreenShareSession(
+                targetSip = target,
+                targetDisplay = label,
+                mySipUser = mySipFull,
+                myDisplay = mySip,
+                resultCode = resultCode,
+                grantData = grantCopy
+            ) { ok, err ->
+                mainHandler.post {
+                    updateOngoingCallNotification()
+                    if (!ok && err.isNotBlank()) showStatusMessage(err)
                 }
             }
         }
@@ -4179,6 +4544,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun acceptIncomingMediaInvite(invite: IncomingMediaInvite, withCamera: Boolean) {
         appMediaManager.acceptIncomingInvite(invite, startMyCamera = withCamera) { ok, err ->
             mainHandler.post {
+                updateOngoingCallNotification()
                 if (!ok && err.isNotBlank()) showStatusMessage(err)
             }
         }
@@ -4200,16 +4566,769 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun stopScreenShare() {
         appMediaManager.stopScreenShare()
+        updateOngoingCallNotification()
     }
 
     fun stopMediaSession() {
         appMediaManager.stopAll(notifyRemote = true)
+        updateOngoingCallNotification()
+    }
+
+    // =========================================================================
+    // @Tag Private Calling, QR Codes, Rooms, Voice Notes & Smart Privacy Lock
+    // =========================================================================
+
+    private fun setupTagAndPrivacyManagers() {
+        val cfg = PrivacyLockStore.getConfig(ctx)
+        val cachedTag = PrivacyLockStore.getCachedTagHandle(ctx)
+        val savedVoiceMode = IPDialToolsStore.getVoiceQualityMode(ctx)
+        val lowData = cfg.lowDataMode || savedVoiceMode == SipHdAudioEngine.MODE_LOW_DATA
+        if (lowData != cfg.lowDataMode) {
+            PrivacyLockStore.setLowDataMode(ctx, lowData)
+        }
+        val finalCfg = PrivacyLockStore.getConfig(ctx)
+        _uiState.update {
+            it.copy(
+                myTagHandle = cachedTag,
+                lowDataMode = lowData,
+                privacyLockEnabled = finalCfg.lockEnabled,
+                calculatorDisguiseEnabled = finalCfg.calculatorDisguise,
+                isAppLocked = finalCfg.lockEnabled,
+                privacyConfig = finalCfg
+            )
+        }
+
+        tagManager.onStatusMessage = { msg ->
+            mainHandler.post {
+                if (msg.isNotBlank()) showStatusMessage(msg)
+            }
+        }
+        tagManager.onIncomingTagCallAlert = { invite ->
+            mainHandler.post {
+                if (_uiState.value.isDecoyMode) return@post
+                try {
+                    IPDialCallNotificationManager.showIncomingTagCallNotification(
+                        ctx,
+                        invite.callId,
+                        invite.callerTag,
+                        invite.callerDisplay.ifBlank { "@${invite.callerTag}" },
+                        invite.lowData
+                    )
+                } catch (_: Throwable) {}
+                try {
+                    IPDialSoundManager.startIncomingRingtone(ctx)
+                } catch (_: Throwable) {}
+            }
+        }
+        tagManager.onCallEndedUnanswered = { peerTag, peerDisplay, _ ->
+            mainHandler.post {
+                val clean = QrCodeHelper.normalizeTag(peerTag)
+                if (clean.isNotEmpty() && !_uiState.value.isDecoyMode) {
+                    _uiState.update {
+                        it.copy(missedTagCallPromptPeer = clean to peerDisplay.ifBlank { "@$clean" })
+                    }
+                }
+            }
+        }
+        tagManager.onCallStateChanged = {
+            mainHandler.post {
+                val tc = activeTagCall.value
+                val rm = activeVoiceRoom.value
+                if (tc.active || rm.active) {
+                    IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+                    updateOngoingCallNotification()
+                } else {
+                    if (incomingTagCall.value == null) {
+                        IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+                    }
+                    updateOngoingCallNotification()
+                }
+                val liveTag = tagHubState.value.profile.tagHandle.ifBlank {
+                    PrivacyLockStore.getCachedTagHandle(ctx)
+                }
+                if (liveTag != _uiState.value.myTagHandle) {
+                    _uiState.update { it.copy(myTagHandle = liveTag) }
+                }
+                val burned = rm.burnedNotice
+                if (!burned.isNullOrBlank()) {
+                    showStatusMessage(burned)
+                    tagManager.clearBurnedNotice()
+                }
+            }
+        }
+
+        voiceNoteManager.onAutoCapReached = {
+            mainHandler.post {
+                showStatusMessage("Voice note reached 60s limit — sending...")
+                stopAndSendVoiceNote()
+            }
+        }
+
+        viewModelScope.launch {
+            tagHubState.collect { hub ->
+                val handle = hub.profile.tagHandle.trim()
+                if (handle.isNotEmpty() && handle != _uiState.value.myTagHandle) {
+                    _uiState.update { it.copy(myTagHandle = handle) }
+                }
+            }
+        }
+
+        tagCallPollJob?.cancel()
+        tagCallPollJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(1800L)
+            if (IPDialRemoteConfigManager.hasRawNetworkTransport(ctx)) {
+                try { tagManager.refreshProfileAsync() } catch (_: Throwable) {}
+                try { tagManager.refreshBlockedTagsAsync() } catch (_: Throwable) {}
+                if (PrivacyLockStore.getCachedTagHandle(ctx).isNotEmpty()) {
+                    try { tagManager.refreshVoiceNotesAsync() } catch (_: Throwable) {}
+                }
+            }
+            while (isActive) {
+                try {
+                    if (isAppInForeground &&
+                        !_uiState.value.isDecoyMode &&
+                        PrivacyLockStore.getCachedTagHandle(ctx).isNotEmpty() &&
+                        !activeTagCall.value.active &&
+                        IPDialRemoteConfigManager.hasRawNetworkTransport(ctx)
+                    ) {
+                        tagManager.pollIncomingTagCallSync()
+                    }
+                } catch (_: Throwable) {}
+                delay(3500L)
+            }
+        }
+    }
+
+    private fun refreshPrivacyUiState() {
+        val cfg = PrivacyLockStore.getConfig(ctx)
+        _uiState.update {
+            it.copy(
+                privacyConfig = cfg,
+                privacyLockEnabled = cfg.lockEnabled,
+                calculatorDisguiseEnabled = cfg.calculatorDisguise,
+                lowDataMode = cfg.lowDataMode
+            )
+        }
+    }
+
+    fun openTagHub(initialTab: Int = 0, prefillRoomCode: String = "") {
+        _uiState.update {
+            it.copy(
+                showTagHubSheet = true,
+                tagHubInitialTab = initialTab.coerceIn(0, 3),
+                tagHubPrefillRoomCode = prefillRoomCode.trim().uppercase()
+            )
+        }
+        if (!_uiState.value.isDecoyMode) {
+            refreshTagHubAll()
+        }
+    }
+
+    fun closeTagHub() {
+        voiceNoteManager.stopPlayback()
+        _uiState.update { it.copy(showTagHubSheet = false, tagHubPrefillRoomCode = "") }
+    }
+
+    fun openQrScanner() {
+        _uiState.update { it.copy(showQrScanner = true) }
+    }
+
+    fun closeQrScanner() {
+        _uiState.update { it.copy(showQrScanner = false) }
+    }
+
+    fun openPrivacySheet() {
+        refreshPrivacyUiState()
+        if (!_uiState.value.isDecoyMode) {
+            tagManager.refreshBlockedTagsAsync()
+        }
+        _uiState.update { it.copy(showPrivacySheet = true) }
+    }
+
+    fun closePrivacySheet() {
+        _uiState.update { it.copy(showPrivacySheet = false) }
+    }
+
+    fun verifyAppPin(pin: String): PrivacyLockStore.PinCheckResult =
+        PrivacyLockStore.verifyPin(ctx, pin)
+
+    fun onUnlockedReal() {
+        _uiState.update { it.copy(isAppLocked = false, isDecoyMode = false) }
+        refreshPrivacyUiState()
+        if (PrivacyLockStore.getCachedTagHandle(ctx).isNotEmpty()) {
+            tagManager.refreshVoiceNotesAsync()
+        }
+    }
+
+    fun onUnlockedDecoy() {
+        voiceNoteManager.stopPlayback()
+        _uiState.update {
+            it.copy(
+                isAppLocked = false,
+                isDecoyMode = true,
+                showTagHubSheet = false,
+                showPrivacySheet = false,
+                showQrScanner = false,
+                missedTagCallPromptPeer = null,
+                voiceNoteTargetTag = null,
+                reportTargetTag = null
+            )
+        }
+    }
+
+    fun lockAppNow() {
+        if (!PrivacyLockStore.getConfig(ctx).lockEnabled) {
+            showStatusMessage("Set a PIN first in Privacy & Decoy Lock")
+            return
+        }
+        voiceNoteManager.stopPlayback()
+        _uiState.update {
+            it.copy(
+                isAppLocked = true,
+                showTagHubSheet = false,
+                showPrivacySheet = false,
+                showQrScanner = false
+            )
+        }
+    }
+
+    fun saveRealPin(pin: String) {
+        if (_uiState.value.isDecoyMode) {
+            showStatusMessage("Unlock with your main PIN to change lock settings")
+            return
+        }
+        if (PrivacyLockStore.setRealPin(ctx, pin, enableLock = true)) {
+            refreshPrivacyUiState()
+            showStatusMessage("App Lock PIN saved securely")
+        } else {
+            showStatusMessage("PIN must be 4 to 8 digits")
+        }
+    }
+
+    fun toggleLockEnabled(enabled: Boolean) {
+        if (_uiState.value.isDecoyMode) return
+        val cfg = PrivacyLockStore.getConfig(ctx)
+        if (enabled && !cfg.hasRealPin) {
+            showStatusMessage("Create a 4–8 digit PIN first")
+            return
+        }
+        PrivacyLockStore.setLockEnabled(ctx, enabled)
+        refreshPrivacyUiState()
+        showStatusMessage(if (enabled) "App Lock enabled" else "App Lock paused")
+    }
+
+    fun disableAndClearLock() {
+        if (_uiState.value.isDecoyMode) return
+        PrivacyLockStore.disableAndClearLock(ctx)
+        refreshPrivacyUiState()
+        _uiState.update { it.copy(isAppLocked = false, isDecoyMode = false) }
+        showStatusMessage("App Lock and Decoy PIN cleared")
+    }
+
+    fun saveDecoyPin(pin: String) {
+        if (_uiState.value.isDecoyMode) return
+        if (!PrivacyLockStore.getConfig(ctx).hasRealPin) {
+            showStatusMessage("Set your Real App PIN first")
+            return
+        }
+        if (PrivacyLockStore.setDecoyPin(ctx, pin)) {
+            refreshPrivacyUiState()
+            showStatusMessage("Decoy PIN saved — entering it opens an empty private view")
+        } else {
+            showStatusMessage("Decoy PIN must be 4–8 digits and different from your Real PIN")
+        }
+    }
+
+    fun clearDecoyPin() {
+        if (_uiState.value.isDecoyMode) return
+        PrivacyLockStore.clearDecoyPin(ctx)
+        refreshPrivacyUiState()
+        showStatusMessage("Decoy PIN removed")
+    }
+
+    fun toggleCalculatorDisguise(enabled: Boolean) {
+        if (_uiState.value.isDecoyMode) return
+        PrivacyLockStore.setCalculatorDisguise(ctx, enabled)
+        refreshPrivacyUiState()
+        showStatusMessage(
+            if (enabled) "Calculator Disguise enabled (type PIN then = to unlock)"
+            else "Standard PIN keypad selected"
+        )
+    }
+
+    fun setAutoLockDelay(delayMs: Long) {
+        if (_uiState.value.isDecoyMode) return
+        PrivacyLockStore.setAutoLockDelayMs(ctx, delayMs)
+        refreshPrivacyUiState()
+    }
+
+    fun toggleHideFromDirectory(hide: Boolean) {
+        if (_uiState.value.isDecoyMode) return
+        PrivacyLockStore.setHideFromDirectory(ctx, hide)
+        refreshPrivacyUiState()
+        if (PrivacyLockStore.getCachedTagHandle(ctx).isNotEmpty()) {
+            tagManager.updateHideFromDirectoryAsync(hide) { ok, msg ->
+                mainHandler.post {
+                    if (msg.isNotBlank()) showStatusMessage(msg)
+                    else if (ok) showStatusMessage(if (hide) "Hidden from public directory" else "Visible in @tag directory")
+                }
+            }
+        } else {
+            showStatusMessage(if (hide) "Directory hide saved for when you claim a @tag" else "Visible in directory when claimed")
+        }
+    }
+
+    fun setLowDataMode(enabled: Boolean) {
+        val targetMode = if (enabled) SipHdAudioEngine.MODE_LOW_DATA else SipHdAudioEngine.MODE_AUTO
+        setVoiceQualityMode(targetMode)
+    }
+
+    fun toggleLowDataMode() {
+        setLowDataMode(!_uiState.value.lowDataMode)
+    }
+
+    fun refreshTagHubAll() {
+        if (_uiState.value.isDecoyMode) return
+        tagManager.refreshProfileAsync()
+        tagManager.searchDirectoryAsync(tagHubState.value.directoryQuery)
+        tagManager.refreshVoiceNotesAsync()
+        tagManager.refreshBlockedTagsAsync()
+    }
+
+    fun saveTagProfile(
+        handle: String,
+        displayName: String,
+        bio: String,
+        hideFromDirectory: Boolean,
+        lowDataPref: Boolean
+    ) {
+        if (_uiState.value.isDecoyMode) {
+            showStatusMessage("Unavailable right now")
+            return
+        }
+        PrivacyLockStore.setHideFromDirectory(ctx, hideFromDirectory)
+        PrivacyLockStore.setLowDataMode(ctx, lowDataPref)
+        if (lowDataPref) {
+            IPDialToolsStore.setVoiceQualityMode(ctx, SipHdAudioEngine.MODE_LOW_DATA)
+        } else if (IPDialToolsStore.getVoiceQualityMode(ctx) == SipHdAudioEngine.MODE_LOW_DATA) {
+            IPDialToolsStore.setVoiceQualityMode(ctx, SipHdAudioEngine.MODE_AUTO)
+        }
+        refreshPrivacyUiState()
+        tagManager.saveProfileAsync(
+            rawHandle = handle,
+            displayName = displayName,
+            bio = bio,
+            hideFromDirectory = hideFromDirectory,
+            lowDataPref = lowDataPref
+        ) { ok, msg ->
+            mainHandler.post {
+                if (ok) {
+                    val saved = PrivacyLockStore.getCachedTagHandle(ctx)
+                    _uiState.update { it.copy(myTagHandle = saved, voiceQualityMode = IPDialToolsStore.getVoiceQualityMode(ctx)) }
+                }
+                if (msg.isNotBlank()) showStatusMessage(msg)
+            }
+        }
+    }
+
+    fun searchTagDirectory(query: String) {
+        if (_uiState.value.isDecoyMode) return
+        tagManager.searchDirectoryAsync(query)
+    }
+
+    fun startTagCall(targetTag: String, displayName: String = "") {
+        if (_uiState.value.isDecoyMode) {
+            showStatusMessage("Claim a @tag first to place a call")
+            return
+        }
+        val clean = QrCodeHelper.normalizeTag(targetTag)
+        if (!QrCodeHelper.isValidTag(clean)) {
+            showStatusMessage("Enter a valid @tag handle (3–24 letters, numbers, _)")
+            return
+        }
+        if (PrivacyLockStore.getCachedTagHandle(ctx).isEmpty()) {
+            showStatusMessage("Claim your @tag first to call @$clean")
+            openTagHub(initialTab = 0)
+            return
+        }
+        _uiState.update { it.copy(showQrScanner = false, showTagHubSheet = false) }
+        tagManager.startOutgoingTagCall(clean, displayName)
+    }
+
+    fun acceptIncomingTagCall(call: IncomingTagCall? = incomingTagCall.value) {
+        try { IPDialSoundManager.stopAll() } catch (_: Throwable) {}
+        IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+        if (call != null) {
+            tagManager.acceptIncomingTagCall(call)
+        }
+    }
+
+    fun rejectIncomingTagCall(call: IncomingTagCall? = incomingTagCall.value) {
+        try { IPDialSoundManager.stopAll() } catch (_: Throwable) {}
+        IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+        if (call != null) {
+            tagManager.rejectIncomingTagCall(call)
+        }
+    }
+
+    fun handleIncomingTagCallFromIntent(
+        action: String,
+        callId: String,
+        callerTag: String,
+        callerDisplay: String,
+        lowData: Boolean
+    ) {
+        val cleanId = callId.trim()
+        val cleanTag = QrCodeHelper.normalizeTag(callerTag)
+        if (cleanId.isEmpty() || cleanTag.isEmpty()) return
+        val invite = incomingTagCall.value?.takeIf { it.callId == cleanId } ?: IncomingTagCall(
+            callId = cleanId,
+            callerTag = cleanTag,
+            callerDisplay = callerDisplay.ifBlank { "@$cleanTag" },
+            lowData = lowData,
+            createdAt = System.currentTimeMillis() / 1000L
+        )
+        when (action.uppercase(Locale.US)) {
+            "ANSWER" -> acceptIncomingTagCall(invite)
+            "REJECT" -> rejectIncomingTagCall(invite)
+            else -> {
+                viewModelScope.launch(Dispatchers.IO) {
+                    try { tagManager.pollIncomingTagCallSync() } catch (_: Throwable) {}
+                }
+            }
+        }
+    }
+
+    fun endActiveTagCall() {
+        tagManager.endActiveTagCall()
+        IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+        updateOngoingCallNotification()
+    }
+
+    fun toggleTagCallMute() {
+        tagManager.toggleTagCallMute()
+        updateOngoingCallNotification()
+    }
+
+    fun toggleTagCallSpeaker() {
+        tagManager.toggleTagCallSpeaker()
+        updateOngoingCallNotification()
+    }
+
+    fun toggleTagCallLowData() {
+        tagManager.toggleTagCallLowData()
+        updateOngoingCallNotification()
+    }
+
+    fun createVoiceRoom(title: String, isBurnable: Boolean, pin: String) {
+        if (_uiState.value.isDecoyMode) {
+            showStatusMessage("Claim a @tag first to host a room")
+            return
+        }
+        if (PrivacyLockStore.getCachedTagHandle(ctx).isEmpty()) {
+            showStatusMessage("Claim your @tag first to create a voice room")
+            openTagHub(initialTab = 0)
+            return
+        }
+        tagManager.createRoomAsync(title, isBurnable, pin) { ok, msg ->
+            mainHandler.post {
+                if (ok) {
+                    _uiState.update { it.copy(showTagHubSheet = false, showQrScanner = false) }
+                    updateOngoingCallNotification()
+                }
+                if (msg.isNotBlank()) showStatusMessage(msg)
+            }
+        }
+    }
+
+    fun joinVoiceRoom(code: String, pin: String) {
+        if (_uiState.value.isDecoyMode) {
+            showStatusMessage("Unable to join room right now")
+            return
+        }
+        if (PrivacyLockStore.getCachedTagHandle(ctx).isEmpty()) {
+            showStatusMessage("Claim your @tag first to join a room")
+            openTagHub(initialTab = 0)
+            return
+        }
+        tagManager.joinRoomAsync(code.trim().uppercase(), pin.trim()) { ok, _, msg ->
+            mainHandler.post {
+                if (ok) {
+                    _uiState.update { it.copy(showTagHubSheet = false, showQrScanner = false, tagHubPrefillRoomCode = "") }
+                    updateOngoingCallNotification()
+                }
+                if (msg.isNotBlank()) showStatusMessage(msg)
+            }
+        }
+    }
+
+    fun leaveOrBurnVoiceRoom(burn: Boolean) {
+        tagManager.leaveOrBurnRoom(burn)
+        updateOngoingCallNotification()
+    }
+
+    fun toggleRoomMute() {
+        tagManager.toggleRoomMute()
+        updateOngoingCallNotification()
+    }
+
+    fun toggleRoomSpeaker() {
+        tagManager.toggleRoomSpeaker()
+        updateOngoingCallNotification()
+    }
+
+    fun toggleRoomLowData() {
+        tagManager.toggleRoomLowData()
+        updateOngoingCallNotification()
+    }
+
+    fun setRoomChatOpen(open: Boolean) {
+        tagManager.setRoomChatOpen(open)
+    }
+
+    fun sendRoomChat(body: String) {
+        tagManager.sendRoomChatMessage(body)
+    }
+
+    fun sendInCallChat(body: String) {
+        val snap = _uiState.value
+        val label = snap.myTagHandle.takeIf { it.isNotBlank() }?.let { "@$it" }
+            ?: snap.sipUsername.takeIf { it.isNotBlank() }
+            ?: "You"
+        tagManager.sendInCallChatMessage(body, label)
+    }
+
+    fun setInCallChatVisible(visible: Boolean) {
+        tagManager.setInCallChatVisible(visible)
+    }
+
+    fun openVoiceNoteRecorder(targetTag: String, contextNote: String = "") {
+        val clean = QrCodeHelper.normalizeTag(targetTag)
+        if (clean.isEmpty()) {
+            showStatusMessage("Select a valid @tag recipient first")
+            return
+        }
+        if (PrivacyLockStore.getCachedTagHandle(ctx).isEmpty()) {
+            showStatusMessage("Claim your @tag first to send voice notes")
+            openTagHub(initialTab = 0)
+            return
+        }
+        voiceNoteManager.cancelRecording()
+        _uiState.update {
+            it.copy(
+                voiceNoteTargetTag = clean,
+                voiceNoteContextNote = contextNote,
+                missedTagCallPromptPeer = null
+            )
+        }
+    }
+
+    fun closeVoiceNoteRecorder() {
+        voiceNoteManager.cancelRecording()
+        voiceNoteManager.setSending(false)
+        _uiState.update { it.copy(voiceNoteTargetTag = null, voiceNoteContextNote = "") }
+    }
+
+    fun startVoiceNoteRecording() {
+        val target = _uiState.value.voiceNoteTargetTag ?: return
+        val err = voiceNoteManager.startRecording(
+            targetTag = target,
+            contextNote = _uiState.value.voiceNoteContextNote,
+            lowDataMode = _uiState.value.lowDataMode
+        )
+        if (!err.isNullOrBlank()) {
+            showStatusMessage(err)
+        }
+    }
+
+    fun stopAndSendVoiceNote() {
+        val target = _uiState.value.voiceNoteTargetTag ?: return
+        val contextNote = _uiState.value.voiceNoteContextNote
+        val clip = voiceNoteManager.stopAndFinalizeRecording()
+        if (clip == null) {
+            showStatusMessage("Recording too short — please speak at least 1 second")
+            return
+        }
+        voiceNoteManager.setSending(true)
+        tagManager.sendVoiceNoteAsync(target, clip, contextNote) { ok, msg ->
+            mainHandler.post {
+                voiceNoteManager.setSending(false)
+                try { clip.file.delete() } catch (_: Throwable) {}
+                if (ok) {
+                    _uiState.update { it.copy(voiceNoteTargetTag = null, voiceNoteContextNote = "") }
+                    showStatusMessage("Voice note sent to @$target (${clip.durationSec}s)")
+                    tagManager.refreshVoiceNotesAsync()
+                } else {
+                    showStatusMessage(msg.ifBlank { "Failed to send voice note" })
+                }
+            }
+        }
+    }
+
+    fun playOrStopVoiceNote(item: TagVoiceNoteItem) {
+        if (voiceNotePlaybackState.value.playingNoteId == item.noteId) {
+            voiceNoteManager.stopPlayback()
+            return
+        }
+        val cached = voiceNoteManager.getCachedNoteFile(item.noteId, item.codec)
+        if (cached.exists() && cached.length() > 128L) {
+            voiceNoteManager.playFile(item.noteId, cached) { err ->
+                mainHandler.post { showStatusMessage(err) }
+            }
+            return
+        }
+        voiceNoteManager.setLoadingNote(item.noteId)
+        tagManager.fetchVoiceNoteAudioAsync(item.noteId) { ok, b64, codec, err ->
+            mainHandler.post {
+                if (ok && !b64.isNullOrBlank()) {
+                    voiceNoteManager.playBase64Note(item.noteId, b64, codec.ifBlank { item.codec }) { playErr ->
+                        mainHandler.post { showStatusMessage(playErr) }
+                    }
+                    tagManager.refreshVoiceNotesAsync()
+                } else {
+                    voiceNoteManager.setLoadingNote(null)
+                    showStatusMessage(err.ifBlank { "Could not load voice note" })
+                }
+            }
+        }
+    }
+
+    fun deleteVoiceNote(noteId: String) {
+        if (voiceNotePlaybackState.value.playingNoteId == noteId) {
+            voiceNoteManager.stopPlayback()
+        }
+        tagManager.deleteVoiceNoteAsync(noteId)
+        showStatusMessage("Voice note deleted")
+    }
+
+    fun blockTagUser(targetTag: String) {
+        val clean = QrCodeHelper.normalizeTag(targetTag)
+        if (clean.isEmpty()) return
+        tagManager.setTagBlockedAsync(clean, blocked = true) { ok, msg ->
+            mainHandler.post {
+                showStatusMessage(msg.ifBlank { if (ok) "Blocked @$clean" else "Could not block @$clean" })
+            }
+        }
+    }
+
+    fun unblockTagUser(targetTag: String) {
+        val clean = QrCodeHelper.normalizeTag(targetTag)
+        if (clean.isEmpty()) return
+        tagManager.setTagBlockedAsync(clean, blocked = false) { ok, msg ->
+            mainHandler.post {
+                showStatusMessage(msg.ifBlank { if (ok) "Unblocked @$clean" else "Could not unblock @$clean" })
+            }
+        }
+    }
+
+    fun openReportTagDialog(targetTag: String) {
+        val clean = QrCodeHelper.normalizeTag(targetTag)
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(reportTargetTag = clean) }
+    }
+
+    fun closeReportTagDialog() {
+        _uiState.update { it.copy(reportTargetTag = null) }
+    }
+
+    fun submitTagReport(reason: String, details: String, alsoBlock: Boolean) {
+        val target = _uiState.value.reportTargetTag ?: return
+        _uiState.update { it.copy(reportTargetTag = null) }
+        tagManager.reportTagUserAsync(target, reason, details, alsoBlock) { ok, msg ->
+            mainHandler.post {
+                showStatusMessage(
+                    msg.ifBlank {
+                        if (ok) "Report submitted for @$target" else "Could not submit report"
+                    }
+                )
+            }
+        }
+    }
+
+    fun dismissMissedTagCallPrompt() {
+        _uiState.update { it.copy(missedTagCallPromptPeer = null) }
+    }
+
+    fun handleSalamQrOrLink(rawText: String) {
+        val parsed = QrCodeHelper.parseSalamPayload(rawText)
+        if (parsed == null) {
+            showStatusMessage("Not a valid Salam Caller @tag or Room QR/link")
+            return
+        }
+        _uiState.update { it.copy(showQrScanner = false) }
+        when (parsed) {
+            is QrCodeHelper.ParsedSalamLink.Tag -> {
+                if (PrivacyLockStore.getCachedTagHandle(ctx).isEmpty()) {
+                    showStatusMessage("Detected @${parsed.handle} — claim your @tag first to call")
+                    openTagHub(initialTab = 0)
+                } else {
+                    startTagCall(parsed.handle, "@${parsed.handle}")
+                }
+            }
+            is QrCodeHelper.ParsedSalamLink.Room -> {
+                showStatusMessage("Room ${parsed.code} detected — enter PIN if required")
+                openTagHub(initialTab = 2, prefillRoomCode = parsed.code)
+            }
+        }
+    }
+
+    fun decodeQrFromGalleryUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    mainHandler.post { showStatusMessage("Could not read selected image") }
+                    return@launch
+                }
+                var sample = 1
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxSide / sample > 1400) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+                if (bmp == null) {
+                    mainHandler.post { showStatusMessage("Could not decode selected image") }
+                    return@launch
+                }
+                val text = try {
+                    QrCodeHelper.decodeFromBitmap(bmp)
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+                mainHandler.post {
+                    if (text.isNullOrBlank()) {
+                        showStatusMessage("No QR code found in selected image")
+                    } else {
+                        handleSalamQrOrLink(text)
+                    }
+                }
+            } catch (t: Throwable) {
+                mainHandler.post {
+                    showStatusMessage("Failed to scan image: ${t.message ?: "error"}")
+                }
+            }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
+        tagCallPollJob?.cancel()
+        tagManager.release()
+        voiceNoteManager.release()
+        IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+        networkMonitorJob?.cancel()
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            vmNetworkCallback?.let { cm?.unregisterNetworkCallback(it) }
+            vmNetworkCallback = null
+        } catch (_: Throwable) {}
         mediaInvitePollJob?.cancel()
         appMediaManager.stopAll(notifyRemote = true)
+        IPDialCallNotificationManager.cancelOngoingCallNotification(ctx)
         stopChatPolling()
         stopSipP2pPolling()
         IPDialRemoteConfigManager.setSipP2pListener(null)

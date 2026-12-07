@@ -13,6 +13,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -20,9 +21,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +38,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Contacts
@@ -57,6 +64,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,7 +76,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -78,17 +89,26 @@ import com.example.ui.components.ChannelPickerSheet
 import com.example.ui.components.NotificationCenterSheet
 import com.example.ui.components.TabMaintenancePlaceholder
 import com.example.ui.components.TopAppNotificationHeader
+import com.example.ui.screens.ActiveTagCallOverlay
+import com.example.ui.screens.ActiveVoiceRoomOverlay
 import com.example.ui.screens.CallTariffSheet
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.DialPadScreen
 import com.example.ui.screens.InCallOverlay
 import com.example.ui.screens.IncomingMediaInviteBanner
+import com.example.ui.screens.IncomingTagCallOverlay
 import com.example.ui.screens.MessagesScreen
+import com.example.ui.screens.PrivacyLockOverlay
+import com.example.ui.screens.PrivacySecuritySheet
+import com.example.ui.screens.QrScannerOverlay
 import com.example.ui.screens.RecentsScreen
+import com.example.ui.screens.ReportTagUserDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SoundSettingsSheet
 import com.example.ui.screens.StandaloneAppMediaOverlay
+import com.example.ui.screens.TagHubSheet
 import com.example.ui.screens.TransferRechargeHistorySheet
+import com.example.ui.screens.VoiceNoteRecorderDialog
 import com.example.ui.theme.SalamCallerTheme
 
 class MainActivity : ComponentActivity() {
@@ -265,7 +285,11 @@ class MainActivity : ComponentActivity() {
         val action = pendingCameraAction
         pendingCameraAction = null
         if (granted) {
-            action?.invoke()
+            try {
+                action?.invoke()
+            } catch (t: Throwable) {
+                viewModel.showStatusMessage("Unable to start video camera: ${t.message ?: "error"}")
+            }
         } else {
             viewModel.showStatusMessage("Camera permission is required for SIP video calls")
         }
@@ -273,20 +297,43 @@ class MainActivity : ComponentActivity() {
 
     private fun runWithCameraPermission(action: () -> Unit) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            action()
+            try {
+                action()
+            } catch (t: Throwable) {
+                viewModel.showStatusMessage("Unable to start video camera: ${t.message ?: "error"}")
+            }
         } else {
             pendingCameraAction = action
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (t: Throwable) {
+                pendingCameraAction = null
+                viewModel.showStatusMessage("Unable to request camera permission: ${t.message ?: "error"}")
+            }
         }
     }
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
-        viewModel.onScreenCapturePermissionResult(res.resultCode, res.data)
+        try {
+            viewModel.onScreenCapturePermissionResult(res.resultCode, res.data)
+        } catch (t: Throwable) {
+            viewModel.showStatusMessage("Screen share failed to start: ${t.message ?: "error"}")
+        }
+    }
+
+    // Zero-permission Android Photo Picker for importing QR code images
+    private val qrGalleryPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.decodeQrFromGalleryUri(uri)
+        }
     }
 
     private fun launchScreenShare(target: String, displayName: String = "") {
+        if (!viewModel.canStartScreenShare(target)) return
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
         if (mpm == null) {
             viewModel.showStatusMessage("Screen sharing is unavailable on this device")
@@ -295,8 +342,8 @@ class MainActivity : ComponentActivity() {
         viewModel.prepareScreenShareTarget(target, displayName)
         try {
             screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
-        } catch (e: Exception) {
-            viewModel.showStatusMessage("Unable to request screen share permission: ${e.message}")
+        } catch (t: Throwable) {
+            viewModel.showStatusMessage("Unable to request screen share permission: ${t.message ?: "error"}")
         }
     }
 
@@ -324,6 +371,34 @@ class MainActivity : ComponentActivity() {
                 state.themePreference.equals("Dark", ignoreCase = true) -> true
                 state.themePreference.equals("Light", ignoreCase = true) -> false
                 else -> systemDark
+            }
+
+            val incomingTag by viewModel.incomingTagCall.collectAsStateWithLifecycle()
+            val activeTag by viewModel.activeTagCall.collectAsStateWithLifecycle()
+            val activeRoom by viewModel.activeVoiceRoom.collectAsStateWithLifecycle()
+            val shouldWakeLockScreen = state.callScreenMode == CallScreenMode.INCOMING_SIP || incomingTag != null
+            val shouldKeepScreenOn = state.callScreenMode != CallScreenMode.NONE ||
+                incomingTag != null ||
+                activeTag.active ||
+                activeRoom.active
+
+            LaunchedEffect(shouldWakeLockScreen, shouldKeepScreenOn) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        setShowWhenLocked(shouldWakeLockScreen)
+                        setTurnScreenOn(shouldWakeLockScreen)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                            WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        if (shouldWakeLockScreen) window.addFlags(flags) else window.clearFlags(flags)
+                    }
+                    if (shouldKeepScreenOn) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                } catch (_: Throwable) {}
             }
 
             LaunchedEffect(useDark) {
@@ -448,6 +523,15 @@ class MainActivity : ComponentActivity() {
                     },
                     onRequestScreenShare = { target, displayName ->
                         launchScreenShare(target, displayName)
+                    },
+                    onPickQrFromGallery = {
+                        try {
+                            qrGalleryPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        } catch (t: Throwable) {
+                            viewModel.showStatusMessage("Photo picker unavailable on this device")
+                        }
                     }
                 )
             }
@@ -509,15 +593,55 @@ class MainActivity : ComponentActivity() {
                 viewModel.selectTab(2)
                 viewModel.updateDialedNumber(telNumber)
             }
+        } else if (data != null && "salamcaller".equals(data.scheme, ignoreCase = true)) {
+            viewModel.handleSalamQrOrLink(data.toString())
+        }
+        val tagCallAction = intent.getStringExtra("tag_call_action")
+        if (!tagCallAction.isNullOrBlank()) {
+            viewModel.handleIncomingTagCallFromIntent(
+                action = tagCallAction,
+                callId = intent.getStringExtra("tag_call_id").orEmpty(),
+                callerTag = intent.getStringExtra("tag_caller_handle").orEmpty(),
+                callerDisplay = intent.getStringExtra("tag_caller_display").orEmpty(),
+                lowData = intent.getBooleanExtra("tag_call_low_data", false)
+            )
+        }
+        val mediaAction = intent.getStringExtra("media_action")
+        if ("STOP_SCREEN_SHARE".equals(mediaAction, ignoreCase = true)) {
+            viewModel.stopScreenShare()
         }
         val callerExtra = intent.getStringExtra("caller") ?: intent.getStringExtra("number")
         val actionExtra = intent.getStringExtra("incoming_action")
-        if ("ANSWER" == actionExtra) {
-            viewModel.answerIncomingSipCall()
-        } else if ("REJECT" == actionExtra) {
-            viewModel.rejectIncomingSipCall()
-        } else if (!callerExtra.isNullOrBlank() && !"OPEN".equals(actionExtra, ignoreCase = true)) {
-            viewModel.updateDialedNumber(callerExtra)
+        when {
+            "ANSWER".equals(actionExtra, ignoreCase = true) -> {
+                viewModel.answerIncomingSipCall()
+            }
+            "REJECT".equals(actionExtra, ignoreCase = true) -> {
+                viewModel.rejectIncomingSipCall()
+            }
+            "RETURN_TO_CALL".equals(actionExtra, ignoreCase = true) -> {
+                viewModel.syncActiveCallScreenIfRunning()
+            }
+            "HANGUP".equals(actionExtra, ignoreCase = true) -> {
+                when {
+                    viewModel.activeTagCall.value.active -> viewModel.endActiveTagCall()
+                    viewModel.activeVoiceRoom.value.active -> viewModel.leaveOrBurnVoiceRoom(burn = false)
+                    else -> viewModel.hangupSipCall()
+                }
+            }
+            "TOGGLE_MUTE".equals(actionExtra, ignoreCase = true) -> {
+                when {
+                    viewModel.activeTagCall.value.active -> viewModel.toggleTagCallMute()
+                    viewModel.activeVoiceRoom.value.active -> viewModel.toggleRoomMute()
+                    else -> {
+                        viewModel.toggleMute()
+                        viewModel.syncActiveCallScreenIfRunning()
+                    }
+                }
+            }
+            !callerExtra.isNullOrBlank() && !"OPEN".equals(actionExtra, ignoreCase = true) -> {
+                viewModel.updateDialedNumber(callerExtra)
+            }
         }
     }
 }
@@ -547,10 +671,44 @@ private fun SalamCallerApp(
     onStartInAppUpdate: () -> Unit,
     onInstallPendingApk: () -> Unit,
     onRunWithCameraPermission: (() -> Unit) -> Unit,
-    onRequestScreenShare: (String, String) -> Unit
+    onRequestScreenShare: (String, String) -> Unit,
+    onPickQrFromGallery: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val mediaState by viewModel.appMediaState.collectAsStateWithLifecycle()
+    val tagHubState by viewModel.tagHubState.collectAsStateWithLifecycle()
+    val incomingTagCall by viewModel.incomingTagCall.collectAsStateWithLifecycle()
+    val activeTagCall by viewModel.activeTagCall.collectAsStateWithLifecycle()
+    val activeVoiceRoom by viewModel.activeVoiceRoom.collectAsStateWithLifecycle()
+    val inCallChatMessages by viewModel.inCallChatMessages.collectAsStateWithLifecycle()
+    val inCallChatUnread by viewModel.inCallChatUnread.collectAsStateWithLifecycle()
+    val voiceNotePlayback by viewModel.voiceNotePlaybackState.collectAsStateWithLifecycle()
+
+    // In Decoy Mode present a clean, believable empty session with no giveaway banner
+    val displayState = remember(state) {
+        if (state.isDecoyMode) {
+            state.copy(
+                history = emptyList(),
+                messages = emptyList(),
+                activeMessagePeer = null,
+                recordings = emptyList(),
+                accountStatement = emptyList(),
+                balanceHistory = emptyList(),
+                balanceHistoryTotalRecharged = 0.0,
+                balanceHistoryTotalTransferred = 0.0,
+                chatMessages = emptyList(),
+                chatUnreadCount = 0,
+                myTagHandle = "",
+                balanceText = "0.00",
+                sipUsername = "",
+                sipAccounts = emptyList(),
+                sipRegistered = false,
+                sipStatusText = "Offline"
+            )
+        } else {
+            state
+        }
+    }
 
     LaunchedEffect(state.statusBannerMessage) {
         val msg = state.statusBannerMessage
@@ -588,9 +746,37 @@ private fun SalamCallerApp(
         }
     }
 
+    val isCallOrMediaOverlayActive = state.callScreenMode != CallScreenMode.NONE ||
+        mediaState.active ||
+        activeTagCall.active ||
+        activeVoiceRoom.active ||
+        (incomingTagCall != null && !state.isDecoyMode) ||
+        state.isAppLocked ||
+        state.showTagHubSheet ||
+        state.showPrivacySheet ||
+        state.showQrScanner
+
+    BackHandler(enabled = state.callScreenMode != CallScreenMode.NONE) {
+        when {
+            state.showAddParticipantDialog -> viewModel.dismissAddParticipantDialog()
+            state.showInCallKeypad -> viewModel.toggleInCallKeypad()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(isCallOrMediaOverlayActive) {
+                    if (isCallOrMediaOverlayActive) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                },
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -641,11 +827,15 @@ private fun SalamCallerApp(
                 val activeTabTitle = activeTabItem?.let { state.featureTitle(it.featureKey, it.label) } ?: "Salam Caller"
 
                 TopAppNotificationHeader(
-                    state = state,
+                    state = displayState,
                     currentTabTitle = activeTabTitle,
                     onOpenInbox = viewModel::openNotificationInbox,
-                    onRefreshStatus = { viewModel.checkRemoteStatus(silent = false) },
-                    onOpenUpdate = viewModel::openExplicitUpdateDialog
+                    onRefreshStatus = {
+                        viewModel.triggerImmediateNetworkProbe(force = true)
+                        viewModel.checkRemoteStatus(silent = false)
+                    },
+                    onOpenUpdate = viewModel::openExplicitUpdateDialog,
+                    onLockApp = if (state.privacyLockEnabled) viewModel::lockAppNow else null
                 )
 
                 Box(
@@ -674,7 +864,7 @@ private fun SalamCallerApp(
                         } else {
                             when (tabIndex) {
                                 0 -> RecentsScreen(
-                                    state = state,
+                                    state = displayState,
                                     onSelectFilter = viewModel::setHistoryFilter,
                                     onCallNumber = { num ->
                                         viewModel.updateDialedNumber(num)
@@ -687,7 +877,7 @@ private fun SalamCallerApp(
                                     onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
                                 )
                                 1 -> ContactsScreen(
-                                    state = state,
+                                    state = displayState,
                                     onQueryChange = viewModel::updateContactsQuery,
                                     onRequestContactsPermission = onRequestAllPermissions,
                                     onCallContact = { num ->
@@ -703,7 +893,7 @@ private fun SalamCallerApp(
                                     onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
                                 )
                                 2 -> DialPadScreen(
-                                    state = state,
+                                    state = displayState,
                                     onDigitPress = viewModel::appendDigit,
                                     onBackspace = viewModel::backspaceDigit,
                                     onClearNumber = viewModel::clearDialedNumber,
@@ -738,10 +928,15 @@ private fun SalamCallerApp(
                                             onRequestScreenShare(clean, "")
                                         }
                                     },
+                                    onOpenTagHub = { tab -> viewModel.openTagHub(initialTab = tab) },
+                                    onOpenQrScanner = {
+                                        onRunWithCameraPermission { viewModel.openQrScanner() }
+                                    },
+                                    onPasteSalamLink = viewModel::handleSalamQrOrLink,
                                     onShowStatusMessage = { msg -> viewModel.showStatusMessage(msg) }
                                 )
                                 3 -> MessagesScreen(
-                                    state = state,
+                                    state = displayState,
                                     onOpenConversation = { peer -> viewModel.openConversationWith(peer) },
                                     onCloseConversation = viewModel::closeConversation,
                                     onSelectMessageChannel = viewModel::setMessageChannel,
@@ -774,10 +969,13 @@ private fun SalamCallerApp(
                                         if (clean.isNotEmpty()) {
                                             onRequestScreenShare(clean, "")
                                         }
+                                    },
+                                    onRecordVoiceNote = { peer ->
+                                        viewModel.openVoiceNoteRecorder(peer, contextNote = "Sent from P2P chat")
                                     }
                                 )
                                 else -> SettingsScreen(
-                            state = state,
+                            state = displayState,
                             onRequestDefaultDialer = onRequestDefaultDialer,
                             onRequestBatteryOptimization = onRequestBatteryOptimization,
                             onRequestAllPermissions = onRequestAllPermissions,
@@ -832,7 +1030,9 @@ private fun SalamCallerApp(
                             onShowStatusMessage = viewModel::showStatusMessage,
                             onOpenSoundSettings = viewModel::openSoundSettings,
                             onConsumeOpenLiveChat = viewModel::consumeOpenLiveChatRequest,
-                            onSelectVoiceQualityMode = viewModel::setVoiceQualityMode
+                            onSelectVoiceQualityMode = viewModel::setVoiceQualityMode,
+                            onOpenTagHub = { tab -> viewModel.openTagHub(initialTab = tab) },
+                            onOpenPrivacyLock = viewModel::openPrivacySheet
                         )
                             }
                         }
@@ -927,7 +1127,12 @@ private fun SalamCallerApp(
                             viewModel.showStatusMessage("No active call peer for screen sharing")
                         }
                     }
-                }
+                },
+                inCallChatMessages = inCallChatMessages,
+                inCallChatUnread = inCallChatUnread,
+                onSendInCallChat = viewModel::sendInCallChat,
+                onInCallChatVisibilityChanged = viewModel::setInCallChatVisible,
+                onToggleLowDataMode = viewModel::toggleLowDataMode
             )
         } else if (mediaState.active) {
             BackHandler { viewModel.stopMediaSession() }
@@ -1076,6 +1281,220 @@ private fun SalamCallerApp(
                     viewModel.rejectIncomingMediaInvite(invite)
                 }
             )
+        }
+
+        if (state.showTagHubSheet) {
+            BackHandler { viewModel.closeTagHub() }
+            TagHubSheet(
+                initialTab = state.tagHubInitialTab,
+                prefillRoomCode = state.tagHubPrefillRoomCode,
+                hubState = if (state.isDecoyMode) TagHubState() else tagHubState,
+                lowDataMode = state.lowDataMode,
+                voiceNotePlayback = voiceNotePlayback,
+                onRefreshAll = viewModel::refreshTagHubAll,
+                onSaveProfile = viewModel::saveTagProfile,
+                onToggleLowData = viewModel::setLowDataMode,
+                onSearchDirectory = viewModel::searchTagDirectory,
+                onCallTag = viewModel::startTagCall,
+                onOpenQrScanner = {
+                    onRunWithCameraPermission { viewModel.openQrScanner() }
+                },
+                onOpenVoiceNoteRecorder = viewModel::openVoiceNoteRecorder,
+                onPlayVoiceNote = viewModel::playOrStopVoiceNote,
+                onDeleteVoiceNote = viewModel::deleteVoiceNote,
+                onCreateRoom = viewModel::createVoiceRoom,
+                onJoinRoom = viewModel::joinVoiceRoom,
+                onBlockTag = viewModel::blockTagUser,
+                onReportTag = viewModel::openReportTagDialog,
+                onOpenPrivacyLock = viewModel::openPrivacySheet,
+                onShowMessage = { msg -> viewModel.showStatusMessage(msg) },
+                onDismiss = viewModel::closeTagHub
+            )
+        }
+
+        if (state.showPrivacySheet) {
+            BackHandler { viewModel.closePrivacySheet() }
+            PrivacySecuritySheet(
+                config = state.privacyConfig,
+                isDecoySession = state.isDecoyMode,
+                blockedTags = if (state.isDecoyMode) emptyList() else tagHubState.blockedTags,
+                onSaveRealPin = viewModel::saveRealPin,
+                onToggleLockEnabled = viewModel::toggleLockEnabled,
+                onDisableAndClearLock = viewModel::disableAndClearLock,
+                onSaveDecoyPin = viewModel::saveDecoyPin,
+                onClearDecoyPin = viewModel::clearDecoyPin,
+                onToggleCalculatorDisguise = viewModel::toggleCalculatorDisguise,
+                onSelectAutoLockDelay = viewModel::setAutoLockDelay,
+                onToggleHideDirectory = viewModel::toggleHideFromDirectory,
+                onToggleLowDataMode = viewModel::setLowDataMode,
+                onUnblockTag = viewModel::unblockTagUser,
+                onLockNow = viewModel::lockAppNow,
+                onDismiss = viewModel::closePrivacySheet
+            )
+        }
+
+        if (state.showQrScanner) {
+            BackHandler { viewModel.closeQrScanner() }
+            QrScannerOverlay(
+                onPayloadDetected = viewModel::handleSalamQrOrLink,
+                onPickFromGallery = onPickQrFromGallery,
+                onRequestCameraPermission = {
+                    onRunWithCameraPermission { viewModel.openQrScanner() }
+                },
+                onDismiss = viewModel::closeQrScanner
+            )
+        }
+
+        if (activeVoiceRoom.active) {
+            BackHandler {
+                if (activeVoiceRoom.chatOpen) {
+                    viewModel.setRoomChatOpen(false)
+                }
+            }
+            ActiveVoiceRoomOverlay(
+                room = activeVoiceRoom,
+                onToggleMute = viewModel::toggleRoomMute,
+                onToggleSpeaker = viewModel::toggleRoomSpeaker,
+                onToggleLowData = viewModel::toggleRoomLowData,
+                onToggleChat = viewModel::setRoomChatOpen,
+                onSendChat = viewModel::sendRoomChat,
+                onLeave = { viewModel.leaveOrBurnVoiceRoom(burn = false) },
+                onBurnNow = { viewModel.leaveOrBurnVoiceRoom(burn = true) },
+                onCopyMessage = { msg -> viewModel.showStatusMessage(msg) }
+            )
+        }
+
+        if (activeTagCall.active) {
+            BackHandler { /* block accidental back exit during active call */ }
+            ActiveTagCallOverlay(
+                call = activeTagCall,
+                chatMessages = inCallChatMessages,
+                unreadChatCount = inCallChatUnread,
+                onToggleMute = viewModel::toggleTagCallMute,
+                onToggleSpeaker = viewModel::toggleTagCallSpeaker,
+                onToggleLowData = viewModel::toggleTagCallLowData,
+                onSendChat = viewModel::sendInCallChat,
+                onChatVisibilityChanged = viewModel::setInCallChatVisible,
+                onOpenVoiceNote = {
+                    viewModel.openVoiceNoteRecorder(activeTagCall.peerTag, contextNote = "Sent during @tag call")
+                },
+                onBlockPeer = {
+                    val peer = activeTagCall.peerTag
+                    viewModel.endActiveTagCall()
+                    viewModel.blockTagUser(peer)
+                },
+                onReportPeer = { viewModel.openReportTagDialog(activeTagCall.peerTag) },
+                onEndCall = viewModel::endActiveTagCall
+            )
+        }
+
+        val ringingTag = incomingTagCall
+        if (ringingTag != null && !state.isDecoyMode) {
+            BackHandler { /* require Answer or Decline on ringing call */ }
+            IncomingTagCallOverlay(
+                invite = ringingTag,
+                onAnswer = { viewModel.acceptIncomingTagCall(ringingTag) },
+                onDecline = { viewModel.rejectIncomingTagCall(ringingTag) },
+                onDeclineWithVoiceNote = {
+                    viewModel.rejectIncomingTagCall(ringingTag)
+                    viewModel.openVoiceNoteRecorder(ringingTag.callerTag, contextNote = "Reply to missed call")
+                },
+                onBlockCaller = {
+                    viewModel.rejectIncomingTagCall(ringingTag)
+                    viewModel.blockTagUser(ringingTag.callerTag)
+                }
+            )
+        }
+
+        val vnTarget = state.voiceNoteTargetTag
+        if (vnTarget != null) {
+            VoiceNoteRecorderDialog(
+                targetTag = vnTarget,
+                contextNote = state.voiceNoteContextNote,
+                lowDataMode = state.lowDataMode,
+                playbackState = voiceNotePlayback,
+                onStartRecord = viewModel::startVoiceNoteRecording,
+                onStopAndSend = viewModel::stopAndSendVoiceNote,
+                onCancel = viewModel::closeVoiceNoteRecorder
+            )
+        }
+
+        val repTarget = state.reportTargetTag
+        if (repTarget != null) {
+            ReportTagUserDialog(
+                targetTag = repTarget,
+                onSubmit = viewModel::submitTagReport,
+                onDismiss = viewModel::closeReportTagDialog
+            )
+        }
+
+        val missedPeer = state.missedTagCallPromptPeer
+        if (missedPeer != null && !state.isDecoyMode) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissMissedTagCallPrompt,
+                title = { Text("No answer from ${missedPeer.second}") },
+                text = {
+                    Text("Would you like to leave a quick voice note for @${missedPeer.first}?")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.openVoiceNoteRecorder(
+                                missedPeer.first,
+                                contextNote = "Missed call voice note"
+                            )
+                        },
+                        modifier = Modifier.testTag("missed_call_leave_voice_note_button")
+                    ) {
+                        Text("Record Voice Note")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissMissedTagCallPrompt) {
+                        Text("Not Now")
+                    }
+                }
+            )
+        }
+
+        if (state.isAppLocked &&
+            ringingTag == null &&
+            state.callScreenMode != CallScreenMode.INCOMING_SIP
+        ) {
+            BackHandler { /* keep lock screen active */ }
+            PrivacyLockOverlay(
+                calculatorDisguise = state.calculatorDisguiseEnabled,
+                onVerifyPin = viewModel::verifyAppPin,
+                onUnlockedReal = viewModel::onUnlockedReal,
+                onUnlockedDecoy = viewModel::onUnlockedDecoy
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isCallOrMediaOverlayActive && !state.statusBannerMessage.isNullOrBlank(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 12.dp, start = 20.dp, end = 20.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("overlay_status_toast")
+            ) {
+                Text(
+                    text = state.statusBannerMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
         }
     }
 }

@@ -1136,8 +1136,13 @@ public final class IPDialRemoteConfigManager {
         return payload;
     }
 
+    private static volatile Boolean lastVerifiedOnline = null;
+    private static volatile long lastVerifiedAtMs = 0L;
+    private static volatile String lastNetworkOfflineReason = "";
+    private static final long VERIFIED_CACHE_TTL_MS = 45_000L;
+
     @SuppressLint("MissingPermission")
-    public static boolean hasInternetConnectivity(Context context) {
+    public static boolean hasRawNetworkTransport(Context context) {
         if (context == null) return false;
         try {
             android.net.ConnectivityManager cm = (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -1146,8 +1151,187 @@ public final class IPDialRemoteConfigManager {
                 android.net.Network net = cm.getActiveNetwork();
                 if (net == null) return false;
                 android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                return caps != null && (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                        || caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET));
+                return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            } else {
+                @SuppressWarnings("deprecation")
+                android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+                return info != null && info.isConnected();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    public static boolean isCaptivePortal(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            android.net.Network net = cm.getActiveNetwork();
+            if (net == null) return false;
+            android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+            return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void invalidateConnectivityCache(boolean assumeOffline, String reason) {
+        if (assumeOffline) {
+            lastVerifiedOnline = Boolean.FALSE;
+            lastVerifiedAtMs = System.currentTimeMillis();
+            lastNetworkOfflineReason = reason != null ? reason : "No network";
+        } else {
+            lastVerifiedOnline = null;
+            lastVerifiedAtMs = 0L;
+        }
+    }
+
+    public static void markVerifiedOnline() {
+        lastVerifiedOnline = Boolean.TRUE;
+        lastVerifiedAtMs = System.currentTimeMillis();
+        lastNetworkOfflineReason = "";
+    }
+
+    public static String getNetworkOfflineReason(Context context) {
+        if (!hasRawNetworkTransport(context)) {
+            return "Offline • Data/WiFi off";
+        }
+        if (isCaptivePortal(context)) {
+            return "Offline • No MB / Sign-in required";
+        }
+        Boolean cached = lastVerifiedOnline;
+        if (cached != null && !cached) {
+            return (lastNetworkOfflineReason != null && !lastNetworkOfflineReason.isEmpty())
+                    ? lastNetworkOfflineReason
+                    : "Offline • No Internet / No MB";
+        }
+        return "";
+    }
+
+    /**
+     * Performs a fast, zero-redirect real internet reachability probe (MUST be called off the main thread).
+     * Accurately returns false when mobile data has 0 MB (carrier redirect/drop) or WiFi router has no internet.
+     */
+    public static boolean probeRealInternetSync(Context context) {
+        if (!hasRawNetworkTransport(context)) {
+            lastVerifiedOnline = Boolean.FALSE;
+            lastVerifiedAtMs = System.currentTimeMillis();
+            lastNetworkOfflineReason = "Offline • Data/WiFi off";
+            return false;
+        }
+        if (isCaptivePortal(context)) {
+            lastVerifiedOnline = Boolean.FALSE;
+            lastVerifiedAtMs = System.currentTimeMillis();
+            lastNetworkOfflineReason = "Offline • No MB / Sign-in required";
+            return false;
+        }
+
+        boolean ok = probeHttp204("https://connectivitycheck.gstatic.com/generate_204", 2200);
+        if (!ok) {
+            ok = probeHttp204("https://clients3.google.com/generate_204", 2200);
+        }
+        if (!ok) {
+            ok = probeAppServerReachable(2600);
+        }
+
+        lastVerifiedOnline = ok;
+        lastVerifiedAtMs = System.currentTimeMillis();
+        if (ok) {
+            lastNetworkOfflineReason = "";
+        } else {
+            boolean cellular = SipHdAudioEngine.isCellularActive(context);
+            lastNetworkOfflineReason = cellular
+                    ? "Offline • No MB / No Internet"
+                    : "Offline • WiFi has no internet";
+        }
+        return ok;
+    }
+
+    private static boolean probeHttp204(String urlStr, int timeoutMs) {
+        java.net.HttpURLConnection conn = null;
+        try {
+            java.net.URL url = new java.net.URL(urlStr);
+            conn = (java.net.HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Connection", "close");
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            int code = conn.getResponseCode();
+            return code == 204;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static boolean probeAppServerReachable(int timeoutMs) {
+        java.net.HttpURLConnection conn = null;
+        try {
+            java.net.URL url = new java.net.URL(API_URL + "?ping=1");
+            conn = (java.net.HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Connection", "close");
+            int code = conn.getResponseCode();
+            // Reject 3xx carrier 0-MB captive portal redirects!
+            if (code >= 300 && code < 400) return false;
+            if (code == 200 || code == 400 || code == 405) {
+                java.io.InputStream is = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+                if (is == null) return false;
+                try {
+                    byte[] buf = new byte[64];
+                    int n = is.read(buf);
+                    if (n <= 0) return false;
+                    String head = new String(buf, 0, n, "UTF-8").trim();
+                    return head.startsWith("{");
+                } finally {
+                    try { is.close(); } catch (Throwable ignored) {}
+                }
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    public static boolean hasInternetConnectivity(Context context) {
+        if (context == null) return false;
+        try {
+            if (!hasRawNetworkTransport(context)) {
+                return false;
+            }
+            if (isCaptivePortal(context)) {
+                return false;
+            }
+            Boolean cached = lastVerifiedOnline;
+            if (cached != null && (System.currentTimeMillis() - lastVerifiedAtMs) < VERIFIED_CACHE_TTL_MS) {
+                return cached;
+            }
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.net.Network net = cm.getActiveNetwork();
+                if (net == null) return false;
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                // Strictly require NET_CAPABILITY_VALIDATED (never raw unvalidated NET_CAPABILITY_INTERNET)
+                // so 0-MB mobile data or disconnected WiFi routers do not falsely report Online.
+                return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
             } else {
                 @SuppressWarnings("deprecation")
                 android.net.NetworkInfo info = cm.getActiveNetworkInfo();

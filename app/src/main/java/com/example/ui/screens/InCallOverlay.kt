@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -55,21 +57,36 @@ fun InCallOverlay(
     mediaState: AppMediaState = AppMediaState(),
     onToggleVideoCall: () -> Unit = {},
     onSwitchCamera: () -> Unit = {},
-    onToggleScreenShare: () -> Unit = {}
+    onToggleScreenShare: () -> Unit = {},
+    inCallChatMessages: List<com.example.CallLiveChatMessage> = emptyList(),
+    inCallChatUnread: Int = 0,
+    onSendInCallChat: (String) -> Unit = {},
+    onInCallChatVisibilityChanged: (Boolean) -> Unit = {},
+    onToggleLowDataMode: () -> Unit = {}
 ) {
+    var showLiveChat by remember { mutableStateOf(false) }
+    LaunchedEffect(showLiveChat) { onInCallChatVisibilityChanged(showLiveChat) }
     val bgBrush = Brush.verticalGradient(
         colors = listOf(Color(0xFF0D111A), Color(0xFF162238), Color(0xFF0D111A))
     )
-    val hasRemoteMedia = mediaState.active && mediaState.remoteBitmap != null && !mediaState.remoteBitmap.isRecycled
+    val remoteBmp = mediaState.remoteBitmap
+    val hasRemoteMedia = mediaState.active && remoteBmp != null && !remoteBmp.isRecycled && remoteBmp.width > 0 && remoteBmp.height > 0
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(bgBrush)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
     ) {
         // Full-bleed live Remote Video / Shared Screen when active during call
-        if (hasRemoteMedia) {
-            val remoteBmp = mediaState.remoteBitmap!!
+        if (hasRemoteMedia && remoteBmp != null) {
             val img = remember(remoteBmp) { remoteBmp.asImageBitmap() }
             Image(
                 bitmap = img,
@@ -435,7 +452,61 @@ fun InCallOverlay(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (showLiveChat) CyanSip else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { showLiveChat = !showLiveChat }
+                                    .testTag("incall_live_chat_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = "Live Chat", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = if (inCallChatUnread > 0) "Live Chat ($inCallChatUnread)" else "Live Chat",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (state.lowDataMode) AmberSim2.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.14f),
+                                border = if (state.lowDataMode) BorderStroke(1.dp, AmberSim2Bright.copy(alpha = 0.7f)) else null,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onToggleLowDataMode)
+                                    .testTag("incall_low_data_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DataSaverOn,
+                                        contentDescription = "Low Data",
+                                        tint = if (state.lowDataMode) AmberSim2Bright else Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (state.lowDataMode) "Low-Data ON" else "Low-Data",
+                                        color = if (state.lowDataMode) AmberSim2Bright else Color.White,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
 
                     Row(
@@ -478,7 +549,7 @@ fun InCallOverlay(
 
         // Corner Local Camera / Screen Share PiP preview during active call
         val localBmp = mediaState.localPreviewBitmap
-        if (mediaState.active && mediaState.localMode != "off" && localBmp != null && !localBmp.isRecycled) {
+        if (mediaState.active && mediaState.localMode != "off" && localBmp != null && !localBmp.isRecycled && localBmp.width > 0 && localBmp.height > 0) {
             val lImg = remember(localBmp) { localBmp.asImageBitmap() }
             Surface(
                 modifier = Modifier
@@ -525,6 +596,21 @@ fun InCallOverlay(
                 contacts = state.contacts,
                 onDismiss = onDismissAddParticipant,
                 onAddParticipant = onAddParticipant
+            )
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showLiveChat,
+            enter = androidx.compose.animation.slideInVertically { it },
+            exit = androidx.compose.animation.slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            InCallLiveChatDrawer(
+                title = "Live In-Call Chat • ${state.activeCallName.ifBlank { state.activeCallNumber }}",
+                subtitle = "App-to-app text chat during call",
+                messages = inCallChatMessages,
+                onSend = onSendInCallChat,
+                onClose = { showLiveChat = false }
             )
         }
     }

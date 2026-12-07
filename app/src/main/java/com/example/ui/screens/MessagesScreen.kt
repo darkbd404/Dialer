@@ -65,7 +65,8 @@ fun MessagesScreen(
     onStartP2pPolling: () -> Unit = {},
     onStopP2pPolling: () -> Unit = {},
     onStartVideoCall: (String) -> Unit = {},
-    onStartScreenShare: (String) -> Unit = {}
+    onStartScreenShare: (String) -> Unit = {},
+    onRecordVoiceNote: (String) -> Unit = {}
 ) {
     DisposableEffect(Unit) {
         onStartP2pPolling()
@@ -89,7 +90,8 @@ fun MessagesScreen(
             onRefreshP2p = onRefreshP2pMessages,
             onRequestSmsPermission = onRequestSmsPermission,
             onStartVideoCall = onStartVideoCall,
-            onStartScreenShare = onStartScreenShare
+            onStartScreenShare = onStartScreenShare,
+            onRecordVoiceNote = onRecordVoiceNote
         )
         return
     }
@@ -603,7 +605,8 @@ private fun MessageThreadView(
     onRefreshP2p: () -> Unit,
     onRequestSmsPermission: () -> Unit,
     onStartVideoCall: (String) -> Unit = {},
-    onStartScreenShare: (String) -> Unit = {}
+    onStartScreenShare: (String) -> Unit = {},
+    onRecordVoiceNote: (String) -> Unit = {}
 ) {
     var recipient by remember(initialPeer) { mutableStateOf(initialPeer) }
     var messageBody by remember { mutableStateOf("") }
@@ -990,6 +993,23 @@ private fun MessageThreadView(
                                 .weight(1f)
                                 .testTag("message_body_input")
                         )
+
+                        if (state.messageChannel == IPDialFeatureStore.CHANNEL_SIP_P2P &&
+                            cleanPeer.isNotEmpty() &&
+                            messageBody.isBlank()
+                        ) {
+                            FilledTonalIconButton(
+                                onClick = { onRecordVoiceNote(cleanPeer) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("p2p_voice_note_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "Record Voice Note"
+                                )
+                            }
+                        }
 
                         FilledIconButton(
                             onClick = {

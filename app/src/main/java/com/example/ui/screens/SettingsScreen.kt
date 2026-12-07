@@ -126,7 +126,9 @@ fun SettingsScreen(
     onShowStatusMessage: (String) -> Unit,
     onOpenSoundSettings: () -> Unit = {},
     onConsumeOpenLiveChat: () -> Unit = {},
-    onSelectVoiceQualityMode: (String) -> Unit = {}
+    onSelectVoiceQualityMode: (String) -> Unit = {},
+    onOpenTagHub: (Int) -> Unit = {},
+    onOpenPrivacyLock: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showSipAccountSheet by remember { mutableStateOf(false) }
@@ -251,7 +253,12 @@ fun SettingsScreen(
                             ) {
                                 SquircleBadge(
                                     icon = Icons.Rounded.Public,
-                                    color = if (sipMaint) AmberSim2 else if (state.sipRegistered) EmeraldCall else GoogleBlue
+                                    color = when {
+                                        sipMaint -> AmberSim2
+                                        !state.networkOnline -> CrimsonAlert
+                                        state.sipRegistered -> EmeraldCall
+                                        else -> GoogleBlue
+                                    }
                                 )
                                 if (!sipMaint && state.sipUsername.isNotBlank()) {
                                     IconButton(
@@ -282,13 +289,19 @@ fun SettingsScreen(
                             )
                             val balChip = when {
                                 sipMaint -> "Maint"
+                                !state.networkOnline -> state.networkOfflineReason.ifBlank { "Offline" }
                                 state.balanceText.isNotBlank() -> "Bal: ${state.balanceText} ${state.balanceCurrency}".trim()
                                 state.sipRegistered -> "Online (${state.sipTransport})"
                                 else -> state.sipStatusText
                             }
                             StatusPill(
                                 text = balChip,
-                                color = if (sipMaint) AmberSim2 else if (state.sipRegistered) EmeraldCall else AmberSim2
+                                color = when {
+                                    sipMaint -> AmberSim2
+                                    !state.networkOnline -> CrimsonAlert
+                                    state.sipRegistered -> EmeraldCall
+                                    else -> AmberSim2
+                                }
                             )
                         }
                     }
@@ -937,18 +950,48 @@ fun SettingsScreen(
                 }
             }
             add { mod ->
+                SettingsGridTile(
+                    icon = Icons.Rounded.AlternateEmail,
+                    badgeColor = CyanSip,
+                    title = "@Tag & Secret Rooms",
+                    subtitle = "No-number QR call & rooms",
+                    pillText = if (state.myTagHandle.isNotBlank()) "@${state.myTagHandle}" else "Claim @tag",
+                    pillColor = CyanSip,
+                    modifier = mod.testTag("tile_tag_hub"),
+                    onClick = { onOpenTagHub(0) }
+                )
+            }
+            add { mod ->
+                val lockPill = when {
+                    state.privacyLockEnabled && state.calculatorDisguiseEnabled -> "Calc PIN"
+                    state.privacyLockEnabled -> "PIN On"
+                    else -> "Off"
+                }
+                SettingsGridTile(
+                    icon = Icons.Rounded.Shield,
+                    badgeColor = if (state.privacyLockEnabled) EmeraldCall else IndigoAccent,
+                    title = "Privacy & Decoy Lock",
+                    subtitle = "App lock, calculator & block",
+                    pillText = lockPill,
+                    pillColor = if (state.privacyLockEnabled) EmeraldCall else IndigoAccent,
+                    modifier = mod.testTag("tile_privacy_lock"),
+                    onClick = onOpenPrivacyLock
+                )
+            }
+            add { mod ->
                 val modePill = when (state.voiceQualityMode) {
+                    com.example.SipHdAudioEngine.MODE_LOW_DATA -> "Low-Data"
                     com.example.SipHdAudioEngine.MODE_MOBILE_STABLE -> "Mobile HD"
                     com.example.SipHdAudioEngine.MODE_WIFI_LOW_LATENCY -> "WiFi Fast"
                     else -> "Auto HD"
                 }
                 SettingsGridTile(
                     icon = Icons.Rounded.SurroundSound,
-                    badgeColor = EmeraldCall,
-                    title = "HD Voice Engine",
-                    subtitle = "Anti-jitter, PLC & DSP",
+                    badgeColor = if (state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_LOW_DATA) AmberSim2 else EmeraldCall,
+                    title = "HD Voice & Low-Data",
+                    subtitle = "Anti-jitter, PLC & saver",
                     pillText = modePill,
-                    pillColor = EmeraldCall,
+                    pillColor = if (state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_LOW_DATA) AmberSim2 else EmeraldCall,
                     modifier = mod.testTag("tile_hd_voice_mode"),
                     onClick = { showVoiceQualityDialog = true }
                 )
@@ -1333,6 +1376,11 @@ fun SettingsScreen(
                 com.example.SipHdAudioEngine.MODE_WIFI_LOW_LATENCY,
                 "Low-Latency WiFi HD",
                 "Tightest response delay for fast, stable broadband WiFi networks with full 16 kHz wideband voice DSP."
+            ),
+            Triple(
+                com.example.SipHdAudioEngine.MODE_LOW_DATA,
+                "Low-Data Saver Mode (~65% less data)",
+                "Clear voice on slow 2G/3G/weak mobile networks using silence suppression (DTX), extra buffer resilience & compact AMR voice notes."
             )
         )
         AlertDialog(

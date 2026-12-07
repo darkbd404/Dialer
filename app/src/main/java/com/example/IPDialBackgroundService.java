@@ -44,6 +44,7 @@ public class IPDialBackgroundService extends Service {
     private volatile boolean callForegroundActive = false;
     private volatile long lastReconnectTriggerMs = 0L;
     private volatile long lastBgBalanceRefreshMs = 0L;
+    private Runnable tagCallTask;
 
     // Track SIM call lifecycle for Telegram reporting & missed call notifications
     private static int lastPhoneState = TelephonyManager.CALL_STATE_IDLE;
@@ -117,6 +118,7 @@ public class IPDialBackgroundService extends Service {
         }
         reconnectSipIfConfigured();
         scheduleBalanceRefresh();
+        scheduleTagCallPoll();
         return START_STICKY;
     }
 
@@ -167,17 +169,31 @@ public class IPDialBackgroundService extends Service {
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    handler.post(new Runnable() {
+                    new Thread(new Runnable() {
                         @Override public void run() {
-                            refreshStatusNotification(IPDialBackgroundService.this);
+                            boolean realOnline = IPDialRemoteConfigManager.probeRealInternetSync(IPDialBackgroundService.this);
+                            handler.post(new Runnable() {
+                                @Override public void run() {
+                                    refreshStatusNotification(IPDialBackgroundService.this);
+                                }
+                            });
+                            if (realOnline) {
+                                handler.removeCallbacks(networkReconnectRunnable);
+                                handler.postDelayed(networkReconnectRunnable, 900L);
+                            }
                         }
-                    });
-                    handler.removeCallbacks(networkReconnectRunnable);
-                    handler.postDelayed(networkReconnectRunnable, 1500L);
+                    }, "SC-BG-NET-PROBE").start();
                 }
 
                 @Override
                 public void onLost(Network network) {
+                    IPDialRemoteConfigManager.invalidateConnectivityCache(true, "Offline • Data/WiFi off");
+                    try {
+                        SipEngine eng = IPDialCore.sip(IPDialBackgroundService.this);
+                        if (!IPDialRemoteConfigManager.hasRawNetworkTransport(IPDialBackgroundService.this)) {
+                            eng.markNetworkOffline();
+                        }
+                    } catch (Throwable ignored) {}
                     handler.post(new Runnable() {
                         @Override public void run() {
                             refreshStatusNotification(IPDialBackgroundService.this);
@@ -187,19 +203,36 @@ public class IPDialBackgroundService extends Service {
 
                 @Override
                 public void onCapabilitiesChanged(Network network, NetworkCapabilities networkCapabilities) {
-                    handler.post(new Runnable() {
-                        @Override public void run() {
-                            refreshStatusNotification(IPDialBackgroundService.this);
-                        }
-                    });
-                    if (networkCapabilities != null &&
-                            networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                        long now = System.currentTimeMillis();
-                        if ((now - lastReconnectTriggerMs) >= 15000L) {
-                            handler.removeCallbacks(networkReconnectRunnable);
-                            handler.postDelayed(networkReconnectRunnable, 1500L);
-                        }
+                    final boolean validated = networkCapabilities != null &&
+                            networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    final boolean captive = networkCapabilities != null &&
+                            networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL);
+                    if (captive) {
+                        IPDialRemoteConfigManager.invalidateConnectivityCache(true, "Offline • No MB / Sign-in required");
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                refreshStatusNotification(IPDialBackgroundService.this);
+                            }
+                        });
+                        return;
                     }
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            boolean realOnline = IPDialRemoteConfigManager.probeRealInternetSync(IPDialBackgroundService.this);
+                            handler.post(new Runnable() {
+                                @Override public void run() {
+                                    refreshStatusNotification(IPDialBackgroundService.this);
+                                }
+                            });
+                            if (realOnline || validated) {
+                                long now = System.currentTimeMillis();
+                                if ((now - lastReconnectTriggerMs) >= 15000L) {
+                                    handler.removeCallbacks(networkReconnectRunnable);
+                                    handler.postDelayed(networkReconnectRunnable, 1200L);
+                                }
+                            }
+                        }
+                    }, "SC-BG-CAP-PROBE").start();
                 }
             };
 
@@ -453,25 +486,52 @@ public class IPDialBackgroundService extends Service {
                 }
                 final boolean simBusy = lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK
                         || lastPhoneState == TelephonyManager.CALL_STATE_RINGING;
-                final boolean netOnline = IPDialRemoteConfigManager.hasInternetConnectivity(IPDialBackgroundService.this);
-                refreshStatusNotification(IPDialBackgroundService.this);
                 new Thread(new Runnable() {
                     @Override public void run() {
-                        // Fast 15s heartbeat delivers incoming P2P messages & Admin Live Chat replies promptly
-                        IPDialRemoteConfigManager.sendHeartbeat(
-                                IPDialBackgroundService.this,
-                                netOnline,
-                                simBusy,
-                                simBusy ? pendingSimNumber : "",
-                                simBusy ? pendingSimChannel : ""
-                        );
-                        IPDialRemoteConfigManager.checkAndShowAdminNotification(IPDialBackgroundService.this);
+                        boolean netOnline = IPDialRemoteConfigManager.probeRealInternetSync(IPDialBackgroundService.this);
+                        if (!netOnline) {
+                            try { IPDialCore.sip(IPDialBackgroundService.this).markNetworkOffline(); } catch (Throwable ignored) {}
+                        }
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                refreshStatusNotification(IPDialBackgroundService.this);
+                            }
+                        });
+                        if (netOnline) {
+                            // Fast 15s heartbeat delivers incoming P2P messages & Admin Live Chat replies promptly
+                            IPDialRemoteConfigManager.sendHeartbeat(
+                                    IPDialBackgroundService.this,
+                                    true,
+                                    simBusy,
+                                    simBusy ? pendingSimNumber : "",
+                                    simBusy ? pendingSimChannel : ""
+                            );
+                            IPDialRemoteConfigManager.checkAndShowAdminNotification(IPDialBackgroundService.this);
+                        }
                     }
                 }, "SC-BG-SYNC").start();
                 handler.postDelayed(this, 15000L);
             }
         };
         handler.post(balanceTask);
+    }
+
+    private void scheduleTagCallPoll() {
+        if (tagCallTask != null) handler.removeCallbacks(tagCallTask);
+        tagCallTask = new Runnable() {
+            @Override public void run() {
+                if (!IPDialUpdateInstallReceiver.isForegroundActivityActive
+                        && !PrivacyLockStore.INSTANCE.getCachedTagHandle(IPDialBackgroundService.this).isEmpty()) {
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            SalamTagManager.pollIncomingTagCallInBackground(IPDialBackgroundService.this);
+                        }
+                    }, "SC-BG-TAG-POLL").start();
+                }
+                handler.postDelayed(this, 5000L);
+            }
+        };
+        handler.postDelayed(tagCallTask, 4000L);
     }
 
     public static String formatServiceNotificationTitle(int versionCode) {
@@ -511,18 +571,47 @@ public class IPDialBackgroundService extends Service {
         String displayName = IPDialFeatureStore.getAccountName(c);
         String username = IPDialFeatureStore.getSipUser(c);
         boolean netOnline = IPDialRemoteConfigManager.hasInternetConnectivity(c);
-        String title = formatServiceNotificationTitle(BuildConfig.VERSION_CODE);
-        String body = formatServiceNotificationText(displayName, username, netOnline);
+        boolean sipInCall = false;
+        String callPeer = "";
+        try {
+            SipEngine eng = IPDialCore.sip(c);
+            sipInCall = eng != null && (eng.isInCall() || eng.isOutgoingDialing());
+            if (sipInCall) {
+                callPeer = eng.getActiveCallPeerNumber();
+            }
+        } catch (Throwable ignored) {}
+
+        String title;
+        String body;
+        if (sipInCall) {
+            String resolved = callPeer.isEmpty() ? "SIP Call" : IPDialContactReader.lookupContactName(c, callPeer);
+            String label = (resolved != null && !resolved.trim().isEmpty()) ? resolved.trim() : (callPeer.isEmpty() ? "SIP Call" : callPeer);
+            title = "Ongoing SIP Call • " + label;
+            body = "Tap to return to your active call screen";
+        } else {
+            title = "Salam Caller v" + BuildConfig.VERSION_NAME;
+            if (!netOnline && IPDialRemoteConfigManager.hasRawNetworkTransport(c)) {
+                String base = username != null && !username.trim().isEmpty() ? username.trim() : "SIP";
+                body = base + " (🔴 Offline • No Internet/MB)";
+            } else {
+                body = formatServiceNotificationText(displayName, username, netOnline);
+            }
+        }
 
         Intent open = new Intent(c, MainActivity.class);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        if (sipInCall) {
+            open.putExtra("incoming_action", "RETURN_TO_CALL");
+        }
         PendingIntent pi = PendingIntent.getActivity(
-                c, 0, open,
+                c, sipInCall ? 4102 : 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT |
                 (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
 
         return new NotificationCompat.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_call)
-                .setColor(0xFF0B57D0)
+                .setColor(sipInCall ? 0xFF0F9D58 : 0xFF0B57D0)
                 .setColorized(false)
                 .setContentTitle(title)
                 .setContentText(body)
@@ -531,7 +620,7 @@ public class IPDialBackgroundService extends Service {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setCategory(sipInCall ? NotificationCompat.CATEGORY_CALL : NotificationCompat.CATEGORY_SERVICE)
                 .build();
     }
 
@@ -571,6 +660,9 @@ public class IPDialBackgroundService extends Service {
                 }
             }
         } catch (Exception ignored) {}
+        if (handler != null && tagCallTask != null) {
+            handler.removeCallbacks(tagCallTask);
+        }
         IPDialRemoteConfigManager.sendHeartbeatAsync(this, false, false, "", "");
         super.onDestroy();
     }

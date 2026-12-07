@@ -171,6 +171,32 @@ public class SipEngine {
         return lastSipBalanceCurrency == null ? "" : lastSipBalanceCurrency;
     }
 
+    public String getActiveCallPeerNumber() {
+        if (currentTarget != null && !currentTarget.trim().isEmpty()) {
+            return currentTarget.trim();
+        }
+        return incomingCallerNumber == null ? "" : incomingCallerNumber.trim();
+    }
+
+    public boolean isOutgoingDialing() {
+        return outgoingDialing;
+    }
+
+    public boolean isIncomingRinging() {
+        return isIncomingCallRing;
+    }
+
+    /**
+     * Called when real-time internet verification detects actual loss of internet / 0 MB
+     * so UI immediately reflects Offline instead of showing stale green SIP Online.
+     */
+    public void markNetworkOffline() {
+        if (registered) {
+            registered = false;
+            status("Offline • No Internet");
+        }
+    }
+
     private final java.util.Map<String, PendingSipMessage> pendingMessages =
             new java.util.concurrent.ConcurrentHashMap<>();
 
