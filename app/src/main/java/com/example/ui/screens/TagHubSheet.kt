@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.NearbyLanPeer
 import com.example.QrCodeHelper
 import com.example.TagDirectoryUser
 import com.example.TagHubState
@@ -75,7 +76,12 @@ fun TagHubSheet(
     onReportTag: (String) -> Unit,
     onOpenPrivacyLock: () -> Unit,
     onShowMessage: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    localLanIp: String = "",
+    nearbyPeers: List<NearbyLanPeer> = emptyList(),
+    onRefreshNearby: () -> Unit = {},
+    onCallOfflineLan: (ip: String, tag: String, display: String) -> Unit = { _, _, _ -> },
+    onSyncTagNow: () -> Unit = {}
 ) {
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0, 3)) }
 
@@ -113,9 +119,15 @@ fun TagHubSheet(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = if (hubState.profile.isClaimed) "@${hubState.profile.tagHandle} • No phone number shared" else "Claim your unique @username • No SIM required",
+                            text = if (hubState.profile.isClaimed) {
+                                "${QrCodeHelper.fullDomainTag(hubState.profile.tagHandle)}"
+                            } else {
+                                "Claim @username@${QrCodeHelper.TAG_DOMAIN} • No SIM needed"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = CyanSip
+                            color = CyanSip,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -194,6 +206,11 @@ fun TagHubSheet(
                     0 -> TagProfileAndQrTab(
                         hubState = hubState,
                         lowDataMode = lowDataMode,
+                        localLanIp = localLanIp,
+                        nearbyPeers = nearbyPeers,
+                        onRefreshNearby = onRefreshNearby,
+                        onCallOfflineLan = onCallOfflineLan,
+                        onSyncTagNow = onSyncTagNow,
                         onSaveProfile = onSaveProfile,
                         onToggleLowData = onToggleLowData,
                         onCallTag = onCallTag,
@@ -235,6 +252,11 @@ fun TagHubSheet(
 private fun TagProfileAndQrTab(
     hubState: TagHubState,
     lowDataMode: Boolean,
+    localLanIp: String,
+    nearbyPeers: List<NearbyLanPeer>,
+    onRefreshNearby: () -> Unit,
+    onCallOfflineLan: (ip: String, tag: String, display: String) -> Unit,
+    onSyncTagNow: () -> Unit,
     onSaveProfile: (String, String, String, Boolean, Boolean) -> Unit,
     onToggleLowData: (Boolean) -> Unit,
     onCallTag: (String, String) -> Unit,
@@ -250,6 +272,7 @@ private fun TagProfileAndQrTab(
     var editBio by remember(prof.bio) { mutableStateOf(prof.bio) }
     var hideDir by remember(prof.hideFromDirectory) { mutableStateOf(prof.hideFromDirectory) }
     var directTarget by remember { mutableStateOf("") }
+    var manualLanIp by remember { mutableStateOf("") }
     var editingProfile by remember(prof.isClaimed) { mutableStateOf(!prof.isClaimed) }
 
     LazyColumn(
@@ -302,7 +325,7 @@ private fun TagProfileAndQrTab(
                     OutlinedTextField(
                         value = directTarget,
                         onValueChange = { directTarget = it },
-                        placeholder = { Text("Enter @username (e.g. @salam_caller)") },
+                        placeholder = { Text("@user or @user@${QrCodeHelper.TAG_DOMAIN}") },
                         leadingIcon = { Icon(Icons.Rounded.AlternateEmail, contentDescription = null) },
                         trailingIcon = {
                             IconButton(onClick = onOpenQrScanner) {
@@ -339,11 +362,182 @@ private fun TagProfileAndQrTab(
             }
         }
 
+        // Offline Nearby Wi-Fi / Hotspot Call Card (0 MB Internet Required)
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, CyanSip.copy(alpha = 0.45f))
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = CyanSip.copy(alpha = 0.14f),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WifiTethering,
+                                        contentDescription = null,
+                                        tint = CyanSip,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "Offline Nearby Call (0 MB)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = if (localLanIp.isNotBlank()) {
+                                        "Your Local IP: $localLanIp • Same Wi-Fi / Hotspot"
+                                    } else {
+                                        "Join same Wi-Fi or open Phone Hotspot"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (localLanIp.isNotBlank()) EmeraldCall else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onRefreshNearby,
+                            modifier = Modifier.size(40.dp).testTag("offline_nearby_refresh_btn")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Scan nearby phones", tint = CyanSip)
+                        }
+                    }
+
+                    if (nearbyPeers.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Scanning same Wi-Fi / Hotspot for nearby Salam Caller phones... Or scan their QR / dial their Local IP below.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            nearbyPeers.forEach { peer ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = EmeraldCall.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, EmeraldCall.copy(alpha = 0.25f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(EmeraldCall)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = peer.label,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    if (peer.tagHandle.isNotBlank()) append("@${peer.tagHandle} • ")
+                                                    append(peer.ipAddress)
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onCallOfflineLan(peer.ipAddress, peer.tagHandle, peer.label) },
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldCall),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .height(38.dp)
+                                                .testTag("offline_peer_call_${peer.ipAddress}")
+                                        ) {
+                                            Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("0 MB", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = manualLanIp,
+                            onValueChange = { raw ->
+                                manualLanIp = raw.filter { ch -> ch in '0'..'9' || ch == '.' }.take(15)
+                            },
+                            placeholder = { Text("Direct IP (e.g. 192.168.43.1)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).testTag("offline_manual_ip_input")
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                val cleanIp = manualLanIp.trim()
+                                if (QrCodeHelper.isPrivateLanIpv4(cleanIp)) {
+                                    onCallOfflineLan(cleanIp, "", "Nearby $cleanIp")
+                                } else {
+                                    onShowMessage("Enter a valid local Wi-Fi/Hotspot IP (e.g. 192.168.x.x)")
+                                }
+                            },
+                            enabled = QrCodeHelper.isPrivateLanIpv4(manualLanIp.trim()),
+                            shape = CircleShape,
+                            modifier = Modifier.height(50.dp).testTag("offline_manual_ip_call_btn")
+                        ) {
+                            Icon(Icons.Rounded.Call, contentDescription = "Call local IP", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Call")
+                        }
+                    }
+                    Text(
+                        text = "0 MB internet needed on the same Wi-Fi router or Mobile Hotspot (even with mobile data OFF). Long-distance calls use 4G/5G/Wi-Fi.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         // My QR Card (when claimed)
         if (prof.isClaimed && !editingProfile) {
             item {
-                val inviteUri = QrCodeHelper.tagInviteUri(prof.tagHandle)
-                val qrBmp = remember(inviteUri) { QrCodeHelper.generateQrBitmap(inviteUri, 520) }
+                val fullDomainHandle = QrCodeHelper.fullDomainTag(prof.tagHandle)
+                val qrInviteUri = QrCodeHelper.tagInviteUri(prof.tagHandle, localLanIp)
+                val shareWebUrl = QrCodeHelper.tagShareWebLink(prof.tagHandle)
+                val qrBmp = remember(qrInviteUri) { QrCodeHelper.generateQrBitmap(qrInviteUri, 520) }
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -371,7 +565,7 @@ private fun TagProfileAndQrTab(
                             ) {
                                 Surface(shape = CircleShape, color = Color.White.copy(alpha = 0.16f)) {
                                     Text(
-                                        text = if (prof.hideFromDirectory) "Hidden • QR/Tag Only" else "Public Directory",
+                                        text = if (prof.hideFromDirectory) "Hidden • QR/Tag Only" else "Public • ${QrCodeHelper.TAG_DOMAIN}",
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -381,6 +575,49 @@ private fun TagProfileAndQrTab(
                                     Icon(Icons.Rounded.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Edit @Tag", color = Color.White)
+                                }
+                            }
+
+                            if (hubState.pendingSync) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = AmberSim2.copy(alpha = 0.24f),
+                                    border = BorderStroke(1.dp, AmberSim2.copy(alpha = 0.65f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Saved Locally • Offline Ready",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            if (hubState.lastSyncError.isNotBlank()) {
+                                                Text(
+                                                    text = hubState.lastSyncError,
+                                                    color = Color.White.copy(alpha = 0.85f),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        TextButton(
+                                            onClick = onSyncTagNow,
+                                            enabled = !hubState.isSavingProfile,
+                                            modifier = Modifier.testTag("tag_sync_now_btn")
+                                        ) {
+                                            Text(
+                                                text = if (hubState.isSavingProfile) "Syncing..." else "Sync",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -398,15 +635,27 @@ private fun TagProfileAndQrTab(
                                 }
                             }
 
+                            if (localLanIp.isNotBlank()) {
+                                Surface(shape = CircleShape, color = EmeraldCall.copy(alpha = 0.26f)) {
+                                    Text(
+                                        text = "Works Online + Offline Wi-Fi QR ($localLanIp)",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
                             Text(
                                 text = prof.displayName.ifBlank { "@${prof.tagHandle}" },
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                             )
                             Text(
-                                text = "@${prof.tagHandle}",
+                                text = fullDomainHandle,
                                 color = CyanSipBright,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                textAlign = TextAlign.Center
                             )
                             if (prof.bio.isNotBlank()) {
                                 Text(
@@ -424,8 +673,8 @@ private fun TagProfileAndQrTab(
                                 OutlinedButton(
                                     onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("Salam Caller @Tag", "@${prof.tagHandle} ($inviteUri)"))
-                                        onShowMessage("Copied @${prof.tagHandle} invite link")
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Salam Caller @Tag", "$fullDomainHandle ($shareWebUrl)"))
+                                        onShowMessage("Copied $fullDomainHandle invite link")
                                     },
                                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
                                     shape = CircleShape,
@@ -437,7 +686,7 @@ private fun TagProfileAndQrTab(
                                 }
                                 Button(
                                     onClick = {
-                                        val text = "Call me on Salam Caller without sharing phone numbers!\nMy @Tag: @${prof.tagHandle}\nDirect Link: $inviteUri"
+                                        val text = "Call me on Salam Caller without sharing phone numbers!\nMy @Tag: $fullDomainHandle\nDirect Link: $shareWebUrl"
                                         val share = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, text)
@@ -450,7 +699,7 @@ private fun TagProfileAndQrTab(
                                 ) {
                                     Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Share QR Link")
+                                    Text("Share Link")
                                 }
                             }
                         }
@@ -471,15 +720,36 @@ private fun TagProfileAndQrTab(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = "No phone number or SIM needed. Friends can scan your QR or dial your @tag over Wi-Fi/4G/5G.",
+                            text = "No phone number or SIM needed. Creates @username@${QrCodeHelper.TAG_DOMAIN} — saves instantly even offline and auto-syncs online.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (hubState.lastSyncError.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = AmberSim2.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = hubState.lastSyncError,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
                         OutlinedTextField(
                             value = editHandle,
                             onValueChange = { editHandle = it.lowercase().filter { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '_' }.take(24) },
                             label = { Text("Unique @username") },
                             prefix = { Text("@") },
+                            suffix = {
+                                Text(
+                                    text = "@${QrCodeHelper.TAG_DOMAIN}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyanSip
+                                )
+                            },
                             placeholder = { Text("salam_caller") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
@@ -565,7 +835,7 @@ private fun TagProfileAndQrTab(
         // Compliance / Software Info Note
         item {
             Text(
-                text = "🔒 Salam Caller uses 100% internet (4G/5G/Wi-Fi) app-to-app calling — no SIM bypass or external hardware required.",
+                text = "Online @Tag calling uses ${QrCodeHelper.TAG_DOMAIN} (4G/5G/Wi-Fi). Offline Nearby calls work with 0 MB internet on the same Wi-Fi or Mobile Hotspot.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

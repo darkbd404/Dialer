@@ -27,6 +27,7 @@ object PrivacyLockStore {
     private const val KEY_CACHED_BIO = "cached_tag_bio"
     private const val KEY_LAST_BG_MS = "last_bg_ms"
     private const val KEY_BLOCKED_TAGS = "blocked_tags_csv"
+    private const val KEY_TAG_PENDING_SYNC = "tag_pending_sync"
 
     enum class PinCheckResult {
         REAL_UNLOCK,
@@ -211,6 +212,13 @@ object PrivacyLockStore {
 
     fun getCachedBio(ctx: Context): String =
         prefs(ctx).getString(KEY_CACHED_BIO, "").orEmpty().trim()
+
+    fun setTagPendingSync(ctx: Context, pending: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_TAG_PENDING_SYNC, pending).apply()
+    }
+
+    fun isTagPendingSync(ctx: Context): Boolean =
+        prefs(ctx).getBoolean(KEY_TAG_PENDING_SYNC, false)
 
     fun getLocalBlockedTags(ctx: Context): Set<String> {
         val csv = prefs(ctx).getString(KEY_BLOCKED_TAGS, "").orEmpty()

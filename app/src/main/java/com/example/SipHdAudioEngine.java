@@ -5,8 +5,10 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Build;
+import android.telephony.TelephonyManager;
 
 import java.util.Arrays;
+import java.util.Locale;
 
 /**
  * Pure-Java HD Voice DSP, exact ITU-T G.711 (PCMU/PCMA) + L16/16000 codecs,
@@ -18,6 +20,7 @@ import java.util.Arrays;
 public final class SipHdAudioEngine {
 
     public static final String MODE_AUTO = "auto";
+    public static final String MODE_BD_CARRIER = "bd_carrier";
     public static final String MODE_MOBILE_STABLE = "mobile_stable";
     public static final String MODE_WIFI_LOW_LATENCY = "wifi_low_latency";
     public static final String MODE_LOW_DATA = "low_data";
@@ -246,6 +249,7 @@ public final class SipHdAudioEngine {
     public static final class VoiceTxProcessor {
         private float hpPrevIn = 0f;
         private float hpPrevOut = 0f;
+        private float presencePrev = 0f;
         private float lpPrev = 0f;
         private float agcGain = 1.0f;
         private final boolean sampleRate16k;
@@ -257,12 +261,14 @@ public final class SipHdAudioEngine {
         /**
          * In-place clean TX voice conditioning:
          * - 100 Hz high-pass filter (removes wind, traffic rumble, mic DC offset)
+         * - Subtle vocal presence emphasis (~1.8-2.5 kHz) for crisp consonants over 3G/4G trunks
          * - Gentle noise-gate during dead silence (reduces cellular background hiss)
          * - Smooth auto-leveling + soft peak limiter (prevents clipping/distortion)
          */
         public void process(short[] pcm, int count) {
             if (count <= 0) return;
             final float hpAlpha = sampleRate16k ? 0.962f : 0.925f; // ~100 Hz cutoff
+            final float presenceGain = sampleRate16k ? 0.12f : 0.15f;
             double energySum = 0.0;
 
             for (int i = 0; i < count; i++) {
@@ -270,8 +276,10 @@ public final class SipHdAudioEngine {
                 float y = hpAlpha * (hpPrevOut + x - hpPrevIn);
                 hpPrevIn = x;
                 hpPrevOut = y;
-                energySum += (y * y);
-                pcm[i] = clampToShort(y);
+                float crisp = y + presenceGain * (y - presencePrev);
+                presencePrev = y;
+                energySum += (crisp * crisp);
+                pcm[i] = clampToShort(crisp);
             }
 
             float rms = (float) Math.sqrt(energySum / count);
@@ -416,6 +424,67 @@ public final class SipHdAudioEngine {
         return false;
     }
 
+    /**
+     * Detects Bangladeshi mobile operator (MCC 470) using standard TelephonyManager metadata
+     * (no runtime permission required). Returns short badge label or empty string if unknown.
+     */
+    public static String detectBdCarrierShort(Context context) {
+        if (context == null) return "";
+        try {
+            TelephonyManager tm = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm == null) return "";
+            String op = tm.getNetworkOperator();
+            if (op == null || !op.startsWith("470")) {
+                String simOp = tm.getSimOperator();
+                if (simOp != null && simOp.startsWith("470")) {
+                    op = simOp;
+                }
+            }
+            if (op != null && op.startsWith("470") && op.length() >= 5) {
+                String mnc = op.substring(3, 5);
+                switch (mnc) {
+                    case "01": return "GP";
+                    case "02": return "Robi";
+                    case "03": return "BL";
+                    case "04": return "Teletalk";
+                    case "07": return "Airtel";
+                    case "09": return "Skitto";
+                    default: return "BD-SIM";
+                }
+            }
+            String name = tm.getNetworkOperatorName();
+            if (name == null || name.trim().isEmpty()) name = tm.getSimOperatorName();
+            if (name != null) {
+                String lower = name.toLowerCase(Locale.US);
+                if (lower.contains("skitto")) return "Skitto";
+                if (lower.contains("grameen") || lower.equals("gp")) return "GP";
+                if (lower.contains("airtel")) return "Airtel";
+                if (lower.contains("robi") || lower.contains("aktel")) return "Robi";
+                if (lower.contains("banglalink") || lower.contains("bl ")) return "BL";
+                if (lower.contains("teletalk")) return "Teletalk";
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    public static String detectBdCarrierDisplayName(Context context) {
+        String code = detectBdCarrierShort(context);
+        switch (code) {
+            case "GP": return "Grameenphone";
+            case "Robi": return "Robi";
+            case "BL": return "Banglalink";
+            case "Airtel": return "Airtel";
+            case "Teletalk": return "Teletalk";
+            case "Skitto": return "Skitto";
+            case "BD-SIM": return "Bangladesh SIM";
+            default: return "";
+        }
+    }
+
+    public static boolean isBangladeshiSimActive(Context context) {
+        return !detectBdCarrierShort(context).isEmpty();
+    }
+
     public static String getActiveNetworkLabel(Context context) {
         try {
             ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -427,7 +496,10 @@ public final class SipHdAudioEngine {
                 if (caps == null) return "Net";
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "WiFi";
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "LAN";
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "Mobile";
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                    String bd = detectBdCarrierShort(context);
+                    return bd.isEmpty() ? "Mobile" : bd;
+                }
             }
         } catch (Exception ignored) {}
         return "Net";
@@ -451,6 +523,7 @@ public final class SipHdAudioEngine {
         private final int rtpClockHz;
         private volatile String qualityMode = MODE_AUTO;
         private volatile boolean onCellular = false;
+        private volatile boolean onBdCarrier = false;
 
         private boolean initialized = false;
         private boolean priming = true;
@@ -482,20 +555,30 @@ public final class SipHdAudioEngine {
         private int noiseSeed = 0x13579BDF;
 
         public AdaptiveJitterBuffer(int frameSamples, int rtpClockHz, String mode, boolean cellular) {
+            this(frameSamples, rtpClockHz, mode, cellular, false);
+        }
+
+        public AdaptiveJitterBuffer(int frameSamples, int rtpClockHz, String mode, boolean cellular, boolean bdCarrier) {
             this.frameSamples = frameSamples;
             this.rtpClockHz = rtpClockHz;
             this.qualityMode = mode != null ? mode : MODE_AUTO;
             this.onCellular = cellular;
+            this.onBdCarrier = bdCarrier;
             this.lastGoodFrame = new short[frameSamples];
             this.plcScratch = new short[frameSamples];
             updateTargetFrames();
         }
 
         public synchronized void updateNetworkHint(String mode, boolean cellular) {
+            updateNetworkHint(mode, cellular, this.onBdCarrier);
+        }
+
+        public synchronized void updateNetworkHint(String mode, boolean cellular, boolean bdCarrier) {
             if (mode != null && !mode.isEmpty()) {
                 this.qualityMode = mode;
             }
             this.onCellular = cellular;
+            this.onBdCarrier = bdCarrier;
             updateTargetFrames();
         }
 
@@ -516,7 +599,12 @@ public final class SipHdAudioEngine {
         private void updateTargetFrames() {
             int minF;
             int maxF;
-            if (MODE_LOW_DATA.equals(qualityMode)) {
+            boolean bdProfile = MODE_BD_CARRIER.equals(qualityMode);
+            if (bdProfile) {
+                // Optimized for GP, Robi, Airtel, Banglalink, Teletalk & Skitto 3G/4G jitter bursts
+                minF = onCellular ? 5 : 3; // 100ms mobile, 60ms WiFi
+                maxF = onCellular ? 16 : 10; // 320ms mobile burst protection
+            } else if (MODE_LOW_DATA.equals(qualityMode)) {
                 // High resilience on slow/congested mobile networks with VAD/DTX silence saving
                 minF = 5; // 100ms
                 maxF = 14; // 280ms
@@ -527,12 +615,13 @@ public final class SipHdAudioEngine {
                 minF = 2; // 40ms
                 maxF = 6; // 120ms
             } else {
-                // AUTO HD: fast on WiFi, resilient on Mobile Data
+                // AUTO HD: fast on WiFi, extra resilient on Bangladeshi cellular towers
                 minF = onCellular ? 4 : 2;
-                maxF = onCellular ? 10 : 7;
+                maxF = onCellular ? (onBdCarrier ? 14 : 10) : 7;
             }
             // RFC 3550 target = ceil((2.6 * jitter + safety) / 20ms)
-            int dynamicF = (int) Math.ceil((jitterMs * 2.6 + (onCellular ? 30.0 : 18.0)) / 20.0);
+            double safetyMs = (bdProfile || (onCellular && onBdCarrier)) ? 38.0 : (onCellular ? 30.0 : 18.0);
+            int dynamicF = (int) Math.ceil((jitterMs * 2.6 + safetyMs) / 20.0);
             if (dynamicF < minF) dynamicF = minF;
             if (dynamicF > maxF) dynamicF = maxF;
             targetFrames = dynamicF;
@@ -655,7 +744,8 @@ public final class SipHdAudioEngine {
 
             // If buffer grew way past target (e.g., burst after network stall), gently skip 1 oldest frame
             // to keep conversational latency crisp without chopping words.
-            int backlogLimit = targetFrames + (onCellular ? 5 : 4);
+            boolean bdBurst = MODE_BD_CARRIER.equals(qualityMode) || (onCellular && onBdCarrier);
+            int backlogLimit = targetFrames + (bdBurst ? 7 : (onCellular ? 5 : 4));
             if (bufferedCount > backlogLimit) {
                 int skipSlot = nextPlaySeq & RING_MASK;
                 if (ringOccupied[skipSlot] && ringSeq[skipSlot] == nextPlaySeq) {
@@ -732,7 +822,8 @@ public final class SipHdAudioEngine {
          */
         private short[] generatePlcFrame() {
             short[] out = new short[frameSamples];
-            if (consecutiveLosses > 7) {
+            int maxPlc = (MODE_BD_CARRIER.equals(qualityMode) || (onCellular && onBdCarrier)) ? 9 : 7;
+            if (consecutiveLosses > maxPlc) {
                 return generateComfortNoise(frameSamples, 8);
             }
             // Decay curve: 0.85, 0.68, 0.50, 0.34, 0.21, 0.12, 0.06

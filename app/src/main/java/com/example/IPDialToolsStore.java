@@ -606,7 +606,8 @@ public final class IPDialToolsStore {
     public static void setVoiceQualityMode(Context c, String mode) {
         if (c == null) return;
         String clean = mode == null ? SipHdAudioEngine.MODE_AUTO : mode.trim();
-        if (!SipHdAudioEngine.MODE_MOBILE_STABLE.equals(clean)
+        if (!SipHdAudioEngine.MODE_BD_CARRIER.equals(clean)
+                && !SipHdAudioEngine.MODE_MOBILE_STABLE.equals(clean)
                 && !SipHdAudioEngine.MODE_WIFI_LOW_LATENCY.equals(clean)
                 && !SipHdAudioEngine.MODE_LOW_DATA.equals(clean)) {
             clean = SipHdAudioEngine.MODE_AUTO;

@@ -19,33 +19,90 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
  */
 object QrCodeHelper {
 
+    const val TAG_DOMAIN = "salam864.shop"
+
     sealed class ParsedSalamLink {
-        data class Tag(val handle: String) : ParsedSalamLink()
+        data class Tag(val handle: String, val lanIp: String = "") : ParsedSalamLink()
         data class Room(val code: String) : ParsedSalamLink()
+        data class DirectLanIp(val ip: String, val label: String = "") : ParsedSalamLink()
     }
 
     private val TAG_REGEX = Regex("^[a-z][a-z0-9_]{2,23}$")
     private val ROOM_REGEX = Regex("^[A-Z0-9]{5,12}$")
+    private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
 
-    fun normalizeTag(raw: String): String =
-        raw.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9_]"), "").take(24)
+    fun isPrivateLanIpv4(raw: String?): Boolean {
+        val s = raw?.trim().orEmpty()
+        val m = IPV4_REGEX.matchEntire(s) ?: return false
+        val o1 = m.groupValues[1].toIntOrNull() ?: return false
+        val o2 = m.groupValues[2].toIntOrNull() ?: return false
+        val o3 = m.groupValues[3].toIntOrNull() ?: return false
+        val o4 = m.groupValues[4].toIntOrNull() ?: return false
+        if (o1 !in 0..255 || o2 !in 0..255 || o3 !in 0..255 || o4 !in 1..254) return false
+        return o1 == 10 ||
+            (o1 == 192 && o2 == 168) ||
+            (o1 == 172 && o2 in 16..31) ||
+            (o1 == 169 && o2 == 254)
+    }
+
+    fun normalizeTag(raw: String): String {
+        val trimmed = raw.trim().lowercase().removePrefix("@")
+        val localPart = if (trimmed.contains("@")) trimmed.substringBefore("@") else trimmed
+        return localPart.replace(Regex("[^a-z0-9_]"), "").take(24)
+    }
 
     fun isValidTag(raw: String): Boolean = TAG_REGEX.matches(normalizeTag(raw))
 
-    fun tagInviteUri(handle: String): String = "salamcaller://tag/${normalizeTag(handle)}"
+    fun fullDomainTag(handle: String): String {
+        val clean = normalizeTag(handle)
+        return if (clean.isEmpty()) "" else "@$clean@$TAG_DOMAIN"
+    }
+
+    fun tagInviteUri(handle: String, lanIp: String = ""): String {
+        val clean = normalizeTag(handle)
+        val base = "https://$TAG_DOMAIN/tag/$clean"
+        return if (isPrivateLanIpv4(lanIp)) "$base?lan=${lanIp.trim()}" else base
+    }
+
+    fun tagShareWebLink(handle: String): String {
+        val clean = normalizeTag(handle)
+        return "https://$TAG_DOMAIN/Salam_Caller/api.php?tag=$clean"
+    }
 
     fun roomInviteUri(code: String): String =
-        "salamcaller://room/${code.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")}"
+        "https://$TAG_DOMAIN/room/${code.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")}"
+
+    private fun extractLanQueryParam(text: String): String {
+        val m = Regex("(?i)[?&]lan=([0-9.]{7,15})").find(text) ?: return ""
+        val ip = m.groupValues[1].trim()
+        return if (isPrivateLanIpv4(ip)) ip else ""
+    }
 
     fun parseSalamPayload(raw: String?): ParsedSalamLink? {
         val text = raw?.trim().orEmpty()
-        if (text.isEmpty() || text.length > 300) return null
+        if (text.isEmpty() || text.length > 350) return null
+
+        val lanHint = extractLanQueryParam(text)
+
+        // https://salam864.shop/Salam_Caller/api.php?tag=<handle>(&lan=...)
+        val apiTagMatch = Regex("(?i)https?://[^/]+/[^?]*[?&]tag=@?([a-z][a-z0-9_]{2,23})(?:@salam864\\.shop)?(?:&.*)?$")
+            .find(text)
+        if (apiTagMatch != null) {
+            return ParsedSalamLink.Tag(apiTagMatch.groupValues[1].lowercase(), lanHint)
+        }
+
+        // https://salam864.shop/Salam_Caller/api.php?room=<code>
+        val apiRoomMatch = Regex("(?i)https?://[^/]+/[^?]*[?&]room=([a-z0-9]{5,12})(?:&.*)?$")
+            .find(text)
+        if (apiRoomMatch != null) {
+            return ParsedSalamLink.Room(apiRoomMatch.groupValues[1].uppercase())
+        }
 
         // salamcaller://tag/<handle> or https://salam864.shop/tag/<handle>
-        val tagUriMatch = Regex("(?i)(?:salamcaller://tag/|https?://[^/]+/tag/)@?([a-z][a-z0-9_]{2,23})/?(?:\\?.*)?$")
+        val tagUriMatch = Regex("(?i)(?:salamcaller://tag/|https?://[^/]+/tag/)@?([a-z][a-z0-9_]{2,23})(?:@salam864\\.shop)?/?(?:\\?.*)?$")
             .find(text)
         if (tagUriMatch != null) {
-            return ParsedSalamLink.Tag(tagUriMatch.groupValues[1].lowercase())
+            return ParsedSalamLink.Tag(tagUriMatch.groupValues[1].lowercase(), lanHint)
         }
 
         // salamcaller://room/<code> or https://salam864.shop/room/<code>
@@ -55,10 +112,15 @@ object QrCodeHelper {
             return ParsedSalamLink.Room(roomUriMatch.groupValues[1].uppercase())
         }
 
-        // Direct @tag handle
-        if (text.startsWith("@")) {
+        // Direct private LAN IP for offline Wi-Fi / Hotspot calling
+        if (isPrivateLanIpv4(text)) {
+            return ParsedSalamLink.DirectLanIp(text)
+        }
+
+        // Direct @tag or @tag@salam864.shop or tag@salam864.shop
+        if (text.startsWith("@") || text.endsWith("@$TAG_DOMAIN", ignoreCase = true)) {
             val clean = normalizeTag(text)
-            if (TAG_REGEX.matches(clean)) return ParsedSalamLink.Tag(clean)
+            if (TAG_REGEX.matches(clean)) return ParsedSalamLink.Tag(clean, lanHint)
         }
 
         // Direct "ROOM:ABC123"

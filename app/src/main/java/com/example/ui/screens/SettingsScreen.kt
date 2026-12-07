@@ -980,6 +980,7 @@ fun SettingsScreen(
             }
             add { mod ->
                 val modePill = when (state.voiceQualityMode) {
+                    com.example.SipHdAudioEngine.MODE_BD_CARRIER -> "BD SIM HD"
                     com.example.SipHdAudioEngine.MODE_LOW_DATA -> "Low-Data"
                     com.example.SipHdAudioEngine.MODE_MOBILE_STABLE -> "Mobile HD"
                     com.example.SipHdAudioEngine.MODE_WIFI_LOW_LATENCY -> "WiFi Fast"
@@ -1361,11 +1362,22 @@ fun SettingsScreen(
     }
 
     if (showVoiceQualityDialog) {
+        val detectedBdSim = remember(showVoiceQualityDialog) {
+            com.example.SipHdAudioEngine.detectBdCarrierDisplayName(context)
+        }
+        val detectedNet = remember(showVoiceQualityDialog) {
+            com.example.SipHdAudioEngine.getActiveNetworkLabel(context)
+        }
         val options = listOf(
             Triple(
                 com.example.SipHdAudioEngine.MODE_AUTO,
                 "Auto HD Adaptive (Recommended)",
                 "Automatically adjusts jitter buffer, echo/noise cancellation & packet-loss concealment for Mobile Data and WiFi."
+            ),
+            Triple(
+                com.example.SipHdAudioEngine.MODE_BD_CARRIER,
+                "BD SIM Clear Voice (GP/Robi/Airtel/BL/Teletalk)",
+                "PCMA E1 trunk priority, 10s CGNAT keep-alive, tower handover RTP recovery & deep burst smoothing for all Bangladesh SIMs."
             ),
             Triple(
                 com.example.SipHdAudioEngine.MODE_MOBILE_STABLE,
@@ -1394,9 +1406,16 @@ fun SettingsScreen(
             },
             title = { Text("HD Voice & Network Stability") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
-                        text = "Changes apply immediately — even during an active SIP call.",
+                        text = if (detectedBdSim.isNotBlank()) {
+                            "Detected SIM: $detectedBdSim • Network: $detectedNet. Changes apply immediately, even mid-call."
+                        } else {
+                            "Active network: $detectedNet. Changes apply immediately — even during an active SIP call."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

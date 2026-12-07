@@ -1228,12 +1228,15 @@ public final class IPDialRemoteConfigManager {
             return false;
         }
 
-        boolean ok = probeHttp204("https://connectivitycheck.gstatic.com/generate_204", 2200);
+        boolean ok = probeHttp204("https://connectivitycheck.gstatic.com/generate_204", 3200);
         if (!ok) {
-            ok = probeHttp204("https://clients3.google.com/generate_204", 2200);
+            ok = probeHttp204("https://cp.cloudflare.com/generate_204", 3200);
         }
         if (!ok) {
-            ok = probeAppServerReachable(2600);
+            ok = probeHttp204("https://clients3.google.com/generate_204", 3200);
+        }
+        if (!ok) {
+            ok = probeAppServerReachable(4000);
         }
 
         lastVerifiedOnline = ok;

@@ -463,6 +463,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     val inCallChatMessages: StateFlow<List<CallLiveChatMessage>> = tagManager.inCallChatMessages
     val inCallChatUnread: StateFlow<Int> = tagManager.inCallChatUnread
 
+    private val offlineLanEngine = OfflineLanCallEngine(ctx)
+    val lanLocalIp: StateFlow<String> = offlineLanEngine.localIp
+    val nearbyLanPeers: StateFlow<List<NearbyLanPeer>> = offlineLanEngine.nearbyPeers
+    val incomingLanCall: StateFlow<IncomingTagCall?> = offlineLanEngine.incomingCall
+    val activeLanCall: StateFlow<ActiveTagCallState> = offlineLanEngine.activeCall
+    val lanChatMessages: StateFlow<List<CallLiveChatMessage>> = offlineLanEngine.chatMessages
+    val lanChatUnread: StateFlow<Int> = offlineLanEngine.chatUnread
+
     private val voiceNoteManager = VoiceNoteManager(ctx)
     val voiceNotePlaybackState: StateFlow<VoiceNotePlaybackState> = voiceNoteManager.state
     private var tagCallPollJob: Job? = null
@@ -1096,6 +1104,22 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 snap.isMuted,
                 snap.isSpeaker,
                 appMediaState.value.active
+            )
+            IPDialBackgroundService.refreshStatusNotification(ctx)
+        } else if (activeLanCall.value.active) {
+            val lc = activeLanCall.value
+            val label = lc.peerDisplay.ifBlank { "@${lc.peerTag}" }
+            val connected = lc.status.equals("accepted", ignoreCase = true)
+            IPDialCallNotificationManager.showOngoingCallNotification(
+                ctx,
+                "@${lc.peerTag}",
+                label,
+                if (connected) "Offline Nearby Call (0 MB)" else "Ringing nearby...",
+                connected,
+                if (lc.connectedAtMs > 0L) lc.connectedAtMs else System.currentTimeMillis(),
+                lc.isMuted,
+                lc.isSpeaker,
+                false
             )
             IPDialBackgroundService.refreshStatusNotification(ctx)
         } else if (activeTagCall.value.active) {
@@ -3188,8 +3212,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val snap = _uiState.value
         val callRunning = snap.callScreenMode != CallScreenMode.NONE ||
             activeTagCall.value.active ||
+            activeLanCall.value.active ||
             activeVoiceRoom.value.active
-        val ringing = snap.callScreenMode == CallScreenMode.INCOMING_SIP || incomingTagCall.value != null
+        val ringing = snap.callScreenMode == CallScreenMode.INCOMING_SIP ||
+            incomingTagCall.value != null ||
+            incomingLanCall.value != null
         if (!callRunning && !ringing && PrivacyLockStore.shouldAutoLockOnForeground(ctx)) {
             _uiState.update {
                 it.copy(
@@ -3200,6 +3227,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+        offlineLanEngine.refreshDiscoveryNow()
         if (PrivacyLockStore.getCachedTagHandle(ctx).isNotEmpty()) {
             viewModelScope.launch(Dispatchers.IO) {
                 try { tagManager.pollIncomingTagCallSync() } catch (_: Throwable) {}
@@ -3225,6 +3253,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val snap = _uiState.value
         if (snap.callScreenMode == CallScreenMode.ACTIVE_SIP ||
             activeTagCall.value.active ||
+            activeLanCall.value.active ||
             activeVoiceRoom.value.active
         ) {
             updateOngoingCallNotification()
@@ -4409,6 +4438,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
         try { IPDialCore.sip(ctx).refreshVoiceQualityMode() } catch (_: Exception) {}
         val label = when (saved) {
+            SipHdAudioEngine.MODE_BD_CARRIER -> "BD SIM Clear Voice (GP/Robi/Airtel/BL/Teletalk)"
             SipHdAudioEngine.MODE_LOW_DATA -> "Low-Data Saver (~65% less data)"
             SipHdAudioEngine.MODE_MOBILE_STABLE -> "Ultra-Stable Mobile Data"
             SipHdAudioEngine.MODE_WIFI_LOW_LATENCY -> "Low-Latency WiFi"
@@ -4657,6 +4687,42 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        offlineLanEngine.onStatusMessage = { msg ->
+            mainHandler.post {
+                if (msg.isNotBlank()) showStatusMessage(msg)
+            }
+        }
+        offlineLanEngine.onIncomingCallAlert = { invite ->
+            mainHandler.post {
+                if (_uiState.value.isDecoyMode) return@post
+                try {
+                    IPDialCallNotificationManager.showIncomingTagCallNotification(
+                        ctx,
+                        invite.callId,
+                        invite.callerTag,
+                        invite.callerDisplay.ifBlank { "@${invite.callerTag} (Offline 0 MB)" },
+                        invite.lowData
+                    )
+                } catch (_: Throwable) {}
+                try {
+                    IPDialSoundManager.startIncomingRingtone(ctx)
+                } catch (_: Throwable) {}
+            }
+        }
+        offlineLanEngine.onCallStateChanged = {
+            mainHandler.post {
+                val lc = activeLanCall.value
+                if (lc.active) {
+                    IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+                } else if (incomingLanCall.value == null && incomingTagCall.value == null) {
+                    try { IPDialSoundManager.stopAll() } catch (_: Throwable) {}
+                    IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+                }
+                updateOngoingCallNotification()
+            }
+        }
+        try { offlineLanEngine.start() } catch (_: Throwable) {}
+
         voiceNoteManager.onAutoCapReached = {
             mainHandler.post {
                 showStatusMessage("Voice note reached 60s limit — sending...")
@@ -4720,6 +4786,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (!_uiState.value.isDecoyMode) {
+            offlineLanEngine.refreshDiscoveryNow()
             refreshTagHubAll()
         }
     }
@@ -4889,10 +4956,38 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshTagHubAll() {
         if (_uiState.value.isDecoyMode) return
+        offlineLanEngine.refreshDiscoveryNow()
         tagManager.refreshProfileAsync()
         tagManager.searchDirectoryAsync(tagHubState.value.directoryQuery)
         tagManager.refreshVoiceNotesAsync()
         tagManager.refreshBlockedTagsAsync()
+    }
+
+    fun refreshNearbyLanPeers() {
+        offlineLanEngine.refreshDiscoveryNow()
+        val ip = offlineLanEngine.localIp.value
+        if (ip.isBlank()) {
+            showStatusMessage("Connect to Wi-Fi or turn on Mobile Hotspot for 0 MB nearby calling")
+        } else {
+            showStatusMessage("Scanning nearby Wi-Fi/Hotspot ($ip)...")
+        }
+    }
+
+    fun syncTagProfileNow() {
+        if (_uiState.value.isDecoyMode) return
+        val prof = tagHubState.value.profile
+        val handle = prof.tagHandle.ifBlank { PrivacyLockStore.getCachedTagHandle(ctx) }
+        if (handle.isBlank()) {
+            showStatusMessage("Claim a @tag first")
+            return
+        }
+        saveTagProfile(
+            handle = handle,
+            displayName = prof.displayName.ifBlank { PrivacyLockStore.getCachedDisplayName(ctx) },
+            bio = prof.bio.ifBlank { PrivacyLockStore.getCachedBio(ctx) },
+            hideFromDirectory = prof.hideFromDirectory,
+            lowDataPref = prof.lowDataPref
+        )
     }
 
     fun saveTagProfile(
@@ -4936,15 +5031,39 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         tagManager.searchDirectoryAsync(query)
     }
 
-    fun startTagCall(targetTag: String, displayName: String = "") {
+    fun startTagCall(targetTag: String, displayName: String = "", lanIpHint: String = "") {
         if (_uiState.value.isDecoyMode) {
             showStatusMessage("Claim a @tag first to place a call")
+            return
+        }
+        val cleanIpHint = lanIpHint.trim()
+        if (QrCodeHelper.isPrivateLanIpv4(targetTag.trim())) {
+            startOfflineLanCall(targetTag.trim(), "", displayName.ifBlank { "Nearby ${targetTag.trim()}" })
             return
         }
         val clean = QrCodeHelper.normalizeTag(targetTag)
         if (!QrCodeHelper.isValidTag(clean)) {
             showStatusMessage("Enter a valid @tag handle (3–24 letters, numbers, _)")
             return
+        }
+        val nearbyPeer = offlineLanEngine.findPeerByTag(clean)
+        val offlineNow = !_uiState.value.networkOnline ||
+            !IPDialRemoteConfigManager.hasRawNetworkTransport(ctx) ||
+            tagHubState.value.serverNeedsUpdate
+        if (offlineNow) {
+            val targetIp = when {
+                QrCodeHelper.isPrivateLanIpv4(cleanIpHint) -> cleanIpHint
+                nearbyPeer != null -> nearbyPeer.ipAddress
+                else -> ""
+            }
+            if (targetIp.isNotEmpty()) {
+                startOfflineLanCall(
+                    ipAddress = targetIp,
+                    peerTag = clean,
+                    displayName = displayName.ifBlank { nearbyPeer?.label ?: "@$clean" }
+                )
+                return
+            }
         }
         if (PrivacyLockStore.getCachedTagHandle(ctx).isEmpty()) {
             showStatusMessage("Claim your @tag first to call @$clean")
@@ -4955,17 +5074,41 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         tagManager.startOutgoingTagCall(clean, displayName)
     }
 
-    fun acceptIncomingTagCall(call: IncomingTagCall? = incomingTagCall.value) {
+    fun startOfflineLanCall(ipAddress: String, peerTag: String = "", displayName: String = "") {
+        if (_uiState.value.isDecoyMode) {
+            showStatusMessage("Unavailable right now")
+            return
+        }
+        val cleanIp = ipAddress.trim()
+        if (!QrCodeHelper.isPrivateLanIpv4(cleanIp)) {
+            showStatusMessage("Enter a valid local Wi-Fi or Hotspot IP (e.g. 192.168.x.x)")
+            return
+        }
+        _uiState.update { it.copy(showQrScanner = false, showTagHubSheet = false) }
+        offlineLanEngine.callPeer(cleanIp, peerTag, displayName)
+    }
+
+    fun acceptIncomingTagCall(call: IncomingTagCall? = incomingLanCall.value ?: incomingTagCall.value) {
         try { IPDialSoundManager.stopAll() } catch (_: Throwable) {}
         IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+        val lanInv = incomingLanCall.value
+        if (lanInv != null && (call == null || call.callId == lanInv.callId || call.callId.startsWith("lan_"))) {
+            offlineLanEngine.acceptIncoming()
+            return
+        }
         if (call != null) {
             tagManager.acceptIncomingTagCall(call)
         }
     }
 
-    fun rejectIncomingTagCall(call: IncomingTagCall? = incomingTagCall.value) {
+    fun rejectIncomingTagCall(call: IncomingTagCall? = incomingLanCall.value ?: incomingTagCall.value) {
         try { IPDialSoundManager.stopAll() } catch (_: Throwable) {}
         IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
+        val lanInv = incomingLanCall.value
+        if (lanInv != null && (call == null || call.callId == lanInv.callId || call.callId.startsWith("lan_"))) {
+            offlineLanEngine.rejectIncoming()
+            return
+        }
         if (call != null) {
             tagManager.rejectIncomingTagCall(call)
         }
@@ -4981,6 +5124,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val cleanId = callId.trim()
         val cleanTag = QrCodeHelper.normalizeTag(callerTag)
         if (cleanId.isEmpty() || cleanTag.isEmpty()) return
+        val lanInv = incomingLanCall.value?.takeIf { it.callId == cleanId }
+        if (lanInv != null || cleanId.startsWith("lan_")) {
+            when (action.uppercase(Locale.US)) {
+                "ANSWER" -> acceptIncomingTagCall(lanInv)
+                "REJECT" -> rejectIncomingTagCall(lanInv)
+            }
+            return
+        }
         val invite = incomingTagCall.value?.takeIf { it.callId == cleanId } ?: IncomingTagCall(
             callId = cleanId,
             callerTag = cleanTag,
@@ -5000,23 +5151,39 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun endActiveTagCall() {
-        tagManager.endActiveTagCall()
+        if (activeLanCall.value.active) {
+            offlineLanEngine.endCall(notifyPeer = true)
+        } else {
+            tagManager.endActiveTagCall()
+        }
         IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)
         updateOngoingCallNotification()
     }
 
     fun toggleTagCallMute() {
-        tagManager.toggleTagCallMute()
+        if (activeLanCall.value.active) {
+            offlineLanEngine.toggleMute()
+        } else {
+            tagManager.toggleTagCallMute()
+        }
         updateOngoingCallNotification()
     }
 
     fun toggleTagCallSpeaker() {
-        tagManager.toggleTagCallSpeaker()
+        if (activeLanCall.value.active) {
+            offlineLanEngine.toggleSpeaker()
+        } else {
+            tagManager.toggleTagCallSpeaker()
+        }
         updateOngoingCallNotification()
     }
 
     fun toggleTagCallLowData() {
-        tagManager.toggleTagCallLowData()
+        if (activeLanCall.value.active) {
+            offlineLanEngine.toggleLowData()
+        } else {
+            tagManager.toggleTagCallLowData()
+        }
         updateOngoingCallNotification()
     }
 
@@ -5091,6 +5258,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun sendInCallChat(body: String) {
+        if (activeLanCall.value.active) {
+            offlineLanEngine.sendChat(body)
+            return
+        }
         val snap = _uiState.value
         val label = snap.myTagHandle.takeIf { it.isNotBlank() }?.let { "@$it" }
             ?: snap.sipUsername.takeIf { it.isNotBlank() }
@@ -5099,7 +5270,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setInCallChatVisible(visible: Boolean) {
-        tagManager.setInCallChatVisible(visible)
+        if (activeLanCall.value.active) {
+            offlineLanEngine.setChatVisible(visible)
+        } else {
+            tagManager.setInCallChatVisible(visible)
+        }
     }
 
     fun openVoiceNoteRecorder(targetTag: String, contextNote: String = "") {
@@ -5258,16 +5433,25 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showQrScanner = false) }
         when (parsed) {
             is QrCodeHelper.ParsedSalamLink.Tag -> {
-                if (PrivacyLockStore.getCachedTagHandle(ctx).isEmpty()) {
+                val hasLan = QrCodeHelper.isPrivateLanIpv4(parsed.lanIp)
+                val offlineNow = !_uiState.value.networkOnline ||
+                    !IPDialRemoteConfigManager.hasRawNetworkTransport(ctx) ||
+                    tagHubState.value.serverNeedsUpdate
+                if (offlineNow && hasLan) {
+                    startOfflineLanCall(parsed.lanIp, parsed.handle, "@${parsed.handle}")
+                } else if (PrivacyLockStore.getCachedTagHandle(ctx).isEmpty() && !hasLan) {
                     showStatusMessage("Detected @${parsed.handle} — claim your @tag first to call")
                     openTagHub(initialTab = 0)
                 } else {
-                    startTagCall(parsed.handle, "@${parsed.handle}")
+                    startTagCall(parsed.handle, "@${parsed.handle}", parsed.lanIp)
                 }
             }
             is QrCodeHelper.ParsedSalamLink.Room -> {
                 showStatusMessage("Room ${parsed.code} detected — enter PIN if required")
                 openTagHub(initialTab = 2, prefillRoomCode = parsed.code)
+            }
+            is QrCodeHelper.ParsedSalamLink.DirectLanIp -> {
+                startOfflineLanCall(parsed.ip, "", parsed.label.ifBlank { "Nearby ${parsed.ip}" })
             }
         }
     }
@@ -5317,6 +5501,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         tagCallPollJob?.cancel()
+        offlineLanEngine.release()
         tagManager.release()
         voiceNoteManager.release()
         IPDialCallNotificationManager.cancelIncomingTagCallNotification(ctx)

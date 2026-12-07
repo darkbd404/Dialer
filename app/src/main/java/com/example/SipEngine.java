@@ -285,6 +285,7 @@ public class SipEngine {
                 }
 
                 sipSocket = new DatagramSocket(0);
+                try { sipSocket.setTrafficClass(0xB8); } catch (Exception ignored) {} // DSCP EF QoS for SIP signaling
                 localSipPort = sipSocket.getLocalPort();
                 localIp = discoverLocalIp();
 
@@ -350,8 +351,11 @@ public class SipEngine {
                             }
                         }
 
-                        // Send lightweight NAT keepalive every 15s to keep carrier UDP pinhole open
-                        if (registered && (now - lastNatKeepAliveAtMs) >= 15000L) {
+                        // Send lightweight NAT keepalive every 10s on BD/cellular CGNAT (15s on WiFi)
+                        boolean aggressiveKeepAlive = SipHdAudioEngine.isCellularActive(context)
+                                || SipHdAudioEngine.MODE_BD_CARRIER.equals(IPDialToolsStore.getVoiceQualityMode(context));
+                        long keepAliveIntervalMs = aggressiveKeepAlive ? 10000L : 15000L;
+                        if (registered && (now - lastNatKeepAliveAtMs) >= keepAliveIntervalMs) {
                             sendNatKeepAlive();
                         }
 
@@ -766,15 +770,18 @@ public class SipEngine {
         inviteCseq = cseq;
         inviteBranch = "z9hG4bK" + token(12);
 
+        boolean preferPcma = shouldPreferPcmaForBd();
+        String offerCodecs = preferPcma ? "8 0 101" : "0 8 101";
         String sdp =
             "v=0\r\n" +
             "o=SalamSIP 0 0 IN IP4 " + localIp + "\r\n" +
             "s=Salam SIP HD Voice\r\n" +
             "c=IN IP4 " + localIp + "\r\n" +
             "t=0 0\r\n" +
-            "m=audio " + localRtpPort + " RTP/AVP 0 8 101\r\n" +
-            "a=rtpmap:0 PCMU/8000\r\n" +
-            "a=rtpmap:8 PCMA/8000\r\n" +
+            "m=audio " + localRtpPort + " RTP/AVP " + offerCodecs + "\r\n" +
+            (preferPcma
+                ? "a=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\n"
+                : "a=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\n") +
             "a=rtpmap:101 telephone-event/8000\r\n" +
             "a=fmtp:101 0-16\r\n" +
             "a=ptime:20\r\n" +
@@ -821,8 +828,8 @@ public class SipEngine {
                     localRtpPort = chooseRtpPort();
                     parseRemoteSdp(incomingCallMsg);
 
-                    String codecOrder = (negotiatedPayloadType == SipHdAudioEngine.PT_PCMA)
-                            ? "8 0 101" : "0 8 101";
+                    boolean usePcmaFirst = (negotiatedPayloadType == SipHdAudioEngine.PT_PCMA);
+                    String codecOrder = usePcmaFirst ? "8 0 101" : "0 8 101";
                     String sdp =
                         "v=0\r\n" +
                         "o=SalamSIP 0 0 IN IP4 " + localIp + "\r\n" +
@@ -830,8 +837,9 @@ public class SipEngine {
                         "c=IN IP4 " + localIp + "\r\n" +
                         "t=0 0\r\n" +
                         "m=audio " + localRtpPort + " RTP/AVP " + codecOrder + "\r\n" +
-                        "a=rtpmap:0 PCMU/8000\r\n" +
-                        "a=rtpmap:8 PCMA/8000\r\n" +
+                        (usePcmaFirst
+                            ? "a=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\n"
+                            : "a=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\n") +
                         "a=rtpmap:101 telephone-event/8000\r\n" +
                         "a=fmtp:101 0-16\r\n" +
                         "a=ptime:20\r\n" +
@@ -1962,14 +1970,28 @@ public class SipEngine {
             if (m.find()) {
                 remoteRtpPort = Integer.parseInt(m.group(1));
                 String[] pts = m.group(2).trim().split("\\s+");
+                boolean preferPcma = shouldPreferPcmaForBd();
+                boolean hasPcma = false;
+                boolean hasPcmu = false;
+                int firstSupported = -1;
                 for (String ptStr : pts) {
                     try {
                         int pt = Integer.parseInt(ptStr.trim());
-                        if (pt == SipHdAudioEngine.PT_PCMU || pt == SipHdAudioEngine.PT_PCMA) {
-                            negotiatedPayloadType = pt;
-                            break;
+                        if (pt == SipHdAudioEngine.PT_PCMA) {
+                            hasPcma = true;
+                            if (firstSupported < 0) firstSupported = pt;
+                        } else if (pt == SipHdAudioEngine.PT_PCMU) {
+                            hasPcmu = true;
+                            if (firstSupported < 0) firstSupported = pt;
                         }
                     } catch (NumberFormatException ignored) {}
+                }
+                if (preferPcma && hasPcma) {
+                    negotiatedPayloadType = SipHdAudioEngine.PT_PCMA;
+                } else if (firstSupported >= 0) {
+                    negotiatedPayloadType = firstSupported;
+                } else if (hasPcmu) {
+                    negotiatedPayloadType = SipHdAudioEngine.PT_PCMU;
                 }
             } else {
                 Matcher mPort = Pattern.compile("(?m)^m=audio (\\d+)").matcher(sdp);
@@ -1993,6 +2015,16 @@ public class SipEngine {
         }
     }
 
+    private boolean shouldPreferPcmaForBd() {
+        try {
+            String mode = IPDialToolsStore.getVoiceQualityMode(context);
+            if (SipHdAudioEngine.MODE_BD_CARRIER.equals(mode)) return true;
+            return SipHdAudioEngine.isBangladeshiSimActive(context);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     /**
      * Called when Android switches between WiFi and Mobile Data mid-call.
      * Adapts jitter buffer target immediately and sends NAT hole-punch packets without dropping voice.
@@ -2001,10 +2033,11 @@ public class SipEngine {
         try {
             localIp = discoverLocalIp();
             boolean cellular = SipHdAudioEngine.isCellularActive(context);
+            boolean bdCarrier = SipHdAudioEngine.isBangladeshiSimActive(context);
             String mode = IPDialToolsStore.getVoiceQualityMode(context);
             SipHdAudioEngine.AdaptiveJitterBuffer jb = activeJitterBuffer;
             if (jb != null) {
-                jb.updateNetworkHint(mode, cellular);
+                jb.updateNetworkHint(mode, cellular, bdCarrier);
             }
             DatagramSocket sock = rtpSocket;
             InetAddress targetAddr = latchedRemoteRtpAddr;
@@ -2033,7 +2066,8 @@ public class SipEngine {
         if (jb != null) {
             jb.updateNetworkHint(
                     IPDialToolsStore.getVoiceQualityMode(context),
-                    SipHdAudioEngine.isCellularActive(context)
+                    SipHdAudioEngine.isCellularActive(context),
+                    SipHdAudioEngine.isBangladeshiSimActive(context)
             );
         }
     }
@@ -2240,9 +2274,10 @@ public class SipEngine {
 
             final int txSsrc = 0x10000000 | random.nextInt(0x6FFFFFFF);
             final boolean startCellular = SipHdAudioEngine.isCellularActive(context);
+            final boolean startBdCarrier = SipHdAudioEngine.isBangladeshiSimActive(context);
             final String qMode = IPDialToolsStore.getVoiceQualityMode(context);
             final SipHdAudioEngine.AdaptiveJitterBuffer jitterBuffer =
-                    new SipHdAudioEngine.AdaptiveJitterBuffer(160, 8000, qMode, startCellular);
+                    new SipHdAudioEngine.AdaptiveJitterBuffer(160, 8000, qMode, startCellular, startBdCarrier);
             activeJitterBuffer = jitterBuffer;
 
             // Immediate 2-packet NAT hole punch so carrier symmetric RTP returns audio right away
@@ -2405,11 +2440,13 @@ public class SipEngine {
                     byte[] packet = new byte[2048];
                     SipHdAudioEngine.RtpPacketView view = new SipHdAudioEngine.RtpPacketView();
                     int latchedCount = 0;
+                    int rxTimeoutStreak = 0;
 
                     while (inCall && rtpSocket != null && !rtpSocket.isClosed()) {
                         try {
                             DatagramPacket p = new DatagramPacket(packet, packet.length);
                             rtpSocket.receive(p);
+                            rxTimeoutStreak = 0;
 
                             if (!SipHdAudioEngine.parseRtpPacket(packet, p.getLength(), view)) {
                                 continue;
@@ -2460,7 +2497,29 @@ public class SipEngine {
 
                             jitterBuffer.offer(view.seq, view.timestamp, view.ssrc, view.marker, decoded);
                         } catch (java.net.SocketTimeoutException e) {
-                            // Expected during quiet gaps / brief network hiccups — RTP-PLAY handles PLC smoothly
+                            // Expected during quiet gaps / brief network hiccups — RTP-PLAY handles PLC smoothly.
+                            // After ~3.5s without RX packets (e.g., BD 3G/4G tower handover CGNAT reset), re-punch NAT pinhole.
+                            rxTimeoutStreak++;
+                            if (rxTimeoutStreak >= 14 && inCall && rtpSocket != null && !rtpSocket.isClosed()) {
+                                rxTimeoutStreak = 0;
+                                try {
+                                    InetAddress destAddr = latchedRemoteRtpAddr != null ? latchedRemoteRtpAddr : initialRemote;
+                                    int destPort = latchedRemoteRtpPort > 0 ? latchedRemoteRtpPort : initialRport;
+                                    if (destAddr != null && destPort > 0) {
+                                        byte sil = SipHdAudioEngine.silenceByteForPt(negotiatedPayloadType);
+                                        byte[] repunch = new byte[172];
+                                        repunch[0] = (byte) 0x80;
+                                        repunch[1] = (byte) (negotiatedPayloadType & 0x7F);
+                                        repunch[8] = (byte) ((txSsrc >> 24) & 0xFF);
+                                        repunch[9] = (byte) ((txSsrc >> 16) & 0xFF);
+                                        repunch[10] = (byte) ((txSsrc >> 8) & 0xFF);
+                                        repunch[11] = (byte) (txSsrc & 0xFF);
+                                        java.util.Arrays.fill(repunch, 12, repunch.length, sil);
+                                        rtpSocket.send(new DatagramPacket(repunch, repunch.length, destAddr, destPort));
+                                        rtpSocket.send(new DatagramPacket(repunch, repunch.length, destAddr, destPort));
+                                    }
+                                } catch (Exception ignored) {}
+                            }
                         } catch (java.net.SocketException se) {
                             if (!inCall || rtpSocket == null || rtpSocket.isClosed()) break;
                             try { Thread.sleep(20L); } catch (InterruptedException ignored) { break; }

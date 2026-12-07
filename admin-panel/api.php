@@ -83,6 +83,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         readfile($fullPath);
         exit;
     }
+    if (!empty($_GET['ping'])) {
+        json_response(['ok' => true, 'pong' => true, 'domain' => 'salam864.shop', 'ts' => time()]);
+    }
+    $getTag = strtolower(trim((string)($_GET['tag'] ?? '')));
+    $getRoom = strtoupper(trim((string)($_GET['room'] ?? '')));
+    if ($getTag !== '' || $getRoom !== '') {
+        $lanHint = trim((string)($_GET['lan'] ?? ''));
+        if ($lanHint !== '' && !filter_var($lanHint, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $lanHint = '';
+        }
+        $cleanT = preg_replace('/[^a-z0-9_]/', '', ltrim((string)preg_replace('/@salam864\.shop$/i', '', $getTag), '@'));
+        $cleanR = preg_replace('/[^A-Z0-9]/', '', $getRoom);
+        $deepLink = $cleanT !== ''
+            ? ('salamcaller://tag/' . $cleanT . ($lanHint !== '' ? ('?lan=' . rawurlencode($lanHint)) : ''))
+            : ('salamcaller://room/' . $cleanR);
+        $titleText = $cleanT !== '' ? ('Call @' . $cleanT . '@salam864.shop') : ('Join Room ' . $cleanR);
+        header('Content-Type: text/html; charset=utf-8');
+        header('X-Content-Type-Options: nosniff');
+        $escTitle = htmlspecialchars($titleText, ENT_QUOTES, 'UTF-8');
+        $escLink = htmlspecialchars($deepLink, ENT_QUOTES, 'UTF-8');
+        echo '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            . '<title>' . $escTitle . ' - Salam Caller</title>'
+            . '<style>body{font-family:system-ui,-apple-system,sans-serif;background:#0a1929;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px}'
+            . '.card{background:#12263a;border:1px solid rgba(255,255,255,.12);border-radius:24px;padding:28px;max-width:380px;width:100%;text-align:center}'
+            . '.btn{display:inline-block;margin-top:18px;background:#00c853;color:#052212;font-weight:700;padding:14px 26px;border-radius:999px;text-decoration:none}</style></head>'
+            . '<body><div class="card"><h2>Salam Caller</h2><p>' . $escTitle . '</p>'
+            . '<p style="opacity:.75;font-size:14px">Private numberless HD voice calling on salam864.shop</p>'
+            . '<a class="btn" href="' . $escLink . '">Open in Salam Caller</a></div></body></html>';
+        exit;
+    }
     json_response(['ok' => false, 'error' => 'Method not allowed'], 405);
 }
 
@@ -102,7 +132,7 @@ if (empty($input)) {
     $input = $_POST;
 }
 
-$action = trim((string)($input['action'] ?? ''));
+$action = trim((string)($input['action'] ?? ($_GET['action'] ?? '')));
 $deviceId = preg_replace('/[^a-zA-Z0-9._:-]/', '', trim((string)($input['device_id'] ?? '')));
 if ($deviceId === '' || strlen($deviceId) > 120) {
     json_response(['ok' => false, 'error' => 'Valid device_id is required'], 400);
@@ -1850,7 +1880,8 @@ $tagActions = [
 ];
 
 if (in_array($action, $tagActions, true)) {
-    $devStmt = $pdo->prepare('SELECT device_id, is_blocked, sip_username, account_name FROM devices WHERE device_id = ? LIMIT 1');
+    try {
+    $devStmt = $pdo->prepare('SELECT device_id, is_blocked, sip_username FROM devices WHERE device_id = ? LIMIT 1');
     $devStmt->execute([$deviceId]);
     $devRow = $devStmt->fetch();
     if (!$devRow) {
@@ -2005,9 +2036,13 @@ if (in_array($action, $tagActions, true)) {
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_tra_code ON tag_room_audio(room_code, seq)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_tvn_rcpt ON tag_voice_notes(recipient_tag, created_at)');
 
+    $salamDomain = 'salam864.shop';
     $cleanTag = static function (string $raw): string {
         $t = strtolower(trim($raw));
         $t = ltrim($t, '@');
+        if (strpos($t, '@') !== false) {
+            $t = explode('@', $t, 2)[0];
+        }
         $t = (string)preg_replace('/[^a-z0-9_]/', '', $t);
         return substr($t, 0, 24);
     };
@@ -2077,7 +2112,9 @@ if (in_array($action, $tagActions, true)) {
                 'bio' => (string)$prof['bio'],
                 'hide_from_directory' => (int)$prof['hide_from_directory'] === 1,
                 'low_data_pref' => (int)$prof['low_data_pref'] === 1,
-                'invite_uri' => 'salamcaller://tag/' . (string)$prof['tag_handle'],
+                'domain' => $salamDomain,
+                'full_tag' => '@' . (string)$prof['tag_handle'] . '@' . $salamDomain,
+                'invite_uri' => 'https://' . $salamDomain . '/tag/' . (string)$prof['tag_handle'],
             ] : null,
         ]);
     }
@@ -2121,7 +2158,9 @@ if (in_array($action, $tagActions, true)) {
                 'bio' => $bio,
                 'hide_from_directory' => $hideDir === 1,
                 'low_data_pref' => $lowDataPref === 1,
-                'invite_uri' => 'salamcaller://tag/' . $handle,
+                'domain' => $salamDomain,
+                'full_tag' => '@' . $handle . '@' . $salamDomain,
+                'invite_uri' => 'https://' . $salamDomain . '/tag/' . $handle,
             ],
         ]);
     }
@@ -2459,7 +2498,7 @@ if (in_array($action, $tagActions, true)) {
                 'is_host' => true,
                 'is_burnable' => $isBurnable === 1,
                 'has_pin' => $pinHash !== '',
-                'invite_uri' => 'salamcaller://room/' . $code,
+                'invite_uri' => 'https://' . $salamDomain . '/room/' . $code,
             ],
         ]);
     }
@@ -2501,7 +2540,7 @@ if (in_array($action, $tagActions, true)) {
                 'is_host' => (string)$room['host_device_id'] === $deviceId,
                 'is_burnable' => (int)$room['is_burnable'] === 1,
                 'has_pin' => $pinHash !== '',
-                'invite_uri' => 'salamcaller://room/' . $code,
+                'invite_uri' => 'https://' . $salamDomain . '/room/' . $code,
             ],
         ]);
     }
@@ -2870,6 +2909,10 @@ if (in_array($action, $tagActions, true)) {
                 ->execute([$deviceId, $targetTag, $tDev, $now]);
         }
         json_response(['ok' => true, 'reported' => true, 'blocked' => $alsoBlock]);
+    }
+    } catch (Throwable $tagEx) {
+        error_log('[SalamCaller tag API] ' . $tagEx->getMessage());
+        json_response(['ok' => false, 'error' => 'Server error while processing @tag request. Please retry.'], 500);
     }
 }
 

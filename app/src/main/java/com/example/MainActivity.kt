@@ -375,11 +375,17 @@ class MainActivity : ComponentActivity() {
 
             val incomingTag by viewModel.incomingTagCall.collectAsStateWithLifecycle()
             val activeTag by viewModel.activeTagCall.collectAsStateWithLifecycle()
+            val incomingLan by viewModel.incomingLanCall.collectAsStateWithLifecycle()
+            val activeLan by viewModel.activeLanCall.collectAsStateWithLifecycle()
             val activeRoom by viewModel.activeVoiceRoom.collectAsStateWithLifecycle()
-            val shouldWakeLockScreen = state.callScreenMode == CallScreenMode.INCOMING_SIP || incomingTag != null
+            val shouldWakeLockScreen = state.callScreenMode == CallScreenMode.INCOMING_SIP ||
+                incomingTag != null ||
+                incomingLan != null
             val shouldKeepScreenOn = state.callScreenMode != CallScreenMode.NONE ||
                 incomingTag != null ||
+                incomingLan != null ||
                 activeTag.active ||
+                activeLan.active ||
                 activeRoom.active
 
             LaunchedEffect(shouldWakeLockScreen, shouldKeepScreenOn) {
@@ -595,6 +601,11 @@ class MainActivity : ComponentActivity() {
             }
         } else if (data != null && "salamcaller".equals(data.scheme, ignoreCase = true)) {
             viewModel.handleSalamQrOrLink(data.toString())
+        } else if (data != null &&
+            ("https".equals(data.scheme, ignoreCase = true) || "http".equals(data.scheme, ignoreCase = true)) &&
+            QrCodeHelper.TAG_DOMAIN.equals(data.host, ignoreCase = true)
+        ) {
+            viewModel.handleSalamQrOrLink(data.toString())
         }
         val tagCallAction = intent.getStringExtra("tag_call_action")
         if (!tagCallAction.isNullOrBlank()) {
@@ -624,14 +635,14 @@ class MainActivity : ComponentActivity() {
             }
             "HANGUP".equals(actionExtra, ignoreCase = true) -> {
                 when {
-                    viewModel.activeTagCall.value.active -> viewModel.endActiveTagCall()
+                    viewModel.activeLanCall.value.active || viewModel.activeTagCall.value.active -> viewModel.endActiveTagCall()
                     viewModel.activeVoiceRoom.value.active -> viewModel.leaveOrBurnVoiceRoom(burn = false)
                     else -> viewModel.hangupSipCall()
                 }
             }
             "TOGGLE_MUTE".equals(actionExtra, ignoreCase = true) -> {
                 when {
-                    viewModel.activeTagCall.value.active -> viewModel.toggleTagCallMute()
+                    viewModel.activeLanCall.value.active || viewModel.activeTagCall.value.active -> viewModel.toggleTagCallMute()
                     viewModel.activeVoiceRoom.value.active -> viewModel.toggleRoomMute()
                     else -> {
                         viewModel.toggleMute()
@@ -682,6 +693,12 @@ private fun SalamCallerApp(
     val activeVoiceRoom by viewModel.activeVoiceRoom.collectAsStateWithLifecycle()
     val inCallChatMessages by viewModel.inCallChatMessages.collectAsStateWithLifecycle()
     val inCallChatUnread by viewModel.inCallChatUnread.collectAsStateWithLifecycle()
+    val lanLocalIp by viewModel.lanLocalIp.collectAsStateWithLifecycle()
+    val nearbyLanPeers by viewModel.nearbyLanPeers.collectAsStateWithLifecycle()
+    val incomingLanCall by viewModel.incomingLanCall.collectAsStateWithLifecycle()
+    val activeLanCall by viewModel.activeLanCall.collectAsStateWithLifecycle()
+    val lanChatMessages by viewModel.lanChatMessages.collectAsStateWithLifecycle()
+    val lanChatUnread by viewModel.lanChatUnread.collectAsStateWithLifecycle()
     val voiceNotePlayback by viewModel.voiceNotePlaybackState.collectAsStateWithLifecycle()
 
     // In Decoy Mode present a clean, believable empty session with no giveaway banner
@@ -749,8 +766,9 @@ private fun SalamCallerApp(
     val isCallOrMediaOverlayActive = state.callScreenMode != CallScreenMode.NONE ||
         mediaState.active ||
         activeTagCall.active ||
+        activeLanCall.active ||
         activeVoiceRoom.active ||
-        (incomingTagCall != null && !state.isDecoyMode) ||
+        ((incomingTagCall != null || incomingLanCall != null) && !state.isDecoyMode) ||
         state.isAppLocked ||
         state.showTagHubSheet ||
         state.showPrivacySheet ||
@@ -1295,7 +1313,7 @@ private fun SalamCallerApp(
                 onSaveProfile = viewModel::saveTagProfile,
                 onToggleLowData = viewModel::setLowDataMode,
                 onSearchDirectory = viewModel::searchTagDirectory,
-                onCallTag = viewModel::startTagCall,
+                onCallTag = { tag, display -> viewModel.startTagCall(tag, display) },
                 onOpenQrScanner = {
                     onRunWithCameraPermission { viewModel.openQrScanner() }
                 },
@@ -1308,7 +1326,12 @@ private fun SalamCallerApp(
                 onReportTag = viewModel::openReportTagDialog,
                 onOpenPrivacyLock = viewModel::openPrivacySheet,
                 onShowMessage = { msg -> viewModel.showStatusMessage(msg) },
-                onDismiss = viewModel::closeTagHub
+                onDismiss = viewModel::closeTagHub,
+                localLanIp = if (state.isDecoyMode) "" else lanLocalIp,
+                nearbyPeers = if (state.isDecoyMode) emptyList() else nearbyLanPeers,
+                onRefreshNearby = viewModel::refreshNearbyLanPeers,
+                onCallOfflineLan = viewModel::startOfflineLanCall,
+                onSyncTagNow = viewModel::syncTagProfileNow
             )
         }
 
@@ -1364,31 +1387,46 @@ private fun SalamCallerApp(
             )
         }
 
-        if (activeTagCall.active) {
+        val displayedActiveCall = if (activeLanCall.active) activeLanCall else activeTagCall
+        val displayedChatMessages = if (activeLanCall.active) lanChatMessages else inCallChatMessages
+        val displayedChatUnread = if (activeLanCall.active) lanChatUnread else inCallChatUnread
+        if (displayedActiveCall.active) {
             BackHandler { /* block accidental back exit during active call */ }
             ActiveTagCallOverlay(
-                call = activeTagCall,
-                chatMessages = inCallChatMessages,
-                unreadChatCount = inCallChatUnread,
+                call = displayedActiveCall,
+                chatMessages = displayedChatMessages,
+                unreadChatCount = displayedChatUnread,
                 onToggleMute = viewModel::toggleTagCallMute,
                 onToggleSpeaker = viewModel::toggleTagCallSpeaker,
                 onToggleLowData = viewModel::toggleTagCallLowData,
                 onSendChat = viewModel::sendInCallChat,
                 onChatVisibilityChanged = viewModel::setInCallChatVisible,
                 onOpenVoiceNote = {
-                    viewModel.openVoiceNoteRecorder(activeTagCall.peerTag, contextNote = "Sent during @tag call")
+                    if (activeLanCall.active) {
+                        viewModel.showStatusMessage("Voice notes require online connection; use live in-call chat offline")
+                    } else {
+                        viewModel.openVoiceNoteRecorder(displayedActiveCall.peerTag, contextNote = "Sent during @tag call")
+                    }
                 },
                 onBlockPeer = {
-                    val peer = activeTagCall.peerTag
+                    val peer = displayedActiveCall.peerTag
                     viewModel.endActiveTagCall()
-                    viewModel.blockTagUser(peer)
+                    if (peer.isNotBlank() && !QrCodeHelper.isPrivateLanIpv4(peer)) {
+                        viewModel.blockTagUser(peer)
+                    }
                 },
-                onReportPeer = { viewModel.openReportTagDialog(activeTagCall.peerTag) },
+                onReportPeer = {
+                    if (activeLanCall.active) {
+                        viewModel.showStatusMessage("Reporting requires online connection")
+                    } else {
+                        viewModel.openReportTagDialog(displayedActiveCall.peerTag)
+                    }
+                },
                 onEndCall = viewModel::endActiveTagCall
             )
         }
 
-        val ringingTag = incomingTagCall
+        val ringingTag = incomingLanCall ?: incomingTagCall
         if (ringingTag != null && !state.isDecoyMode) {
             BackHandler { /* require Answer or Decline on ringing call */ }
             IncomingTagCallOverlay(
@@ -1397,11 +1435,15 @@ private fun SalamCallerApp(
                 onDecline = { viewModel.rejectIncomingTagCall(ringingTag) },
                 onDeclineWithVoiceNote = {
                     viewModel.rejectIncomingTagCall(ringingTag)
-                    viewModel.openVoiceNoteRecorder(ringingTag.callerTag, contextNote = "Reply to missed call")
+                    if (!ringingTag.callId.startsWith("lan_")) {
+                        viewModel.openVoiceNoteRecorder(ringingTag.callerTag, contextNote = "Reply to missed call")
+                    }
                 },
                 onBlockCaller = {
                     viewModel.rejectIncomingTagCall(ringingTag)
-                    viewModel.blockTagUser(ringingTag.callerTag)
+                    if (ringingTag.callerTag.isNotBlank() && !QrCodeHelper.isPrivateLanIpv4(ringingTag.callerTag)) {
+                        viewModel.blockTagUser(ringingTag.callerTag)
+                    }
                 }
             )
         }
@@ -1477,7 +1519,7 @@ private fun SalamCallerApp(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = 12.dp, start = 20.dp, end = 20.dp)
+                .padding(top = 62.dp, start = 20.dp, end = 20.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),

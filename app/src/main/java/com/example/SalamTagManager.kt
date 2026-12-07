@@ -19,6 +19,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -26,6 +30,7 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -136,7 +141,9 @@ data class TagHubState(
     val unreadVoiceNotesCount: Int = 0,
     val isLoadingNotes: Boolean = false,
     val blockedTags: List<String> = emptyList(),
-    val serverNeedsUpdate: Boolean = false
+    val serverNeedsUpdate: Boolean = false,
+    val pendingSync: Boolean = false,
+    val lastSyncError: String = ""
 )
 
 /**
@@ -158,7 +165,8 @@ class SalamTagManager(context: Context) {
                 inviteUri = PrivacyLockStore.getCachedTagHandle(appContext)
                     .takeIf { it.isNotBlank() }?.let { QrCodeHelper.tagInviteUri(it) }.orEmpty()
             ),
-            blockedTags = PrivacyLockStore.getLocalBlockedTags(appContext).sorted()
+            blockedTags = PrivacyLockStore.getLocalBlockedTags(appContext).sorted(),
+            pendingSync = PrivacyLockStore.isTagPendingSync(appContext)
         )
     )
     val hubState: StateFlow<TagHubState> = _hubState.asStateFlow()
@@ -197,56 +205,69 @@ class SalamTagManager(context: Context) {
     private val deviceId: String
         get() = IPDialFeatureStore.getDeviceId(appContext).trim().ifEmpty { "android_unknown" }
 
-    // -------------------- HTTP JSON Helper --------------------
+    // -------------------- HTTP JSON Helper (OkHttp) --------------------
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private fun postApi(action: String, fields: JSONObject.() -> Unit = {}): JSONObject? {
-        var conn: HttpURLConnection? = null
         return try {
             val payload = JSONObject().apply {
                 put("action", action)
                 put("device_id", deviceId)
                 fields()
             }
-            val url = URL(IPDialRemoteConfigManager.API_URL)
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 7000
-                readTimeout = 8000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "SalamCaller/4.1 Android")
-            }
-            val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
-            conn.setFixedLengthStreamingMode(bodyBytes.size)
-            val os: OutputStream = conn.outputStream
-            os.write(bodyBytes)
-            os.flush()
-            os.close()
-
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            if (stream == null) return null
-            val sb = StringBuilder()
-            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { br ->
-                var line = br.readLine()
-                while (line != null) {
-                    sb.append(line)
-                    line = br.readLine()
+            val reqUrl = IPDialRemoteConfigManager.API_URL + "?action=" + action
+            val req = Request.Builder()
+                .url(reqUrl)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val code = resp.code
+                val text = resp.body?.string()?.trim().orEmpty()
+                if (code in 200..299 || text.startsWith("{")) {
+                    IPDialRemoteConfigManager.markVerifiedOnline()
+                }
+                if (text.startsWith("{")) {
+                    val obj = JSONObject(text)
+                    obj.put("_http_code", code)
+                    val err = obj.optString("error", "")
+                    if (err.equals("Unknown action", ignoreCase = true)) {
+                        _hubState.update { it.copy(serverNeedsUpdate = true) }
+                    }
+                    obj
+                } else {
+                    if (code >= 500 || code == 400 || code == 404) {
+                        _hubState.update { it.copy(serverNeedsUpdate = true) }
+                    }
+                    JSONObject().apply {
+                        put("ok", false)
+                        put("_http_code", code)
+                        put("_non_json", true)
+                        put(
+                            "error",
+                            when {
+                                code == 500 -> "Server HTTP 500 — please upload the latest api.php to salam864.shop."
+                                code == 403 -> "Server firewall returned HTTP 403 on salam864.shop."
+                                code == 404 -> "API endpoint not found (HTTP 404) on salam864.shop."
+                                code in 400..499 -> "Server rejected request (HTTP $code)."
+                                else -> "Server returned unexpected response (HTTP $code)."
+                            }
+                        )
+                    }
                 }
             }
-            val text = sb.toString().trim()
-            if (!text.startsWith("{")) return null
-            val obj = JSONObject(text)
-            val err = obj.optString("error", "")
-            if (err.equals("Unknown action", ignoreCase = true)) {
-                _hubState.update { it.copy(serverNeedsUpdate = true) }
-            }
-            obj
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             null
-        } finally {
-            try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
 
@@ -254,7 +275,7 @@ class SalamTagManager(context: Context) {
         if (resp == null) return fallback
         val err = resp.optString("error", "").trim()
         if (err.equals("Unknown action", ignoreCase = true)) {
-            return "Upload updated admin-panel/api.php to cPanel to activate @Tag Calling & Rooms."
+            return "Upload updated api.php to salam864.shop to enable online @tag sync."
         }
         return err.ifEmpty { fallback }
     }
@@ -265,26 +286,57 @@ class SalamTagManager(context: Context) {
         _hubState.update { it.copy(isLoadingProfile = true) }
         Thread({
             try {
+                // If user claimed a @tag locally while offline or before uploading api.php, try auto-sync first
+                if (PrivacyLockStore.isTagPendingSync(appContext)) {
+                    val localHandle = PrivacyLockStore.getCachedTagHandle(appContext)
+                    if (QrCodeHelper.isValidTag(localHandle)) {
+                        val syncResp = postApi("tag_profile_set") {
+                            put("tag_handle", localHandle)
+                            put("display_name", PrivacyLockStore.getCachedDisplayName(appContext).ifEmpty { "@$localHandle" })
+                            put("bio", PrivacyLockStore.getCachedBio(appContext))
+                            put("hide_from_directory", PrivacyLockStore.getConfig(appContext).hideFromDirectory)
+                            put("low_data_pref", PrivacyLockStore.isLowDataMode(appContext))
+                        }
+                        if (syncResp != null && syncResp.optBoolean("ok", false)) {
+                            PrivacyLockStore.setTagPendingSync(appContext, false)
+                            _hubState.update { it.copy(pendingSync = false, serverNeedsUpdate = false, lastSyncError = "") }
+                        }
+                    }
+                }
+
                 val resp = postApi("tag_profile_get")
                 if (resp != null && resp.optBoolean("ok", false)) {
                     val p = resp.optJSONObject("profile")
                     if (p != null) {
+                        val th = QrCodeHelper.normalizeTag(p.optString("tag_handle", ""))
                         val info = TagProfileInfo(
-                            tagHandle = p.optString("tag_handle", ""),
+                            tagHandle = th,
                             displayName = p.optString("display_name", ""),
                             bio = p.optString("bio", ""),
                             hideFromDirectory = p.optBoolean("hide_from_directory", false),
                             lowDataPref = p.optBoolean("low_data_pref", PrivacyLockStore.isLowDataMode(appContext)),
-                            inviteUri = p.optString("invite_uri", "")
+                            inviteUri = QrCodeHelper.tagInviteUri(th)
                         )
                         PrivacyLockStore.saveCachedProfile(
                             appContext, info.tagHandle, info.displayName, info.bio, info.hideFromDirectory
                         )
-                        _hubState.update { it.copy(profile = info, isLoadingProfile = false, serverNeedsUpdate = false) }
+                        PrivacyLockStore.setTagPendingSync(appContext, false)
+                        _hubState.update {
+                            it.copy(
+                                profile = info,
+                                isLoadingProfile = false,
+                                serverNeedsUpdate = false,
+                                pendingSync = false,
+                                lastSyncError = ""
+                            )
+                        }
                         return@Thread
                     }
+                    _hubState.update { it.copy(isLoadingProfile = false, serverNeedsUpdate = false, lastSyncError = "") }
+                    return@Thread
                 }
-                _hubState.update { it.copy(isLoadingProfile = false) }
+                val errTxt = if (resp != null) extractError(resp, "") else ""
+                _hubState.update { it.copy(isLoadingProfile = false, lastSyncError = errTxt) }
             } catch (_: Throwable) {
                 _hubState.update { it.copy(isLoadingProfile = false) }
             }
@@ -304,40 +356,94 @@ class SalamTagManager(context: Context) {
             onDone(false, "@tag must be 3–24 chars, start with a letter, and use only a–z, 0–9, or _")
             return
         }
-        _hubState.update { it.copy(isSavingProfile = true) }
+        val cleanDisplay = displayName.trim().ifEmpty { "@$clean" }
+        val cleanBio = bio.trim()
+        _hubState.update { it.copy(isSavingProfile = true, lastSyncError = "") }
         Thread({
             try {
                 val resp = postApi("tag_profile_set") {
                     put("tag_handle", clean)
-                    put("display_name", displayName.trim().ifEmpty { "@$clean" })
-                    put("bio", bio.trim())
+                    put("display_name", cleanDisplay)
+                    put("bio", cleanBio)
                     put("hide_from_directory", hideFromDirectory)
                     put("low_data_pref", lowDataPref)
                 }
                 if (resp != null && resp.optBoolean("ok", false)) {
                     val p = resp.optJSONObject("profile")
+                    val finalHandle = QrCodeHelper.normalizeTag(p?.optString("tag_handle", clean) ?: clean)
                     val info = TagProfileInfo(
-                        tagHandle = p?.optString("tag_handle", clean) ?: clean,
-                        displayName = p?.optString("display_name", displayName) ?: displayName,
-                        bio = p?.optString("bio", bio) ?: bio,
+                        tagHandle = finalHandle,
+                        displayName = p?.optString("display_name", cleanDisplay) ?: cleanDisplay,
+                        bio = p?.optString("bio", cleanBio) ?: cleanBio,
                         hideFromDirectory = hideFromDirectory,
                         lowDataPref = lowDataPref,
-                        inviteUri = QrCodeHelper.tagInviteUri(clean)
+                        inviteUri = QrCodeHelper.tagInviteUri(finalHandle)
                     )
                     PrivacyLockStore.saveCachedProfile(appContext, info.tagHandle, info.displayName, info.bio, hideFromDirectory)
                     PrivacyLockStore.setLowDataMode(appContext, lowDataPref)
-                    _hubState.update { it.copy(profile = info, isSavingProfile = false, serverNeedsUpdate = false) }
-                    onDone(true, "Saved @${info.tagHandle}")
-                } else {
-                    // Persist privacy preference locally even if server is not yet uploaded
-                    PrivacyLockStore.setHideFromDirectory(appContext, hideFromDirectory)
-                    PrivacyLockStore.setLowDataMode(appContext, lowDataPref)
-                    _hubState.update { it.copy(isSavingProfile = false) }
-                    onDone(false, extractError(resp, "Could not save @tag. Check internet connection."))
+                    PrivacyLockStore.setTagPendingSync(appContext, false)
+                    _hubState.update {
+                        it.copy(
+                            profile = info,
+                            isSavingProfile = false,
+                            serverNeedsUpdate = false,
+                            pendingSync = false,
+                            lastSyncError = ""
+                        )
+                    }
+                    onDone(true, "Claimed ${QrCodeHelper.fullDomainTag(info.tagHandle)}")
+                    return@Thread
                 }
+
+                // Only block saving if server explicitly rejected due to taken/reserved/blocked/validation
+                val code = resp?.optString("code", "").orEmpty()
+                val httpCode = resp?.optInt("_http_code", 0) ?: 0
+                val isHardReject = code == "tag_taken" ||
+                    httpCode == 409 ||
+                    (httpCode == 403 && resp?.optBoolean("_non_json", false) == false)
+
+                if (isHardReject) {
+                    _hubState.update { it.copy(isSavingProfile = false) }
+                    onDone(false, extractError(resp, "@$clean is unavailable. Try another username."))
+                    return@Thread
+                }
+
+                // Server offline OR old api.php OR HTTP 500: save locally right away so QR & Offline Wi-Fi/Hotspot calling work immediately!
+                val localInfo = TagProfileInfo(
+                    tagHandle = clean,
+                    displayName = cleanDisplay,
+                    bio = cleanBio,
+                    hideFromDirectory = hideFromDirectory,
+                    lowDataPref = lowDataPref,
+                    inviteUri = QrCodeHelper.tagInviteUri(clean)
+                )
+                PrivacyLockStore.saveCachedProfile(appContext, clean, cleanDisplay, cleanBio, hideFromDirectory)
+                PrivacyLockStore.setLowDataMode(appContext, lowDataPref)
+                PrivacyLockStore.setTagPendingSync(appContext, true)
+
+                val reason = when {
+                    resp == null && !IPDialRemoteConfigManager.hasRawNetworkTransport(appContext) ->
+                        "Saved @${clean}@${QrCodeHelper.TAG_DOMAIN} for Offline Wi-Fi/Hotspot calling (will auto-sync when online)."
+                    resp == null ->
+                        "Saved locally for Offline calling. Could not reach ${QrCodeHelper.TAG_DOMAIN} — tap Sync later."
+                    resp.optString("error", "").equals("Unknown action", ignoreCase = true) || httpCode == 500 ->
+                        "Saved locally! Upload the updated api.php to ${QrCodeHelper.TAG_DOMAIN} for online calling."
+                    else ->
+                        "Saved locally (${extractError(resp, "pending server sync")})."
+                }
+                _hubState.update {
+                    it.copy(
+                        profile = localInfo,
+                        isSavingProfile = false,
+                        pendingSync = true,
+                        serverNeedsUpdate = (httpCode == 500 || resp?.optString("error", "").equals("Unknown action", ignoreCase = true)),
+                        lastSyncError = reason
+                    )
+                }
+                onDone(true, reason)
             } catch (_: Throwable) {
                 _hubState.update { it.copy(isSavingProfile = false) }
-                onDone(false, "Network error while saving @tag.")
+                onDone(false, "Unable to save @tag right now.")
             }
         }, "SC-TAG-SAVE").start()
     }
