@@ -102,7 +102,10 @@ data class SipAccountEntry(
     val balanceApiToken: String,
     val balance: String,
     val currency: String,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val outboundProxy: String = "",
+    val regularProxy: String = "",
+    val useIpv6Sdp: Boolean = false
 )
 
 data class DevAboutControls(
@@ -357,8 +360,17 @@ data class DialerUiState(
     val balanceApiTemplate: String = IPDialToolsStore.DEFAULT_BALANCE_API_TEMPLATE,
     val sipApiEnabled: Boolean = true,
     val sipApiAccessMode: String = "private_key",
+    val sipApiMaintenance: Boolean = false,
+    val sipApiMaintenanceMsg: String = "",
+    val sipApiShowUrl: Boolean = false,
+    val sipApiGlobalLimit: Int = 0,
+    val sipApiGlobalUsed: Int = 0,
     val sipApiAppKey: String = "",
     val userPersonalApiKey: String = "",
+    val noiseCancellationEnabled: Boolean = true,
+    val sipOutboundProxy: String = "",
+    val sipRegularProxy: String = "",
+    val sipUseIpv6Sdp: Boolean = false,
     val balanceHistory: List<BalanceTransactionItem> = emptyList(),
     val balanceHistoryTotalRecharged: Double = 0.0,
     val balanceHistoryTotalTransferred: Double = 0.0,
@@ -679,8 +691,17 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
                 sipApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(ctx),
                 sipApiAccessMode = IPDialToolsStore.getRemoteSipApiAccessMode(ctx),
+                sipApiMaintenance = IPDialToolsStore.isRemoteSipApiMaintenance(ctx),
+                sipApiMaintenanceMsg = IPDialToolsStore.getRemoteSipApiMaintenanceMsg(ctx),
+                sipApiShowUrl = IPDialToolsStore.isRemoteSipApiShowUrl(ctx),
+                sipApiGlobalLimit = IPDialToolsStore.getRemoteSipApiGlobalLimit(ctx),
+                sipApiGlobalUsed = IPDialToolsStore.getRemoteSipApiGlobalUsed(ctx),
                 sipApiAppKey = IPDialToolsStore.getRemoteSipApiAppKey(ctx),
                 userPersonalApiKey = IPDialToolsStore.getUserPersonalApiKey(ctx),
+                noiseCancellationEnabled = IPDialToolsStore.isNoiseCancellationEnabled(ctx),
+                sipOutboundProxy = IPDialFeatureStore.getSipOutboundProxy(ctx),
+                sipRegularProxy = IPDialFeatureStore.getSipRegularProxy(ctx),
+                sipUseIpv6Sdp = IPDialFeatureStore.isSipUseIpv6Sdp(ctx),
                 maintenanceImageUrl = IPDialToolsStore.getMaintenanceImageUrl(ctx),
                 updateImageUrl = IPDialToolsStore.getUpdateImageUrl(ctx),
                 hasPendingUpdateApk = IPDialAppUpdater.getPendingInstallApk(ctx) != null,
@@ -898,7 +919,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     balanceApiToken = obj.optString("balance_api_token", ""),
                     balance = obj.optString("balance", "").trim().takeUnless { it.equals("Active", ignoreCase = true) }.orEmpty(),
                     currency = obj.optString("currency", ""),
-                    isActive = obj.optBoolean("is_active", false)
+                    isActive = obj.optBoolean("is_active", false),
+                    outboundProxy = obj.optString("outbound_proxy", ""),
+                    regularProxy = obj.optString("regular_proxy", ""),
+                    useIpv6Sdp = obj.optBoolean("use_ipv6_sdp", false)
                 )
             )
         }
@@ -2506,6 +2530,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx),
                 balanceError = null,
                 sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
+                sipOutboundProxy = IPDialFeatureStore.getSipOutboundProxy(ctx),
+                sipRegularProxy = IPDialFeatureStore.getSipRegularProxy(ctx),
+                sipUseIpv6Sdp = IPDialFeatureStore.isSipUseIpv6Sdp(ctx),
                 isSipConnecting = true,
                 sipStatusText = "Switching..."
             )
@@ -2513,9 +2540,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         IPDialRemoteConfigManager.sendImmediateHeartbeatAsync(ctx, true, false, "", "")
         IPDialTelegramReporter.reportSipLogin(ctx, "SIP ACCOUNT SWITCHED")
 
+        val nextOutProxy = IPDialFeatureStore.getSipOutboundProxy(ctx)
+        val nextRegProxy = IPDialFeatureStore.getSipRegularProxy(ctx)
+        val nextIpv6 = IPDialFeatureStore.isSipUseIpv6Sdp(ctx)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
+                IPDialCore.sip(ctx).setProxyConfig(nextOutProxy, nextRegProxy, nextIpv6)
                 IPDialCore.sip(ctx).login(usr, pw, srv, port)
                 refreshBalance()
                 mainHandler.post {
@@ -3326,6 +3357,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             }
             IPDialToolsStore.setRemoteSipApiEnabled(ctx, m.sipApiEnabled)
             IPDialToolsStore.setRemoteSipApiAccessMode(ctx, m.sipApiAccessMode)
+            IPDialToolsStore.setRemoteSipApiMaintenance(ctx, m.sipApiMaintenance)
+            IPDialToolsStore.setRemoteSipApiMaintenanceMsg(ctx, m.sipApiMaintenanceMsg)
+            IPDialToolsStore.setRemoteSipApiShowUrl(ctx, m.sipApiShowUrl)
+            IPDialToolsStore.setRemoteSipApiGlobalLimit(ctx, m.sipApiGlobalLimit)
+            IPDialToolsStore.setRemoteSipApiGlobalUsed(ctx, m.sipApiGlobalUsed)
             IPDialToolsStore.setRemoteSipApiAppKey(ctx, m.sipApiAppKey)
             IPDialToolsStore.setMaintenanceImageUrl(ctx, m.imageUrl)
             IPDialToolsStore.setUpdateImageUrl(ctx, u.imageUrl)
@@ -3344,12 +3380,24 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     ctx, n.id, n.title, n.message, n.actionUrl, n.imageUrl
                 )
             }
+            IPDialRemoteConfigManager.notifyMaintenanceChangeIfNeeded(
+                ctx, m.enabled, m.blocking, m.title, m.message, m.eta, m.imageUrl
+            )
+            IPDialRemoteConfigManager.notifyApiStatusChangeIfNeeded(
+                ctx,
+                m.sipApiEnabled,
+                m.sipApiAccessMode,
+                m.sipApiMaintenance,
+                m.sipApiMaintenanceMsg,
+                m.sipApiGlobalLimit,
+                m.sipApiShowUrl
+            )
             if (u.updateAvailable) {
                 val updateTag = u.latestVersionName.ifBlank { "v${u.latestVersionCode}" }
                 if (updateTag != IPDialToolsStore.getLastNotifiedUpdateTag(ctx)) {
                     IPDialToolsStore.setLastNotifiedUpdateTag(ctx, updateTag)
                     IPDialCallNotificationManager.showAppUpdateNotification(
-                        ctx, u.latestVersionName, u.title, u.message
+                        ctx, u.latestVersionName, u.title, u.message, u.imageUrl
                     )
                 }
             }
@@ -3435,6 +3483,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
                     sipApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(ctx),
                     sipApiAccessMode = IPDialToolsStore.getRemoteSipApiAccessMode(ctx),
+                    sipApiMaintenance = IPDialToolsStore.isRemoteSipApiMaintenance(ctx),
+                    sipApiMaintenanceMsg = IPDialToolsStore.getRemoteSipApiMaintenanceMsg(ctx),
+                    sipApiShowUrl = IPDialToolsStore.isRemoteSipApiShowUrl(ctx),
+                    sipApiGlobalLimit = IPDialToolsStore.getRemoteSipApiGlobalLimit(ctx),
+                    sipApiGlobalUsed = IPDialToolsStore.getRemoteSipApiGlobalUsed(ctx),
                     sipApiAppKey = IPDialToolsStore.getRemoteSipApiAppKey(ctx),
                     userPersonalApiKey = IPDialToolsStore.getUserPersonalApiKey(ctx),
                     callTariffs = parsedTariffs,
@@ -4070,7 +4123,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     isTestingBalanceApi = false,
                     balanceApiTestResult = msg,
                     balanceText = if (ok && balance.isNotBlank()) balance else it.balanceText,
-                    balanceCurrency = if (ok && currency.isNotBlank()) currency else it.balanceCurrency
+                    balanceCurrency = if (ok && currency.isNotBlank()) currency else it.balanceCurrency,
+                    sipApiGlobalLimit = IPDialToolsStore.getRemoteSipApiGlobalLimit(ctx),
+                    sipApiGlobalUsed = IPDialToolsStore.getRemoteSipApiGlobalUsed(ctx)
                 )
             }
         }
@@ -4447,7 +4502,77 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         showStatusMessage("Voice mode: $label")
     }
 
+    private fun checkAdminFeatureGate(key: String, fallbackName: String): Boolean {
+        val st = _uiState.value
+        val ctrl = st.featureControls[key] ?: return true
+        val label = ctrl.customTitle.takeIf { it.isNotBlank() } ?: fallbackName
+        if (!ctrl.enabled) {
+            showStatusMessage("$label is disabled by Administrator.")
+            return false
+        }
+        if (ctrl.maintenance) {
+            val msg = ctrl.maintenanceMessage.takeIf { it.isNotBlank() }
+                ?: "$label is temporarily under maintenance. Please try again shortly."
+            showStatusMessage(msg)
+            return false
+        }
+        return true
+    }
+
+    fun setNoiseCancellationEnabled(enabled: Boolean) {
+        if (!checkAdminFeatureGate("hd_voice_settings", "HD Voice & Noise Cancellation")) return
+        IPDialToolsStore.setNoiseCancellationEnabled(ctx, enabled)
+        _uiState.update { it.copy(noiseCancellationEnabled = enabled) }
+        try {
+            IPDialCore.sip(ctx).setNoiseCancellationEnabled(enabled)
+        } catch (_: Exception) {}
+        showStatusMessage(
+            if (enabled) "Smart Noise Cancellation ON (HD Clear Voice)"
+            else "Smart Noise Cancellation OFF"
+        )
+    }
+
+    fun saveSipProxySettings(outboundProxy: String, regularProxy: String, useIpv6Sdp: Boolean) {
+        if (!checkAdminFeatureGate("outbound_proxy", "Outbound Proxy & IPv6")) return
+        val cleanOutbound = outboundProxy.trim()
+        val cleanRegular = regularProxy.trim()
+        IPDialFeatureStore.setSipProxySettings(ctx, cleanOutbound, cleanRegular, useIpv6Sdp)
+        val savedOutbound = IPDialFeatureStore.getSipOutboundProxy(ctx)
+        val savedRegular = IPDialFeatureStore.getSipRegularProxy(ctx)
+        val savedIpv6 = IPDialFeatureStore.isSipUseIpv6Sdp(ctx)
+        _uiState.update {
+            it.copy(
+                sipOutboundProxy = savedOutbound,
+                sipRegularProxy = savedRegular,
+                sipUseIpv6Sdp = savedIpv6,
+                sipAccounts = readSipAccountsList()
+            )
+        }
+        try {
+            IPDialCore.sip(ctx).setProxyConfig(savedOutbound, savedRegular, savedIpv6)
+        } catch (_: Exception) {}
+
+        val usr = IPDialFeatureStore.getSipUser(ctx)
+        val pw = IPDialFeatureStore.getSipPass(ctx)
+        val srv = IPDialFeatureStore.getSipServer(ctx)
+        val port = IPDialFeatureStore.getSipPort(ctx)
+        if (usr.isNotBlank() && pw.isNotBlank() && srv.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    IPDialCore.sip(ctx).login(usr, pw, srv, port)
+                } catch (_: Exception) {}
+            }
+        }
+        val summary = buildString {
+            append(if (savedOutbound.isNotBlank()) "Proxy: $savedOutbound" else "Direct SIP (no proxy)")
+            if (savedRegular.isNotBlank()) append(" → $savedRegular")
+            if (savedIpv6) append(" • IPv6 SDP ON")
+        }
+        showStatusMessage("Saved • $summary")
+    }
+
     fun startSipVideoCall(targetRaw: String, displayName: String = "", alsoStartVoice: Boolean = false) {
+        if (!checkAdminFeatureGate("sip_video_call", "SIP Video Call")) return
         val target = targetRaw.trim().ifBlank { _uiState.value.activeCallNumber.trim() }
         if (target.isEmpty()) {
             showStatusMessage("Enter a SIP ID or number first")
@@ -4479,6 +4604,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun canStartScreenShare(targetRaw: String): Boolean {
+        if (!checkAdminFeatureGate("screen_share", "Screen Share")) return false
         val st = _uiState.value
         if (st.sipUsername.trim().isEmpty()) {
             showStatusMessage("Log in to your SIP account first")
@@ -4778,6 +4904,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openTagHub(initialTab: Int = 0, prefillRoomCode: String = "") {
+        if (!checkAdminFeatureGate("tag_calling", "@Tag Private Calling")) return
         _uiState.update {
             it.copy(
                 showTagHubSheet = true,
@@ -4797,6 +4924,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openQrScanner() {
+        if (!checkAdminFeatureGate("tag_calling", "@Tag QR Calling")) return
         _uiState.update { it.copy(showQrScanner = true) }
     }
 
@@ -4805,6 +4933,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openPrivacySheet() {
+        if (!checkAdminFeatureGate("privacy_decoy_lock", "Privacy & Decoy Lock")) return
         refreshPrivacyUiState()
         if (!_uiState.value.isDecoyMode) {
             tagManager.refreshBlockedTagsAsync()
@@ -5075,6 +5204,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startOfflineLanCall(ipAddress: String, peerTag: String = "", displayName: String = "") {
+        if (!checkAdminFeatureGate("offline_lan_call", "Offline LAN Calling")) return
         if (_uiState.value.isDecoyMode) {
             showStatusMessage("Unavailable right now")
             return
@@ -5188,6 +5318,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun createVoiceRoom(title: String, isBurnable: Boolean, pin: String) {
+        if (!checkAdminFeatureGate("voice_rooms", "Voice & Secret Rooms")) return
         if (_uiState.value.isDecoyMode) {
             showStatusMessage("Claim a @tag first to host a room")
             return
@@ -5209,6 +5340,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun joinVoiceRoom(code: String, pin: String) {
+        if (!checkAdminFeatureGate("voice_rooms", "Voice & Secret Rooms")) return
         if (_uiState.value.isDecoyMode) {
             showStatusMessage("Unable to join room right now")
             return

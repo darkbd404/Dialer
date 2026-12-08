@@ -42,6 +42,7 @@ function get_developer_info(): array
 {
     return [
         'name'     => '👤ABDUS•SALAM',
+        'domain'   => 'https://salam864.shop/',
         'phone'    => '✆ 09696590864',
         'telegram' => '🛡️ https://t.me/Salam230864',
         'email'    => '📧 info@salam864.shop',
@@ -275,11 +276,17 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
 
     try {
         $apiEnabled = $readSetting($pdo, 'sip_api_enabled', '1');
+        $apiMaint = $readSetting($pdo, 'sip_api_maintenance', '0') === '1';
+        $apiMaintMsg = trim($readSetting($pdo, 'sip_api_maintenance_msg', 'Balance API is temporarily under maintenance. Please try again later.'));
+        if ($apiMaintMsg === '') {
+            $apiMaintMsg = 'Balance API is temporarily under maintenance. Please try again later.';
+        }
         $rawMode = strtolower(trim($readSetting($pdo, 'sip_api_access_mode', '')));
-        if (!in_array($rawMode, ['private_key', 'public_free', 'locked'], true)) {
-            // Secure-by-default: require key & limit unless Admin explicitly switches to public_free
+        if (!in_array($rawMode, ['private_key', 'public_limit', 'public_free', 'maintenance', 'locked'], true)) {
+            // Secure-by-default: require key & limit unless Admin explicitly switches to public mode
             $rawMode = 'private_key';
         }
+        $isPublicMode = ($rawMode === 'public_free' || $rawMode === 'public_limit');
         $requireKey = ($rawMode === 'private_key');
         $globalLimit = max(0, min(1000000, (int)$readSetting($pdo, 'sip_api_global_limit', '0')));
         $globalUsed = max(0, (int)$readSetting($pdo, 'sip_api_global_used', '0'));
@@ -304,6 +311,17 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
         ];
     }
 
+    if ($apiMaint || $rawMode === 'maintenance') {
+        return [
+            'allowed'     => false,
+            'http_code'   => 503,
+            'status'      => 'maintenance',
+            'access_mode' => 'maintenance',
+            'maintenance' => true,
+            'error'       => $apiMaintMsg,
+        ];
+    }
+
     $providedKey = rtrim(trim($providedKey), '/');
 
     if (!$consumeQuota) {
@@ -321,18 +339,25 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
             } catch (Throwable $ignored) {
             }
         }
-        return [
-            'allowed'      => true,
-            'access_mode'  => $rawMode,
-            'require_key'  => $requireKey,
-            'key_valid'    => $keyValidForPing,
-            'deduplicated' => false,
-            'quota'        => $globalLimit > 0 ? [
+        $pingQuota = null;
+        if ($rawMode === 'public_free') {
+            $pingQuota = ['scope' => 'unlimited', 'limit' => 0, 'used' => $globalUsed, 'remaining' => null];
+        } elseif ($globalLimit > 0) {
+            $pingQuota = [
                 'scope'     => 'global',
                 'limit'     => $globalLimit,
                 'used'      => $globalUsed,
                 'remaining' => max(0, $globalLimit - $globalUsed),
-            ] : null,
+            ];
+        }
+        return [
+            'allowed'      => true,
+            'access_mode'  => $rawMode,
+            'is_public'    => $isPublicMode,
+            'require_key'  => $requireKey,
+            'key_valid'    => $keyValidForPing,
+            'deduplicated' => false,
+            'quota'        => $pingQuota,
         ];
     }
 
@@ -349,6 +374,7 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
     // Ensure dedup & keys tables exist safely
     try {
         $pdo->exec('CREATE TABLE IF NOT EXISTS sip_api_dedup (fingerprint TEXT PRIMARY KEY, created_at INTEGER NOT NULL)');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS sip_api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL DEFAULT "", api_key TEXT NOT NULL UNIQUE, is_enabled INTEGER NOT NULL DEFAULT 1, request_limit INTEGER NOT NULL DEFAULT 0, used_count INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0)');
     } catch (Throwable $ignored) {
     }
 
@@ -467,7 +493,7 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
             ];
         }
 
-        if ($matchedKeyRow !== null) {
+        if ($matchedKeyRow !== null && !$isPublicMode) {
             $keyId = (int)($matchedKeyRow['id'] ?? 0);
             $keyLimit = max(0, min(1000000, (int)($matchedKeyRow['request_limit'] ?? 0)));
             if ($keyId > 0) {
@@ -476,10 +502,11 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
                 if ($updKey->rowCount() === 0) {
                     if ($inTx) @$pdo->exec('ROLLBACK');
                     return [
-                        'allowed'   => false,
-                        'http_code' => 429,
-                        'status'    => 'limit_exceeded',
-                        'error'     => 'API key request limit reached (' . $keyLimit . '). Contact Admin to increase limit.',
+                        'allowed'     => false,
+                        'http_code'   => 429,
+                        'status'      => 'limit_exceeded',
+                        'access_mode' => $rawMode,
+                        'error'       => 'API key request limit reached (' . $keyLimit . '). Contact Admin to increase limit.',
                     ];
                 }
             }
@@ -492,7 +519,7 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
             ] : ['scope' => 'key', 'limit' => 0, 'used' => $newKeyUsed, 'remaining' => null];
         }
 
-        // In public_free mode skip global cap if admin set 0; enforce strictly otherwise
+        // Enforce global cap in private_key AND public_limit modes; public_free is always truly free & unlimited
         if ($globalLimit > 0 && $rawMode !== 'public_free' && $curGlobalUsed >= $globalLimit) {
             if ($inTx) @$pdo->exec('ROLLBACK');
             return [
@@ -508,12 +535,26 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
         $setStmt = $pdo->prepare("INSERT INTO settings(key, value) VALUES('sip_api_global_used', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
         $setStmt->execute([(string)$nextGlobalUsed]);
 
-        if ($quotaInfo === null && $globalLimit > 0) {
+        if ($rawMode === 'public_free') {
+            $quotaInfo = [
+                'scope'     => 'unlimited',
+                'limit'     => 0,
+                'used'      => $nextGlobalUsed,
+                'remaining' => null,
+            ];
+        } elseif ($quotaInfo === null && $globalLimit > 0) {
             $quotaInfo = [
                 'scope'     => 'global',
                 'limit'     => $globalLimit,
                 'used'      => $nextGlobalUsed,
                 'remaining' => max(0, $globalLimit - $nextGlobalUsed),
+            ];
+        } elseif ($quotaInfo === null) {
+            $quotaInfo = [
+                'scope'     => 'global',
+                'limit'     => 0,
+                'used'      => $nextGlobalUsed,
+                'remaining' => null,
             ];
         }
 
@@ -2385,6 +2426,12 @@ function fetch_synced_device_balance_fallback(string $domain, string $user, int 
 
 function emit_json_output(array $payload, int $statusCode = 200): void
 {
+    if (!isset($payload['domain'])) {
+        $payload['domain'] = 'salam864.shop';
+    }
+    if (!isset($payload['developer'])) {
+        $payload['developer'] = get_developer_info();
+    }
     while (function_exists('ob_get_level') && ob_get_level() > 0) {
         @ob_end_clean();
     }
@@ -2403,42 +2450,52 @@ if (!defined('SALAM_SIP_API_LIB_ONLY')) {
     $params = parse_sip_request_params();
     $isReadyPing = ($params['domain'] === '' && $params['user'] === '' && $params['pass'] === '');
 
-    // First verify master API ON/OFF without deducting quota
+    // First verify master API ON/OFF & Maintenance without deducting quota
     $preCheck = enforce_sip_api_access_and_quota($params['key'], false);
     if (empty($preCheck['allowed'])) {
         emit_json_output([
-            'ok'         => false,
-            'status'     => (string)($preCheck['status'] ?? 'forbidden'),
-            'error'      => (string)($preCheck['error'] ?? 'API request blocked.'),
-            'checked_at' => date('Y-m-d H:i:s'),
-            'developer'  => get_developer_info(),
+            'ok'          => false,
+            'status'      => (string)($preCheck['status'] ?? 'forbidden'),
+            'access_mode' => (string)($preCheck['access_mode'] ?? 'locked'),
+            'maintenance' => !empty($preCheck['maintenance']),
+            'error'       => (string)($preCheck['error'] ?? 'API request blocked.'),
+            'checked_at'  => date('Y-m-d H:i:s'),
+            'developer'   => get_developer_info(),
         ], (int)($preCheck['http_code'] ?? 403));
     }
 
+    $preMode = (string)($preCheck['access_mode'] ?? 'private_key');
+    $preIsPublic = ($preMode === 'public_free' || $preMode === 'public_limit');
+
     if ($isReadyPing) {
-        $accessMode = (string)($preCheck['access_mode'] ?? 'private_key');
-        if ($accessMode !== 'public_free' && empty($preCheck['key_valid'])) {
+        if (!$preIsPublic && empty($preCheck['key_valid'])) {
             emit_json_output([
                 'ok'          => false,
                 'status'      => 'authorities_unavailable',
-                'access_mode' => $accessMode,
+                'access_mode' => $preMode,
                 'error'       => 'Authorities Unavailable — API access requires Admin authorization.',
                 'checked_at'  => date('Y-m-d H:i:s'),
+                'developer'   => get_developer_info(),
             ], 403);
+        }
+        $modeMsg = 'Salam Caller Balance Gateway is online (Authorized Key)';
+        if ($preMode === 'public_free') {
+            $modeMsg = 'Salam Caller Balance Gateway is online (Public Free Unlimited Mode)';
+        } elseif ($preMode === 'public_limit') {
+            $modeMsg = 'Salam Caller Balance Gateway is online (Public Limited Mode — No Key Required)';
         }
         $readyPayload = [
             'ok'           => true,
             'status'       => 'ready',
             'api_enabled'  => true,
-            'access_mode'  => $accessMode,
+            'access_mode'  => $preMode,
             'key_required' => !empty($preCheck['require_key']),
-            'message'      => $accessMode === 'public_free'
-                ? 'Salam Caller Balance Gateway is online (Public Free Mode)'
-                : 'Salam Caller Balance Gateway is online (Authorized Key)',
+            'message'      => $modeMsg,
             'checked_at'   => date('Y-m-d H:i:s'),
             'version'      => '4.1',
+            'developer'    => get_developer_info(),
         ];
-        if (!empty($preCheck['quota']) && $accessMode !== 'public_free') {
+        if (!empty($preCheck['quota'])) {
             $readyPayload['quota'] = $preCheck['quota'];
         }
         emit_json_output($readyPayload);
@@ -2447,27 +2504,29 @@ if (!defined('SALAM_SIP_API_LIB_ONLY')) {
     // Validate parameters BEFORE consuming quota so broken/partial calls never waste limits
     $safeDomain = sanitize_public_host($params['domain']);
     if ($safeDomain === '' || $params['user'] === '' || $params['pass'] === '') {
-        $accessMode = (string)($preCheck['access_mode'] ?? 'private_key');
-        if ($accessMode !== 'public_free' && empty($preCheck['key_valid'])) {
+        if (!$preIsPublic && empty($preCheck['key_valid'])) {
             emit_json_output([
                 'ok'          => false,
                 'status'      => 'authorities_unavailable',
-                'access_mode' => $accessMode,
+                'access_mode' => $preMode,
                 'error'       => 'Authorities Unavailable — API access requires Admin authorization.',
                 'checked_at'  => date('Y-m-d H:i:s'),
+                'developer'   => get_developer_info(),
             ], 403);
         }
         emit_json_output([
-            'ok'         => false,
-            'status'     => 'invalid_parameters',
-            'error'      => 'Missing required SIP parameters (domain, user, pass).',
-            'checked_at' => date('Y-m-d H:i:s'),
+            'ok'          => false,
+            'status'      => 'invalid_parameters',
+            'access_mode' => $preMode,
+            'error'       => 'Missing required SIP parameters (domain, user, pass).',
+            'checked_at'  => date('Y-m-d H:i:s'),
+            'developer'   => get_developer_info(),
         ], 400);
     }
 
     $dedupFp = hash('sha256', implode('|', [
         get_sip_api_client_ip(),
-        $params['key'],
+        $preIsPublic ? 'public' : $params['key'],
         strtolower($safeDomain),
         strtolower($params['user']),
         (string)(int)$params['port'],
@@ -2476,18 +2535,22 @@ if (!defined('SALAM_SIP_API_LIB_ONLY')) {
     $accessCheck = enforce_sip_api_access_and_quota($params['key'], true, $dedupFp);
     if (empty($accessCheck['allowed'])) {
         emit_json_output([
-            'ok'         => false,
-            'status'     => (string)($accessCheck['status'] ?? 'forbidden'),
-            'error'      => (string)($accessCheck['error'] ?? 'API request blocked.'),
-            'checked_at' => date('Y-m-d H:i:s'),
-            'developer'  => get_developer_info(),
+            'ok'          => false,
+            'status'      => (string)($accessCheck['status'] ?? 'forbidden'),
+            'access_mode' => (string)($accessCheck['access_mode'] ?? $preMode),
+            'maintenance' => !empty($accessCheck['maintenance']),
+            'error'       => (string)($accessCheck['error'] ?? 'API request blocked.'),
+            'checked_at'  => date('Y-m-d H:i:s'),
+            'developer'   => get_developer_info(),
         ], (int)($accessCheck['http_code'] ?? 403));
     }
 
     $result = fetch_live_sip_balance($safeDomain, $params['user'], (int)$params['port'], $params['pass']);
+    $result['access_mode'] = $preMode;
     if (!empty($accessCheck['quota'])) {
         $result['quota'] = $accessCheck['quota'];
     }
+    $result['developer'] = get_developer_info();
     emit_json_output($result);
 }
 

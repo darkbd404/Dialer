@@ -246,12 +246,25 @@ public final class SipHdAudioEngine {
 
     // ---------------- Clean Voice Resamplers & TX/RX Clarity DSP ----------------
 
+    private static volatile boolean globalNoiseCancellationEnabled = true;
+
+    public static void setGlobalNoiseCancellationEnabled(boolean enabled) {
+        globalNoiseCancellationEnabled = enabled;
+    }
+
+    public static boolean isGlobalNoiseCancellationEnabled() {
+        return globalNoiseCancellationEnabled;
+    }
+
     public static final class VoiceTxProcessor {
         private float hpPrevIn = 0f;
         private float hpPrevOut = 0f;
         private float presencePrev = 0f;
         private float lpPrev = 0f;
         private float agcGain = 1.0f;
+        private float noiseFloorRms = 110f;
+        private float ncGain = 1.0f;
+        private int speechHoldFrames = 0;
         private final boolean sampleRate16k;
 
         public VoiceTxProcessor(boolean sampleRate16k) {
@@ -259,17 +272,23 @@ public final class SipHdAudioEngine {
         }
 
         /**
-         * In-place clean TX voice conditioning:
-         * - 100 Hz high-pass filter (removes wind, traffic rumble, mic DC offset)
-         * - Subtle vocal presence emphasis (~1.8-2.5 kHz) for crisp consonants over 3G/4G trunks
-         * - Gentle noise-gate during dead silence (reduces cellular background hiss)
+         * In-place HD TX voice conditioning + adaptive background noise cancellation:
+         * - 110 Hz high-pass filter (removes wind, fan, traffic rumble, mic DC offset)
+         * - Adaptive noise-floor tracker (tracks ambient fan/traffic/SIM static smoothly during pauses)
+         * - Speech-preserving hangover downward expander (silences noise without clipping consonants)
+         * - Vocal presence emphasis (~1.8-2.6 kHz) for crystal-clear speech on 2G/3G/4G/5G SIM & Wi-Fi
          * - Smooth auto-leveling + soft peak limiter (prevents clipping/distortion)
          */
         public void process(short[] pcm, int count) {
             if (count <= 0) return;
-            final float hpAlpha = sampleRate16k ? 0.962f : 0.925f; // ~100 Hz cutoff
-            final float presenceGain = sampleRate16k ? 0.12f : 0.15f;
+            final boolean ncOn = globalNoiseCancellationEnabled;
+            final float hpAlpha = sampleRate16k ? 0.958f : 0.918f; // ~110 Hz rumble cutoff
+            final float presenceGain = ncOn
+                    ? (sampleRate16k ? 0.16f : 0.19f)
+                    : (sampleRate16k ? 0.11f : 0.13f);
             double energySum = 0.0;
+            int zeroCrossings = 0;
+            float prevSample = 0f;
 
             for (int i = 0; i < count; i++) {
                 float x = pcm[i];
@@ -278,28 +297,69 @@ public final class SipHdAudioEngine {
                 hpPrevOut = y;
                 float crisp = y + presenceGain * (y - presencePrev);
                 presencePrev = y;
+                if (i > 0 && ((crisp >= 0f && prevSample < 0f) || (crisp < 0f && prevSample >= 0f))) {
+                    zeroCrossings++;
+                }
+                prevSample = crisp;
                 energySum += (crisp * crisp);
                 pcm[i] = clampToShort(crisp);
             }
 
             float rms = (float) Math.sqrt(energySum / count);
-            // Smooth gentle gain toward crisp speech target (~3200 RMS) without boosting floor hiss
-            float targetGain;
-            if (rms < 95f) {
-                // Soft downward expander on background hiss (never hard mute cutoff)
-                targetGain = 0.35f;
-            } else if (rms < 240f) {
-                targetGain = 0.85f;
+            float zcr = (float) zeroCrossings / count;
+
+            if (ncOn) {
+                // Fast drop when quieter, slow rise during steady background noise (fan/AC/road)
+                if (rms < noiseFloorRms) {
+                    noiseFloorRms = noiseFloorRms * 0.88f + rms * 0.12f;
+                } else if (rms < noiseFloorRms * 1.9f && zcr < 0.36f) {
+                    noiseFloorRms = noiseFloorRms * 0.985f + rms * 0.015f;
+                }
+                if (noiseFloorRms < 35f) noiseFloorRms = 35f;
+                if (noiseFloorRms > 900f) noiseFloorRms = 900f;
+
+                float snr = rms / Math.max(noiseFloorRms, 30f);
+                float targetNc;
+                if (snr >= 2.25f || rms > (noiseFloorRms + 320f)) {
+                    // Active human voice detected: open gate cleanly with 8-frame (~160 ms) hangover
+                    targetNc = 1.0f;
+                    speechHoldFrames = 8;
+                } else if (speechHoldFrames > 0) {
+                    // Preserve soft word tails & trailing consonants ("s", "t", "k")
+                    speechHoldFrames--;
+                    targetNc = 0.78f + (0.025f * speechHoldFrames);
+                } else if (snr >= 1.45f) {
+                    // Smooth transition zone
+                    float t = (snr - 1.45f) / 0.80f;
+                    targetNc = 0.14f + t * 0.72f;
+                } else {
+                    // Pure ambient noise / hiss — suppress ~18 dB smoothly (never dead-line robot clicks)
+                    targetNc = 0.12f;
+                }
+                float ncRate = (targetNc > ncGain) ? 0.55f : 0.16f;
+                ncGain += (targetNc - ncGain) * ncRate;
             } else {
-                targetGain = 3400f / Math.max(rms, 650f);
-                if (targetGain < 0.7f) targetGain = 0.7f;
-                if (targetGain > 2.2f) targetGain = 2.2f;
+                ncGain = 1.0f;
             }
-            float rate = (targetGain < agcGain) ? 0.28f : 0.05f;
+
+            // Smooth AGC toward crisp speech target (~3600 RMS) without amplifying background floor
+            float targetGain;
+            float speechThreshold = ncOn ? Math.max(220f, noiseFloorRms * 1.8f) : 210f;
+            if (rms < 85f) {
+                targetGain = ncOn ? 0.25f : 0.45f;
+            } else if (rms < speechThreshold) {
+                targetGain = ncOn ? 0.65f : 0.88f;
+            } else {
+                targetGain = 3650f / Math.max(rms, 620f);
+                if (targetGain < 0.65f) targetGain = 0.65f;
+                if (targetGain > 2.4f) targetGain = 2.4f;
+            }
+            float rate = (targetGain < agcGain) ? 0.30f : 0.06f;
             agcGain += (targetGain - agcGain) * rate;
+            float combinedGain = agcGain * ncGain;
 
             for (int i = 0; i < count; i++) {
-                float s = pcm[i] * agcGain;
+                float s = pcm[i] * combinedGain;
                 // Soft-knee limiter above 26000 to avoid harsh digital clipping
                 float abs = Math.abs(s);
                 if (abs > 26000f) {
@@ -335,13 +395,42 @@ public final class SipHdAudioEngine {
         private float sPrev2 = 0f;
         private float sPrev1 = 0f;
         private float smoothOut = 0f;
+        private float rxHpPrevIn = 0f;
+        private float rxHpPrevOut = 0f;
+        private float rxNoiseFloor = 95f;
+        private float rxGateGain = 1.0f;
 
         /**
-         * Smooth Catmull-Rom cubic interpolation from 8 kHz -> 16 kHz so G.711 voice sounds
-         * warm, crisp, and free of metallic 8 kHz stair-step artifacts on modern phone speakers/earpieces.
+         * Smooth Catmull-Rom cubic interpolation from 8 kHz -> 16 kHz + gentle RX de-hiss & hum removal
+         * so G.711 carrier calls sound warm, HD-clear, and noise-free on every SIM & Wi-Fi network.
          */
         public void upsample8kTo16k(short[] in8k, int inCount, short[] out16k) {
             if (inCount <= 0) return;
+            final boolean ncOn = globalNoiseCancellationEnabled;
+
+            float frameGain = 1.0f;
+            if (ncOn) {
+                double eSum = 0.0;
+                for (int i = 0; i < inCount; i++) {
+                    float v = in8k[i];
+                    eSum += v * v;
+                }
+                float rms = (float) Math.sqrt(eSum / inCount);
+                if (rms < rxNoiseFloor) {
+                    rxNoiseFloor = rxNoiseFloor * 0.90f + rms * 0.10f;
+                } else if (rms < rxNoiseFloor * 1.7f) {
+                    rxNoiseFloor = rxNoiseFloor * 0.99f + rms * 0.01f;
+                }
+                if (rxNoiseFloor < 30f) rxNoiseFloor = 30f;
+                if (rxNoiseFloor > 550f) rxNoiseFloor = 550f;
+                float target = (rms < rxNoiseFloor * 1.35f && rms < 190f) ? 0.34f : 1.0f;
+                float rate = (target > rxGateGain) ? 0.50f : 0.12f;
+                rxGateGain += (target - rxGateGain) * rate;
+                frameGain = rxGateGain;
+            } else {
+                rxGateGain = 1.0f;
+            }
+
             for (int i = 0; i < inCount; i++) {
                 float p0 = (i >= 2) ? in8k[i - 2] : (i == 1 ? sPrev1 : sPrev2);
                 float p1 = (i >= 1) ? in8k[i - 1] : sPrev1;
@@ -354,10 +443,19 @@ public final class SipHdAudioEngine {
                         + (2f * p0 - 5f * p1 + 4f * p2 - p3) * 0.25f
                         + (-p0 + 3f * p1 - 3f * p2 + p3) * 0.125f);
 
-                // Subtle ultrasonic smoothing to prevent harsh sibilance
-                float a = p1 * 0.94f + smoothOut * 0.06f;
+                // 80 Hz DC/hum removal + subtle ultrasonic smoothing to eliminate harsh carrier sibilance
+                float rawA = p1 * frameGain;
+                float hpA = 0.968f * (rxHpPrevOut + rawA - rxHpPrevIn);
+                rxHpPrevIn = rawA;
+                rxHpPrevOut = hpA;
+                float a = hpA * 0.93f + smoothOut * 0.07f;
                 smoothOut = a;
-                float b = mid * 0.94f + smoothOut * 0.06f;
+
+                float rawB = mid * frameGain;
+                float hpB = 0.968f * (rxHpPrevOut + rawB - rxHpPrevIn);
+                rxHpPrevIn = rawB;
+                rxHpPrevOut = hpB;
+                float b = hpB * 0.93f + smoothOut * 0.07f;
                 smoothOut = b;
 
                 int o = i * 2;
@@ -379,6 +477,10 @@ public final class SipHdAudioEngine {
             sPrev2 = 0f;
             sPrev1 = 0f;
             smoothOut = 0f;
+            rxHpPrevIn = 0f;
+            rxHpPrevOut = 0f;
+            rxNoiseFloor = 95f;
+            rxGateGain = 1.0f;
         }
     }
 

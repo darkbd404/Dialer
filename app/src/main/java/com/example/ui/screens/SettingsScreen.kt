@@ -127,6 +127,8 @@ fun SettingsScreen(
     onOpenSoundSettings: () -> Unit = {},
     onConsumeOpenLiveChat: () -> Unit = {},
     onSelectVoiceQualityMode: (String) -> Unit = {},
+    onToggleNoiseCancellation: (Boolean) -> Unit = {},
+    onSaveSipProxySettings: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onOpenTagHub: (Int) -> Unit = {},
     onOpenPrivacyLock: () -> Unit = {}
 ) {
@@ -136,6 +138,7 @@ fun SettingsScreen(
     var showSimNamesDialog by remember { mutableStateOf(false) }
     var showDefaultChannelDialog by remember { mutableStateOf(false) }
     var showVoiceQualityDialog by remember { mutableStateOf(false) }
+    var showOutboundProxyDialog by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showInstallGuideDialog by remember { mutableStateOf(false) }
     var showBalanceTransferDialog by remember { mutableStateOf(false) }
@@ -949,53 +952,97 @@ fun SettingsScreen(
                     )
                 }
             }
-            add { mod ->
-                SettingsGridTile(
-                    icon = Icons.Rounded.AlternateEmail,
-                    badgeColor = CyanSip,
-                    title = "@Tag & Secret Rooms",
-                    subtitle = "No-number QR call & rooms",
-                    pillText = if (state.myTagHandle.isNotBlank()) "@${state.myTagHandle}" else "Claim @tag",
-                    pillColor = CyanSip,
-                    modifier = mod.testTag("tile_tag_hub"),
-                    onClick = { onOpenTagHub(0) }
-                )
-            }
-            add { mod ->
-                val lockPill = when {
-                    state.privacyLockEnabled && state.calculatorDisguiseEnabled -> "Calc PIN"
-                    state.privacyLockEnabled -> "PIN On"
-                    else -> "Off"
+            if (isFeatureEnabled("tag_calling")) {
+                add { mod ->
+                    val maint = isFeatureMaint("tag_calling")
+                    SettingsGridTile(
+                        icon = Icons.Rounded.AlternateEmail,
+                        badgeColor = if (maint) AmberSim2 else CyanSip,
+                        title = resolveTitle("tag_calling", "@Tag & Secret Rooms"),
+                        subtitle = resolveSubtitle("tag_calling", "No-number QR call & rooms"),
+                        pillText = when {
+                            maint -> "Maint"
+                            state.myTagHandle.isNotBlank() -> "@${state.myTagHandle}"
+                            else -> "Claim @tag"
+                        },
+                        pillColor = if (maint) AmberSim2 else CyanSip,
+                        modifier = mod.testTag("tile_tag_hub"),
+                        onClick = { launchFeature("tag_calling", "@Tag & Secret Rooms") { onOpenTagHub(0) } }
+                    )
                 }
-                SettingsGridTile(
-                    icon = Icons.Rounded.Shield,
-                    badgeColor = if (state.privacyLockEnabled) EmeraldCall else IndigoAccent,
-                    title = "Privacy & Decoy Lock",
-                    subtitle = "App lock, calculator & block",
-                    pillText = lockPill,
-                    pillColor = if (state.privacyLockEnabled) EmeraldCall else IndigoAccent,
-                    modifier = mod.testTag("tile_privacy_lock"),
-                    onClick = onOpenPrivacyLock
-                )
             }
-            add { mod ->
-                val modePill = when (state.voiceQualityMode) {
-                    com.example.SipHdAudioEngine.MODE_BD_CARRIER -> "BD SIM HD"
-                    com.example.SipHdAudioEngine.MODE_LOW_DATA -> "Low-Data"
-                    com.example.SipHdAudioEngine.MODE_MOBILE_STABLE -> "Mobile HD"
-                    com.example.SipHdAudioEngine.MODE_WIFI_LOW_LATENCY -> "WiFi Fast"
-                    else -> "Auto HD"
+            if (isFeatureEnabled("privacy_decoy_lock")) {
+                add { mod ->
+                    val maint = isFeatureMaint("privacy_decoy_lock")
+                    val lockPill = when {
+                        maint -> "Maint"
+                        state.privacyLockEnabled && state.calculatorDisguiseEnabled -> "Calc PIN"
+                        state.privacyLockEnabled -> "PIN On"
+                        else -> "Off"
+                    }
+                    SettingsGridTile(
+                        icon = Icons.Rounded.Shield,
+                        badgeColor = if (maint) AmberSim2 else if (state.privacyLockEnabled) EmeraldCall else IndigoAccent,
+                        title = resolveTitle("privacy_decoy_lock", "Privacy & Decoy Lock"),
+                        subtitle = resolveSubtitle("privacy_decoy_lock", "App lock, calculator & block"),
+                        pillText = lockPill,
+                        pillColor = if (maint) AmberSim2 else if (state.privacyLockEnabled) EmeraldCall else IndigoAccent,
+                        modifier = mod.testTag("tile_privacy_lock"),
+                        onClick = { launchFeature("privacy_decoy_lock", "Privacy & Decoy Lock", onOpenPrivacyLock) }
+                    )
                 }
-                SettingsGridTile(
-                    icon = Icons.Rounded.SurroundSound,
-                    badgeColor = if (state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_LOW_DATA) AmberSim2 else EmeraldCall,
-                    title = "HD Voice & Low-Data",
-                    subtitle = "Anti-jitter, PLC & saver",
-                    pillText = modePill,
-                    pillColor = if (state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_LOW_DATA) AmberSim2 else EmeraldCall,
-                    modifier = mod.testTag("tile_hd_voice_mode"),
-                    onClick = { showVoiceQualityDialog = true }
-                )
+            }
+            if (isFeatureEnabled("hd_voice_settings")) {
+                add { mod ->
+                    val maint = isFeatureMaint("hd_voice_settings")
+                    val modePill = when {
+                        maint -> "Maint"
+                        state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_BD_CARRIER -> "BD SIM HD"
+                        state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_LOW_DATA -> "Low-Data"
+                        state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_MOBILE_STABLE -> "Mobile HD"
+                        state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_WIFI_LOW_LATENCY -> "WiFi Fast"
+                        else -> "Auto HD"
+                    }
+                    val ncLabel = if (state.noiseCancellationEnabled) "NC ON • Anti-jitter & PLC" else "NC OFF • Anti-jitter & PLC"
+                    SettingsGridTile(
+                        icon = Icons.Rounded.SurroundSound,
+                        badgeColor = if (maint || state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_LOW_DATA) AmberSim2 else EmeraldCall,
+                        title = resolveTitle("hd_voice_settings", "HD Voice & Noise Cancel"),
+                        subtitle = resolveSubtitle("hd_voice_settings", ncLabel),
+                        pillText = modePill,
+                        pillColor = if (maint || state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_LOW_DATA) AmberSim2 else EmeraldCall,
+                        modifier = mod.testTag("tile_hd_voice_mode"),
+                        onClick = { launchFeature("hd_voice_settings", "HD Voice & Noise Cancellation") { showVoiceQualityDialog = true } }
+                    )
+                }
+            }
+            if (isFeatureEnabled("outbound_proxy")) {
+                add { mod ->
+                    val maint = isFeatureMaint("outbound_proxy")
+                    val hasProxy = state.sipOutboundProxy.isNotBlank() || state.sipRegularProxy.isNotBlank()
+                    val proxyPill = when {
+                        maint -> "Maint"
+                        hasProxy && state.sipUseIpv6Sdp -> "Proxy + IPv6"
+                        hasProxy -> "Proxy ON"
+                        state.sipUseIpv6Sdp -> "IPv6 SDP"
+                        else -> "Direct"
+                    }
+                    val proxySub = when {
+                        state.sipOutboundProxy.isNotBlank() -> state.sipOutboundProxy
+                        state.sipRegularProxy.isNotBlank() -> "2nd hop: ${state.sipRegularProxy}"
+                        else -> "SIP routing & IPv6 SDP"
+                    }
+                    SettingsGridTile(
+                        icon = Icons.Rounded.AltRoute,
+                        badgeColor = if (maint) AmberSim2 else if (hasProxy || state.sipUseIpv6Sdp) GoogleBlue else CyanSip,
+                        title = resolveTitle("outbound_proxy", "Outbound Proxy & IPv6"),
+                        subtitle = resolveSubtitle("outbound_proxy", proxySub),
+                        pillText = proxyPill,
+                        pillColor = if (maint) AmberSim2 else if (hasProxy || state.sipUseIpv6Sdp) GoogleBlue else CyanSip,
+                        modifier = mod.testTag("tile_outbound_proxy"),
+                        onClick = { launchFeature("outbound_proxy", "Outbound Proxy & IPv6") { showOutboundProxyDialog = true } }
+                    )
+                }
             }
             if (isFeatureEnabled("app_version")) {
                 add { mod ->
@@ -1419,6 +1466,49 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (state.noiseCancellationEnabled) {
+                            EmeraldCall.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onToggleNoiseCancellation(!state.noiseCancellationEnabled) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NoiseControlOff,
+                                contentDescription = null,
+                                tint = if (state.noiseCancellationEnabled) EmeraldCall else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Smart Noise Cancellation (HD Clear Voice)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Adaptive fan, traffic & SIM/Wi-Fi line static removal with vocal clarity boost. Works live mid-call.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.noiseCancellationEnabled,
+                                onCheckedChange = onToggleNoiseCancellation,
+                                modifier = Modifier.testTag("noise_cancellation_switch")
+                            )
+                        }
+                    }
                     options.forEach { (key, title, desc) ->
                         val selected = state.voiceQualityMode == key
                         Surface(
@@ -1471,6 +1561,132 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showVoiceQualityDialog = false }) {
                     Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showOutboundProxyDialog) {
+        var outboundInput by remember(showOutboundProxyDialog, state.sipOutboundProxy) {
+            mutableStateOf(state.sipOutboundProxy)
+        }
+        var regularInput by remember(showOutboundProxyDialog, state.sipRegularProxy) {
+            mutableStateOf(state.sipRegularProxy)
+        }
+        var ipv6SdpEnabled by remember(showOutboundProxyDialog, state.sipUseIpv6Sdp) {
+            mutableStateOf(state.sipUseIpv6Sdp)
+        }
+        AlertDialog(
+            onDismissRequest = { showOutboundProxyDialog = false },
+            modifier = Modifier.testTag("outbound_proxy_dialog"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.AltRoute,
+                    contentDescription = null,
+                    tint = GoogleBlue
+                )
+            },
+            title = { Text("Outbound Proxy") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Optionally set to a proxy that performs some traffic manipulation e.g. TLS to UDP translation. This proxy is usually not related to the SIP provider. If regular proxy is specified as well, the SIP traffic will be routed to the proxy on the second hop",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = outboundInput,
+                        onValueChange = { outboundInput = it },
+                        label = { Text("Outbound Proxy (host:port)") },
+                        placeholder = { Text("e.g. proxy.salam864.shop:5060") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("outbound_proxy_input")
+                    )
+                    OutlinedTextField(
+                        value = regularInput,
+                        onValueChange = { regularInput = it },
+                        label = { Text("Regular Proxy — 2nd hop (optional)") },
+                        placeholder = { Text("e.g. hop2.provider.net:5060") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("regular_proxy_input")
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { ipv6SdpEnabled = !ipv6SdpEnabled }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Use IPv6 address in SDP when available",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            )
+                            Switch(
+                                checked = ipv6SdpEnabled,
+                                onCheckedChange = { ipv6SdpEnabled = it },
+                                modifier = Modifier.testTag("use_ipv6_sdp_switch")
+                            )
+                        }
+                    }
+                    if (outboundInput.isNotBlank() || regularInput.isNotBlank() || ipv6SdpEnabled) {
+                        TextButton(
+                            onClick = {
+                                outboundInput = ""
+                                regularInput = ""
+                                ipv6SdpEnabled = false
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("clear_outbound_proxy_button")
+                        ) {
+                            Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Clear & Reset to Direct")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showOutboundProxyDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveSipProxySettings(outboundInput.trim(), regularInput.trim(), ipv6SdpEnabled)
+                        showOutboundProxyDialog = false
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("save_outbound_proxy_button")
+                ) {
+                    Text("Save & Apply")
                 }
             }
         )

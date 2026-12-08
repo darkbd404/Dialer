@@ -24,6 +24,16 @@ public final class IPDialCallNotificationManager {
     private static final int INCOMING_TAG_NOTIFICATION_ID = 4305;
     private static final int ONGOING_NOTIFICATION_ID = 4310;
     private static final int MISSED_NOTIFICATION_BASE_ID = 4400;
+    private static final int UPDATE_NOTIFICATION_ID = 4701;
+    private static final int MAINTENANCE_NOTIFICATION_ID = 4702;
+    private static final int API_STATUS_NOTIFICATION_ID = 4703;
+
+    private static final okhttp3.OkHttpClient IMAGE_CLIENT = new okhttp3.OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build();
 
     private static boolean canPostNotifications(Context c) {
         if (Build.VERSION.SDK_INT >= 33) {
@@ -613,12 +623,17 @@ public final class IPDialCallNotificationManager {
                     .setContentIntent(pi);
 
             if (bannerBmp != null) {
-                b.setLargeIcon(bannerBmp)
-                        .setStyle(new NotificationCompat.BigPictureStyle()
-                                .bigPicture(bannerBmp)
-                                .bigLargeIcon((android.graphics.Bitmap) null)
-                                .setBigContentTitle(finalTitle)
-                                .setSummaryText(finalMsg));
+                android.graphics.Bitmap thumbBmp = createNotificationThumb(bannerBmp);
+                NotificationCompat.BigPictureStyle style = new NotificationCompat.BigPictureStyle()
+                        .bigPicture(bannerBmp)
+                        .bigLargeIcon((android.graphics.Bitmap) null)
+                        .setBigContentTitle(finalTitle)
+                        .setSummaryText(finalMsg);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    style.showBigPictureWhenCollapsed(true);
+                }
+                b.setLargeIcon(thumbBmp != null ? thumbBmp : bannerBmp)
+                        .setStyle(style);
             } else {
                 b.setStyle(new NotificationCompat.BigTextStyle().bigText(finalMsg));
             }
@@ -629,44 +644,126 @@ public final class IPDialCallNotificationManager {
         }
     }
 
-    private static android.graphics.Bitmap downloadNotificationBitmap(String urlStr) {
-        java.net.HttpURLConnection conn = null;
+    private static String normalizeDirectImageUrl(String rawUrl) {
+        String u = IPDialRemoteConfigManager.sanitizeHttpUrl(rawUrl);
+        if (u.isEmpty()) return "";
         try {
-            java.net.URL u = new java.net.URL(urlStr);
-            String scheme = u.getProtocol();
-            if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return null;
-            conn = (java.net.HttpURLConnection) u.openConnection();
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(7000);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "SalamCaller/4.1 Android");
-            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
-            try (java.io.InputStream is = conn.getInputStream();
-                 java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                int total = 0;
-                while ((n = is.read(buf)) != -1) {
-                    total += n;
-                    if (total > 5 * 1024 * 1024) return null;
-                    baos.write(buf, 0, n);
+            // Convert Google Drive view links into direct download links
+            java.util.regex.Matcher gm = java.util.regex.Pattern
+                    .compile("https?://drive\\.google\\.com/file/d/([a-zA-Z0-9_-]+)")
+                    .matcher(u);
+            if (gm.find()) {
+                return "https://drive.google.com/uc?export=download&id=" + gm.group(1);
+            }
+            java.util.regex.Matcher gm2 = java.util.regex.Pattern
+                    .compile("https?://drive\\.google\\.com/open\\?id=([a-zA-Z0-9_-]+)")
+                    .matcher(u);
+            if (gm2.find()) {
+                return "https://drive.google.com/uc?export=download&id=" + gm2.group(1);
+            }
+            // Convert Dropbox preview links into direct file links
+            if (u.contains("dropbox.com") && u.contains("dl=0")) {
+                return u.replace("dl=0", "dl=1");
+            }
+        } catch (Exception ignored) {}
+        return u;
+    }
+
+    private static android.graphics.Bitmap createNotificationThumb(android.graphics.Bitmap src) {
+        if (src == null || src.isRecycled()) return null;
+        try {
+            int size = 144;
+            int w = src.getWidth();
+            int h = src.getHeight();
+            if (w <= 0 || h <= 0) return null;
+            int side = Math.min(w, h);
+            int x = Math.max(0, (w - side) / 2);
+            int y = Math.max(0, (h - side) / 2);
+            android.graphics.Bitmap cropped = android.graphics.Bitmap.createBitmap(src, x, y, side, side);
+            android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(cropped, size, size, true);
+            if (cropped != scaled && cropped != src) {
+                cropped.recycle();
+            }
+            return scaled;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static android.graphics.Bitmap downloadNotificationBitmap(String urlStr) {
+        String targetUrl = normalizeDirectImageUrl(urlStr);
+        if (targetUrl.isEmpty()) return null;
+        try {
+            okhttp3.Request req = new okhttp3.Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SalamCaller/4.1")
+                    .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.5")
+                    .get()
+                    .build();
+            try (okhttp3.Response resp = IMAGE_CLIENT.newCall(req).execute()) {
+                if (!resp.isSuccessful() || resp.body() == null) {
+                    Log.w(TAG, "Notif image HTTP " + resp.code() + " for " + targetUrl);
+                    return null;
                 }
-                byte[] bytes = baos.toByteArray();
+                String ctype = resp.header("Content-Type", "");
+                if (ctype != null && ctype.toLowerCase(java.util.Locale.US).contains("text/html")) {
+                    Log.w(TAG, "Notif image URL returned HTML instead of image: " + targetUrl);
+                    return null;
+                }
+                byte[] bytes;
+                try (java.io.InputStream is = resp.body().byteStream();
+                     java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream()) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    int total = 0;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > 6 * 1024 * 1024) return null;
+                        baos.write(buf, 0, n);
+                    }
+                    bytes = baos.toByteArray();
+                }
+                if (bytes.length < 24) return null;
+
                 android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
                 bounds.inJustDecodeBounds = true;
                 android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+
+                // Keep bitmap well under Android's 1 MB Binder IPC limit (prevents silent drop on Android 12-16 / ColorOS)
+                int maxW = 720;
+                int maxH = 384;
                 int sample = 1;
-                while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) {
+                while ((bounds.outWidth / (sample * 2)) >= maxW || (bounds.outHeight / (sample * 2)) >= maxH) {
                     sample *= 2;
                 }
                 android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
                 opts.inSampleSize = sample;
-                return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                opts.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+                android.graphics.Bitmap decoded = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                if (decoded == null) {
+                    opts.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+                    decoded = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                }
+                if (decoded == null) return null;
+
+                int dw = decoded.getWidth();
+                int dh = decoded.getHeight();
+                if (dw > maxW || dh > maxH) {
+                    float scale = Math.min((float) maxW / dw, (float) maxH / dh);
+                    int tw = Math.max(1, Math.round(dw * scale));
+                    int th = Math.max(1, Math.round(dh * scale));
+                    android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(decoded, tw, th, true);
+                    if (scaled != decoded) {
+                        decoded.recycle();
+                    }
+                    return scaled;
+                }
+                return decoded;
             }
-        } catch (Exception ignored) {
+        } catch (Throwable e) {
+            Log.w(TAG, "Failed downloading notification image: " + e.getMessage());
             return null;
-        } finally {
-            if (conn != null) conn.disconnect();
         }
     }
 
@@ -676,7 +773,38 @@ public final class IPDialCallNotificationManager {
             String title,
             String message
     ) {
+        String cachedImg = c == null ? "" : IPDialToolsStore.getUpdateImageUrl(c);
+        showAppUpdateNotification(c, versionName, title, message, cachedImg);
+    }
+
+    public static void showAppUpdateNotification(
+            final Context c,
+            final String versionName,
+            final String title,
+            final String message,
+            final String imageUrl
+    ) {
         if (c == null || !canPostNotifications(c)) return;
+        final String safeImg = IPDialRemoteConfigManager.sanitizeHttpUrl(imageUrl);
+        if (!safeImg.isEmpty() && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            final Context appCtx = c.getApplicationContext();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    showAppUpdateNotificationInternal(appCtx, versionName, title, message, safeImg);
+                }
+            }, "SC-UPD-IMG").start();
+            return;
+        }
+        showAppUpdateNotificationInternal(c, versionName, title, message, safeImg);
+    }
+
+    private static void showAppUpdateNotificationInternal(
+            Context c,
+            String versionName,
+            String title,
+            String message,
+            String safeImg
+    ) {
         try {
             NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
@@ -699,7 +827,7 @@ public final class IPDialCallNotificationManager {
             Intent open = new Intent(c, MainActivity.class);
             open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             open.putExtra("open_update_dialog", true);
-            PendingIntent pi = PendingIntent.getActivity(c, 4701, open, piFlags);
+            PendingIntent pi = PendingIntent.getActivity(c, UPDATE_NOTIFICATION_ID, open, piFlags);
 
             String verLabel = (versionName != null && !versionName.trim().isEmpty()) ? ("v" + versionName.trim()) : "";
             String finalTitle = (title == null || title.trim().isEmpty())
@@ -709,10 +837,154 @@ public final class IPDialCallNotificationManager {
                     ? "Tap to view and install the latest version inside the app whenever you're ready."
                     : message.trim();
 
+            android.graphics.Bitmap bannerBmp = safeImg.isEmpty() ? null : downloadNotificationBitmap(safeImg);
+
             NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
                     .setSmallIcon(R.drawable.ic_stat_call)
                     .setColor(0xFF10B981)
                     .setColorized(false)
+                    .setContentTitle(finalTitle)
+                    .setContentText(finalMsg)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(pi);
+
+            if (bannerBmp != null) {
+                android.graphics.Bitmap thumbBmp = createNotificationThumb(bannerBmp);
+                NotificationCompat.BigPictureStyle style = new NotificationCompat.BigPictureStyle()
+                        .bigPicture(bannerBmp)
+                        .bigLargeIcon((android.graphics.Bitmap) null)
+                        .setBigContentTitle(finalTitle)
+                        .setSummaryText(finalMsg);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    style.showBigPictureWhenCollapsed(true);
+                }
+                b.setLargeIcon(thumbBmp != null ? thumbBmp : bannerBmp).setStyle(style);
+            } else {
+                b.setStyle(new NotificationCompat.BigTextStyle().bigText(finalMsg));
+            }
+
+            nm.notify(UPDATE_NOTIFICATION_ID, b.build());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed update notification", e);
+        }
+    }
+
+    public static void showMaintenanceNotification(
+            final Context c,
+            final String title,
+            final String message,
+            final String eta,
+            final boolean blocking,
+            final String imageUrl
+    ) {
+        if (c == null || !canPostNotifications(c)) return;
+        final String safeImg = IPDialRemoteConfigManager.sanitizeHttpUrl(imageUrl);
+        if (!safeImg.isEmpty() && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            final Context appCtx = c.getApplicationContext();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    showMaintenanceNotificationInternal(appCtx, title, message, eta, blocking, safeImg);
+                }
+            }, "SC-MAINT-IMG").start();
+            return;
+        }
+        showMaintenanceNotificationInternal(c, title, message, eta, blocking, safeImg);
+    }
+
+    private static void showMaintenanceNotificationInternal(
+            Context c,
+            String title,
+            String message,
+            String eta,
+            boolean blocking,
+            String safeImg
+    ) {
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String soundKey = IPDialSoundManager.getNotificationSoundChannelKey(c);
+            String channelId = "admin_announcements_v2_" + soundKey;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ensureCustomNotificationChannel(
+                        c, nm, channelId, "admin_announcements_v2_",
+                        "App Announcements",
+                        "Important announcements and alerts from Salam Caller Admin"
+                );
+            }
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Intent open = new Intent(c, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(c, MAINTENANCE_NOTIFICATION_ID, open, piFlags);
+
+            String baseTitle = (title == null || title.trim().isEmpty()) ? "App Maintenance" : title.trim();
+            String finalTitle = blocking ? ("⚠️ " + baseTitle) : ("🛠️ " + baseTitle);
+            String cleanMsg = (message == null || message.trim().isEmpty())
+                    ? "Maintenance notice from Salam Caller Admin."
+                    : message.trim();
+            String finalMsg = (eta != null && !eta.trim().isEmpty())
+                    ? (cleanMsg + " (ETA: " + eta.trim() + ")")
+                    : cleanMsg;
+
+            android.graphics.Bitmap bannerBmp = safeImg.isEmpty() ? null : downloadNotificationBitmap(safeImg);
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_message)
+                    .setColor(0xFFE37400)
+                    .setContentTitle(finalTitle)
+                    .setContentText(finalMsg)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(pi);
+
+            if (bannerBmp != null) {
+                android.graphics.Bitmap thumbBmp = createNotificationThumb(bannerBmp);
+                NotificationCompat.BigPictureStyle style = new NotificationCompat.BigPictureStyle()
+                        .bigPicture(bannerBmp)
+                        .bigLargeIcon((android.graphics.Bitmap) null)
+                        .setBigContentTitle(finalTitle)
+                        .setSummaryText(finalMsg);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    style.showBigPictureWhenCollapsed(true);
+                }
+                b.setLargeIcon(thumbBmp != null ? thumbBmp : bannerBmp).setStyle(style);
+            } else {
+                b.setStyle(new NotificationCompat.BigTextStyle().bigText(finalMsg));
+            }
+            nm.notify(MAINTENANCE_NOTIFICATION_ID, b.build());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed maintenance notification", e);
+        }
+    }
+
+    public static void showApiStatusNotification(Context c, String title, String message) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String soundKey = IPDialSoundManager.getNotificationSoundChannelKey(c);
+            String channelId = "admin_announcements_v2_" + soundKey;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ensureCustomNotificationChannel(
+                        c, nm, channelId, "admin_announcements_v2_",
+                        "App Announcements",
+                        "Important announcements and alerts from Salam Caller Admin"
+                );
+            }
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Intent open = new Intent(c, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(c, API_STATUS_NOTIFICATION_ID, open, piFlags);
+
+            String finalTitle = (title == null || title.trim().isEmpty()) ? "Balance API Status Updated" : title.trim();
+            String finalMsg = (message == null || message.trim().isEmpty()) ? "Admin updated Balance API access rules." : message.trim();
+
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_message)
+                    .setColor(0xFF0284C7)
                     .setContentTitle(finalTitle)
                     .setContentText(finalMsg)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(finalMsg))
@@ -721,9 +993,9 @@ public final class IPDialCallNotificationManager {
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(pi);
 
-            nm.notify(4701, b.build());
+            nm.notify(API_STATUS_NOTIFICATION_ID, b.build());
         } catch (Exception e) {
-            Log.e(TAG, "Failed update notification", e);
+            Log.e(TAG, "Failed API status notification", e);
         }
     }
 

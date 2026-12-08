@@ -152,6 +152,29 @@ public final class IPDialFeatureStore {
             String balanceApiToken,
             boolean activate
     ) {
+        return saveSipAccount(
+                c, accountId, domain, username, password, port, transport, displayName,
+                balanceApiUrl, balanceApiToken, activate,
+                getSipOutboundProxy(c), getSipRegularProxy(c), isSipUseIpv6Sdp(c)
+        );
+    }
+
+    public static synchronized String saveSipAccount(
+            Context c,
+            String accountId,
+            String domain,
+            String username,
+            String password,
+            int port,
+            String transport,
+            String displayName,
+            String balanceApiUrl,
+            String balanceApiToken,
+            boolean activate,
+            String outboundProxy,
+            String regularProxy,
+            boolean useIpv6Sdp
+    ) {
         if (c == null) return "";
         String cleanDomain = domain == null ? "" : domain.trim();
         String cleanUser = username == null ? "" : username.trim();
@@ -162,6 +185,8 @@ public final class IPDialFeatureStore {
         String cleanName = displayName == null ? "" : displayName.trim();
         String cleanBalUrl = balanceApiUrl == null ? "" : balanceApiUrl.trim();
         String cleanBalTok = balanceApiToken == null ? "" : balanceApiToken.trim();
+        String cleanOutProxy = outboundProxy == null ? "" : outboundProxy.trim();
+        String cleanRegProxy = regularProxy == null ? "" : regularProxy.trim();
 
         String targetId = (accountId != null && !accountId.trim().isEmpty())
                 ? accountId.trim()
@@ -192,6 +217,9 @@ public final class IPDialFeatureStore {
                     replaced.put("display_name", cleanName);
                     replaced.put("balance_api_url", cleanBalUrl);
                     replaced.put("balance_api_token", cleanBalTok);
+                    replaced.put("outbound_proxy", cleanOutProxy);
+                    replaced.put("regular_proxy", cleanRegProxy);
+                    replaced.put("use_ipv6_sdp", useIpv6Sdp);
                     replaced.put("balance", preservedBal);
                     replaced.put("currency", preservedCur);
                     replaced.put("is_active", activate || item.optBoolean("is_active", false));
@@ -217,6 +245,9 @@ public final class IPDialFeatureStore {
                 added.put("display_name", cleanName);
                 added.put("balance_api_url", cleanBalUrl);
                 added.put("balance_api_token", cleanBalTok);
+                added.put("outbound_proxy", cleanOutProxy);
+                added.put("regular_proxy", cleanRegProxy);
+                added.put("use_ipv6_sdp", useIpv6Sdp);
                 added.put("balance", "");
                 added.put("currency", "");
                 added.put("is_active", activate || out.length() == 0);
@@ -227,6 +258,7 @@ public final class IPDialFeatureStore {
             p(c).edit().putString("sip_accounts_list", out.toString()).apply();
             if (activate && !cleanDomain.isEmpty() && !cleanUser.isEmpty()) {
                 writeActiveSipPrefs(c, targetId, cleanUser, cleanPass, cleanDomain, cleanPort, cleanTr, cleanName);
+                setSipProxySettings(c, cleanOutProxy, cleanRegProxy, useIpv6Sdp);
                 setBalanceApi(c, cleanBalUrl, cleanBalTok);
                 if (!preservedBal.isEmpty()) {
                     setBalance(c, preservedBal, preservedCur);
@@ -263,6 +295,12 @@ public final class IPDialFeatureStore {
                     match.optInt("port", 5060),
                     match.optString("transport", "UDP"),
                     match.optString("display_name", "")
+            );
+            setSipProxySettings(
+                    c,
+                    match.optString("outbound_proxy", ""),
+                    match.optString("regular_proxy", ""),
+                    match.optBoolean("use_ipv6_sdp", false)
             );
             setBalanceApi(c, match.optString("balance_api_url", ""), match.optString("balance_api_token", ""));
             String bal = sanitizeBalanceValue(match.optString("balance", ""));
@@ -374,6 +412,50 @@ public final class IPDialFeatureStore {
     public static String getAccountName(Context c) {
         String n = p(c).getString("account_name", "");
         return n.isEmpty() ? cfg(c).getString("display", "") : n;
+    }
+
+    public static void setSipProxySettings(Context c, String outboundProxy, String regularProxy, boolean useIpv6Sdp) {
+        if (c == null) return;
+        String cleanOut = outboundProxy == null ? "" : outboundProxy.trim();
+        String cleanReg = regularProxy == null ? "" : regularProxy.trim();
+        p(c).edit()
+                .putString("sip_outbound_proxy", cleanOut)
+                .putString("sip_regular_proxy", cleanReg)
+                .putBoolean("sip_use_ipv6_sdp", useIpv6Sdp)
+                .apply();
+        // Also persist on the currently active account entry in sip_accounts_list
+        try {
+            String activeId = p(c).getString("active_sip_account_id", "");
+            if (!activeId.isEmpty()) {
+                JSONArray arr = getSipAccountsJson(c);
+                boolean changed = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject obj = arr.optJSONObject(i);
+                    if (obj != null && activeId.equals(obj.optString("id", ""))) {
+                        obj.put("outbound_proxy", cleanOut);
+                        obj.put("regular_proxy", cleanReg);
+                        obj.put("use_ipv6_sdp", useIpv6Sdp);
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed) {
+                    p(c).edit().putString("sip_accounts_list", arr.toString()).apply();
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static String getSipOutboundProxy(Context c) {
+        return c == null ? "" : p(c).getString("sip_outbound_proxy", "").trim();
+    }
+
+    public static String getSipRegularProxy(Context c) {
+        return c == null ? "" : p(c).getString("sip_regular_proxy", "").trim();
+    }
+
+    public static boolean isSipUseIpv6Sdp(Context c) {
+        return c != null && p(c).getBoolean("sip_use_ipv6_sdp", false);
     }
 
     public static void clearSipProfile(Context c) {

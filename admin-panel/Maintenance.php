@@ -33,6 +33,11 @@ $dynamicItems = get_dynamic_items($pdo);
 $balanceApiTemplate = build_effective_balance_api_template($pdo);
 $sipApiEnabled = get_setting($pdo, 'sip_api_enabled', '1') === '1';
 $sipApiAccessMode = get_sip_api_access_mode($pdo);
+$sipApiMaintenance = get_setting($pdo, 'sip_api_maintenance', '0') === '1' || $sipApiAccessMode === 'maintenance';
+$sipApiMaintenanceMsg = trim(get_setting($pdo, 'sip_api_maintenance_msg', 'Balance API is temporarily under maintenance. Please try again later.'));
+$sipApiShowUrl = get_setting($pdo, 'sip_api_show_url', '0') === '1';
+$sipApiGlobalLimit = max(0, min(1000000, (int)get_setting($pdo, 'sip_api_global_limit', '0')));
+$sipApiGlobalUsed = max(0, (int)get_setting($pdo, 'sip_api_global_used', '0'));
 $sipApiRequireKey = ($sipApiAccessMode === 'private_key');
 $sipApiAppKey = trim(get_setting($pdo, 'sip_api_app_key', ''));
 $sipRechargeUrlTemplate = trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge'));
@@ -69,11 +74,17 @@ if (wants_json_response()) {
         'balance_api_template' => $balanceApiTemplate,
         'sip_api_enabled' => $sipApiEnabled && $sipApiAccessMode !== 'locked',
         'sip_api_access_mode' => $sipApiAccessMode,
+        'sip_api_maintenance' => $sipApiMaintenance,
+        'sip_api_maintenance_msg' => $sipApiMaintenanceMsg,
+        'sip_api_show_url' => $sipApiShowUrl,
+        'sip_api_global_limit' => $sipApiGlobalLimit,
+        'sip_api_global_used' => $sipApiGlobalUsed,
         'sip_api_require_key' => $sipApiRequireKey,
         'sip_api_has_key' => $sipApiAppKey !== '',
         'sip_api_app_key' => $sipApiAppKey,
         'sip_recharge_url_template' => $sipRechargeUrlTemplate,
         'panel_version' => '4.1',
+        'domain' => 'salam864.shop',
         'updated_at' => time(),
     ]);
 }

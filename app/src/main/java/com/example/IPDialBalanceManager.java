@@ -445,7 +445,10 @@ public final class IPDialBalanceManager {
         final int port = IPDialFeatureStore.getSipPort(context);
         final boolean adminApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(context);
         final String accessMode = IPDialToolsStore.getRemoteSipApiAccessMode(context);
-        final String effectiveKey = resolveEffectiveApiKey(context);
+        final boolean apiMaint = IPDialToolsStore.isRemoteSipApiMaintenance(context);
+        final String apiMaintMsg = IPDialToolsStore.getRemoteSipApiMaintenanceMsg(context);
+        final boolean isPublicMode = "public_free".equalsIgnoreCase(accessMode) || "public_limit".equalsIgnoreCase(accessMode);
+        final String effectiveKey = isPublicMode ? "" : resolveEffectiveApiKey(context);
 
         new Thread(new Runnable() {
             @Override public void run() {
@@ -455,7 +458,7 @@ public final class IPDialBalanceManager {
                             : endpointOrTemplate.trim();
                     boolean isManaged = isManagedSipApiUrl(rawTpl);
                     if (isManaged) {
-                        String gateErr = checkManagedAccessGate(adminApiEnabled, accessMode, effectiveKey);
+                        String gateErr = checkManagedAccessGate(adminApiEnabled, accessMode, effectiveKey, apiMaint, apiMaintMsg);
                         if (!gateErr.isEmpty()) {
                             final String blockedMsg = gateErr;
                             new Handler(Looper.getMainLooper()).post(new Runnable() {
@@ -471,15 +474,31 @@ public final class IPDialBalanceManager {
 
                     String url = expandTemplate(rawTpl, server, user, port, pass);
                     if (isManaged) {
-                        url = applyConfiguredApiKeyIfNeeded(url, effectiveKey);
+                        if (isPublicMode) {
+                            url = stripKeyFromManagedUrl(url);
+                        } else {
+                            url = applyConfiguredApiKeyIfNeeded(url, effectiveKey);
+                        }
                     }
                     Map<String, String> hdrs = authHeaders(token);
-                    if (isManaged && !effectiveKey.isEmpty()) {
+                    if (isManaged && !isPublicMode && !effectiveKey.isEmpty()) {
                         hdrs.put("X-Api-Key", effectiveKey);
                     }
                     HttpResp resp = requestHttpWithTimeouts("GET", url, null, null, hdrs, null, 4500, 15000);
                     String adminRejection = parseApiRejectionMessage(resp.code, resp.body);
                     ParsedBalance parsed = parseBalanceResponse(resp.body);
+
+                    // Sync live global quota from response JSON if present
+                    try {
+                        if (resp.body != null && resp.body.trim().startsWith("{")) {
+                            JSONObject rj = new JSONObject(resp.body.trim());
+                            JSONObject q = rj.optJSONObject("quota");
+                            if (q != null && "global".equalsIgnoreCase(q.optString("scope", ""))) {
+                                if (q.has("limit")) IPDialToolsStore.setRemoteSipApiGlobalLimit(context, q.optInt("limit", 0));
+                                if (q.has("used")) IPDialToolsStore.setRemoteSipApiGlobalUsed(context, q.optInt("used", 0));
+                            }
+                        }
+                    } catch (Exception ignored) {}
 
                     if (parsed.found) {
                         IPDialFeatureStore.setBalance(context, parsed.balance, parsed.currency);
@@ -515,18 +534,76 @@ public final class IPDialBalanceManager {
         return IPDialToolsStore.getRemoteSipApiAppKey(context);
     }
 
+    private static String stripKeyFromManagedUrl(String url) {
+        if (url == null) return "";
+        String cleaned = url.replaceAll("(?i):(?:key|api_key):[^:&]*", "");
+        cleaned = cleaned.replaceAll("(?i)([?&])(?:key|api_key)=[^&]*&?", "$1");
+        while (cleaned.endsWith("?") || cleaned.endsWith("&") || cleaned.endsWith(":")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        return cleaned;
+    }
+
     public static String checkManagedAccessGate(boolean adminApiEnabled, String accessMode, String effectiveKey) {
+        return checkManagedAccessGate(adminApiEnabled, accessMode, effectiveKey, false, "");
+    }
+
+    public static String checkManagedAccessGate(
+            boolean adminApiEnabled,
+            String accessMode,
+            String effectiveKey,
+            boolean apiMaintenance,
+            String apiMaintenanceMsg
+    ) {
         String mode = accessMode == null ? "private_key" : accessMode.trim().toLowerCase(Locale.US);
         if (!adminApiEnabled || "locked".equals(mode)) {
             return "Authorities Unavailable — API access is disabled by Administrator.";
         }
-        if ("public_free".equals(mode)) {
+        if (apiMaintenance || "maintenance".equals(mode)) {
+            String msg = (apiMaintenanceMsg == null || apiMaintenanceMsg.trim().isEmpty())
+                    ? "Balance API is temporarily under maintenance. Please try again later."
+                    : apiMaintenanceMsg.trim();
+            return "Maintenance Mode — " + msg;
+        }
+        if ("public_free".equals(mode) || "public_limit".equals(mode)) {
             return "";
         }
         if (effectiveKey == null || effectiveKey.trim().isEmpty()) {
             return "Authorities Unavailable — Valid API Key required by Administrator.";
         }
         return "";
+    }
+
+    public static String buildShareableApiUrl(Context context, boolean includeSipCredentials) {
+        if (context == null) return "";
+        String tpl = IPDialToolsStore.getRemoteBalanceApiTemplate(context);
+        if (tpl == null || tpl.trim().isEmpty()) {
+            tpl = "https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}";
+        }
+        String mode = IPDialToolsStore.getRemoteSipApiAccessMode(context);
+        boolean isPublic = "public_free".equalsIgnoreCase(mode) || "public_limit".equalsIgnoreCase(mode);
+        String out = tpl.trim();
+        if (isPublic) {
+            out = stripKeyFromManagedUrl(out);
+        } else {
+            String key = resolveEffectiveApiKey(context);
+            if (!key.isEmpty()) {
+                out = applyConfiguredApiKeyIfNeeded(out, key);
+            } else if (!out.toLowerCase(Locale.US).contains(":key:") && !out.toLowerCase(Locale.US).contains("key=")) {
+                out = out + ":key:{key}";
+            }
+        }
+        if (includeSipCredentials) {
+            String server = normalizeHost(IPDialFeatureStore.getSipServer(context));
+            String user = IPDialFeatureStore.getSipUser(context);
+            String pass = IPDialFeatureStore.getSipPass(context);
+            int port = IPDialFeatureStore.getSipPort(context);
+            if (!server.isEmpty()) out = out.replace("{domain}", server);
+            if (!user.isEmpty()) out = out.replace("{user}", user);
+            out = out.replace("{port}", String.valueOf(port > 0 ? port : 5060));
+            if (!pass.isEmpty()) out = out.replace("{pass}", pass);
+        }
+        return out;
     }
 
     public static String maskApiKey(String key) {
@@ -547,12 +624,21 @@ public final class IPDialBalanceManager {
             String effectiveKey
     ) {
         StringBuilder sb = new StringBuilder();
-        String modeLabel = "public_free".equals(accessMode)
-                ? "Public Free (No Key / No Limit)"
-                : ("locked".equals(accessMode) ? "Locked (Authorities Unavailable)" : "Protected (Key & Limit)");
-        sb.append("Gateway: Protected Admin Relay\n");
+        String modeLabel;
+        if ("public_free".equalsIgnoreCase(accessMode)) {
+            modeLabel = "Public Free (No Key / Unlimited)";
+        } else if ("public_limit".equalsIgnoreCase(accessMode)) {
+            modeLabel = "Public + Global Limit (No Key)";
+        } else if ("maintenance".equalsIgnoreCase(accessMode)) {
+            modeLabel = "Maintenance Mode";
+        } else if ("locked".equalsIgnoreCase(accessMode)) {
+            modeLabel = "Locked (Authorities Unavailable)";
+        } else {
+            modeLabel = "Protected (Key & Limit)";
+        }
+        sb.append("Gateway: salam864.shop Admin Relay\n");
         sb.append("Mode: ").append(modeLabel).append("\n");
-        if (!"public_free".equals(accessMode)) {
+        if (!"public_free".equalsIgnoreCase(accessMode) && !"public_limit".equalsIgnoreCase(accessMode)) {
             sb.append("Key: ").append(maskApiKey(effectiveKey)).append("\n");
         }
         if (parsed.found) {

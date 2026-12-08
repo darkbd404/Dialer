@@ -644,9 +644,11 @@ fun BalanceApiTesterDialog(
     onSavePersonalKey: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var personalKeyInput by remember(state.userPersonalApiKey) {
         mutableStateOf(state.userPersonalApiKey)
     }
+    var includeSipCredsInUrl by remember { mutableStateOf(false) }
 
     val effectiveKey = remember(state.userPersonalApiKey, state.sipApiAppKey) {
         state.userPersonalApiKey.trim().ifBlank { state.sipApiAppKey.trim() }
@@ -659,25 +661,61 @@ fun BalanceApiTesterDialog(
     val maskedKey = remember(effectiveKey) {
         if (effectiveKey.isBlank()) "Not configured" else IPDialBalanceManager.maskApiKey(effectiveKey)
     }
-    val accessGateBlock = remember(state.sipApiEnabled, state.sipApiAccessMode, effectiveKey) {
+    val normalizedMode = state.sipApiAccessMode.trim().lowercase()
+    val isLocked = !state.sipApiEnabled || normalizedMode == "locked"
+    val isMaintenance = !isLocked && (state.sipApiMaintenance || normalizedMode == "maintenance")
+    val isPublicFree = !isLocked && !isMaintenance && normalizedMode == "public_free"
+    val isPublicLimit = !isLocked && !isMaintenance && normalizedMode == "public_limit"
+    val isNoKeyMode = isPublicFree || isPublicLimit
+
+    val accessGateBlock = remember(
+        state.sipApiEnabled,
+        state.sipApiAccessMode,
+        effectiveKey,
+        state.sipApiMaintenance,
+        state.sipApiMaintenanceMsg
+    ) {
         IPDialBalanceManager.checkManagedAccessGate(
             state.sipApiEnabled,
             state.sipApiAccessMode,
-            effectiveKey
+            effectiveKey,
+            state.sipApiMaintenance,
+            state.sipApiMaintenanceMsg
         )
     }
-    val isPublicFree = state.sipApiEnabled && state.sipApiAccessMode.equals("public_free", ignoreCase = true)
     val isAuthorized = accessGateBlock.isNullOrBlank()
 
     val (modeLabel, modeColor) = when {
-        !state.sipApiEnabled || state.sipApiAccessMode.equals("locked", ignoreCase = true) ->
-            "Authorities Unavailable" to CrimsonAlert
-        isPublicFree ->
-            "Public Free" to EmeraldCall
-        effectiveKey.isNotBlank() ->
-            "Protected • Key & Limit" to GoogleBlue
-        else ->
-            "Authorities Unavailable" to CrimsonAlert
+        isLocked -> "Authorities Unavailable" to CrimsonAlert
+        isMaintenance -> "Maintenance" to AmberSim2
+        isPublicFree -> "Public Free" to EmeraldCall
+        isPublicLimit -> {
+            val quotaTag = if (state.sipApiGlobalLimit > 0) {
+                " (${state.sipApiGlobalUsed}/${state.sipApiGlobalLimit})"
+            } else {
+                ""
+            }
+            "Public • Limited$quotaTag" to CyanSip
+        }
+        effectiveKey.isNotBlank() -> "Protected • Key & Limit" to GoogleBlue
+        else -> "Authorities Unavailable" to CrimsonAlert
+    }
+
+    val shareableUrl = remember(
+        state.sipApiShowUrl,
+        state.sipApiAccessMode,
+        state.balanceApiTemplate,
+        state.sipServer,
+        state.sipUsername,
+        state.sipPort,
+        effectiveKey,
+        includeSipCredsInUrl
+    ) {
+        if (state.sipApiShowUrl) {
+            IPDialBalanceManager.buildShareableApiUrl(context, includeSipCredsInUrl)
+        } else {
+            ""
+        }
     }
 
     AlertDialog(
@@ -738,7 +776,11 @@ fun BalanceApiTesterDialog(
                             text = if (state.balanceText.isNotBlank()) {
                                 "${state.balanceText} ${state.balanceCurrency}".trim()
                             } else {
-                                if (isAuthorized) "Tap Check Live Balance below" else "Authorities Unavailable"
+                                when {
+                                    isAuthorized -> "Tap Check Live Balance below"
+                                    isMaintenance -> "API Under Maintenance"
+                                    else -> "Authorities Unavailable"
+                                }
                             },
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.ExtraBold,
@@ -755,10 +797,41 @@ fun BalanceApiTesterDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        if (!isLocked && !isPublicFree && state.sipApiGlobalLimit > 0) {
+                            val used = state.sipApiGlobalUsed.coerceAtLeast(0)
+                            val limit = state.sipApiGlobalLimit.coerceAtLeast(1)
+                            val progress = (used.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
+                            val remaining = (limit - used).coerceAtLeast(0)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Global Quota: $used / $limit",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "$remaining left",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (remaining == 0) CrimsonAlert else modeColor
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape),
+                                color = if (remaining == 0) CrimsonAlert else modeColor,
+                                trackColor = modeColor.copy(alpha = 0.16f)
+                            )
+                        }
                     }
                 }
 
-                // Read-only masked gateway card (main API URL and full keys stay hidden)
+                // Gateway endpoint visibility (shown ONLY when Admin turns ON sip_api_show_url)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
@@ -767,49 +840,125 @@ fun BalanceApiTesterDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Lock,
+                                imageVector = if (state.sipApiShowUrl) Icons.Rounded.Public else Icons.Rounded.Lock,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = if (state.sipApiShowUrl) EmeraldCall else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Endpoint: Protected Admin Gateway (Hidden)",
+                                text = if (state.sipApiShowUrl) {
+                                    "Third-Party API URL (Enabled by Admin)"
+                                } else {
+                                    "Endpoint: Protected Admin Gateway (Hidden by Admin)"
+                                },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Active Key: $maskedKey",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = keySourceLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary
-                            )
+
+                        if (state.sipApiShowUrl && shareableUrl.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Text(
+                                    text = shareableUrl,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp)
+                                        .testTag("shareable_balance_api_url_text")
+                                )
+                            }
+                            if (state.sipUsername.isNotBlank() && state.sipServer.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { includeSipCredsInUrl = !includeSipCredsInUrl }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = includeSipCredsInUrl,
+                                        onCheckedChange = { includeSipCredsInUrl = it },
+                                        modifier = Modifier.testTag("include_sip_creds_checkbox")
+                                    )
+                                    Text(
+                                        text = "Include active SIP credentials in URL",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                        as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(
+                                        android.content.ClipData.newPlainText("Salam Caller Balance API URL", shareableUrl)
+                                    )
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "API URL copied for third-party use",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("copy_balance_api_url_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy API URL")
+                            }
                         }
+
+                        if (!isNoKeyMode) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Active Key: $maskedKey",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = keySourceLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
                         Text(
-                            text = if (isPublicFree) {
-                                "Public Free mode enabled for API to Balance Check (no key or limit required). Regular in-app balance stays active everywhere."
-                            } else {
-                                "Key & limit lock applies only to API to Balance Check. Normal in-app SIP balance remains active everywhere."
+                            text = when {
+                                isPublicFree ->
+                                    "Public Free Unlimited mode — no API key or quota limit required. Regular in-app balance stays active everywhere."
+                                isPublicLimit ->
+                                    "Public Limited mode — no API key needed (1 check = 1 global quota count). Regular in-app balance stays active everywhere."
+                                isMaintenance ->
+                                    "API to Balance Check is temporarily paused for maintenance. Regular in-app SIP balance remains active."
+                                isLocked ->
+                                    "API to Balance Check is locked by Admin. Regular in-app SIP balance remains active everywhere."
+                                else ->
+                                    "Protected Key & Limit mode applies only to API to Balance Check. Normal in-app SIP balance remains active everywhere."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -817,8 +966,8 @@ fun BalanceApiTesterDialog(
                     }
                 }
 
-                // Optional personal API key override issued by Administrator
-                if (!isPublicFree) {
+                // Optional personal API key override (hidden in public_free and public_limit modes)
+                if (!isNoKeyMode && !isLocked && !isMaintenance) {
                     OutlinedTextField(
                         value = personalKeyInput,
                         onValueChange = { personalKeyInput = it },
@@ -874,9 +1023,11 @@ fun BalanceApiTesterDialog(
                 }
 
                 if (!isAuthorized && !state.isTestingBalanceApi) {
+                    val bannerBg = if (isMaintenance) AmberSim2.copy(alpha = 0.16f) else MaterialTheme.colorScheme.errorContainer
+                    val bannerFg = if (isMaintenance) AmberSim2 else MaterialTheme.colorScheme.onErrorContainer
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.errorContainer
+                        color = bannerBg
                     ) {
                         Row(
                             modifier = Modifier
@@ -886,15 +1037,17 @@ fun BalanceApiTesterDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.GppBad,
+                                imageVector = if (isMaintenance) Icons.Rounded.Build else Icons.Rounded.GppBad,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                tint = bannerFg,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Authorities Unavailable — Access controlled by Administrator.",
+                                text = accessGateBlock.orEmpty().ifBlank {
+                                    "Authorities Unavailable — Access controlled by Administrator."
+                                },
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                color = if (isMaintenance) MaterialTheme.colorScheme.onSurface else bannerFg
                             )
                         }
                     }
@@ -906,7 +1059,7 @@ fun BalanceApiTesterDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Checking protected gateway (1 request)...", style = MaterialTheme.typography.bodySmall)
+                        Text("Checking gateway (1 request)...", style = MaterialTheme.typography.bodySmall)
                     }
                 } else if (state.balanceApiTestResult.isNotBlank()) {
                     Surface(
@@ -926,7 +1079,7 @@ fun BalanceApiTesterDialog(
 
                 Button(
                     onClick = {
-                        if (personalKeyInput.trim() != state.userPersonalApiKey.trim()) {
+                        if (!isNoKeyMode && personalKeyInput.trim() != state.userPersonalApiKey.trim()) {
                             onSavePersonalKey(personalKeyInput.trim())
                         }
                         onTestApi("", "")

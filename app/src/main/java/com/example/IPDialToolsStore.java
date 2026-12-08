@@ -518,7 +518,11 @@ public final class IPDialToolsStore {
     public static void setRemoteSipApiAccessMode(Context c, String mode) {
         if (c == null) return;
         String clean = mode == null ? "private_key" : mode.trim().toLowerCase(Locale.US);
-        if (!"private_key".equals(clean) && !"public_free".equals(clean) && !"locked".equals(clean)) {
+        if (!"private_key".equals(clean)
+                && !"public_limit".equals(clean)
+                && !"public_free".equals(clean)
+                && !"maintenance".equals(clean)
+                && !"locked".equals(clean)) {
             clean = "private_key";
         }
         p(c).edit().putString("remote_sip_api_access_mode", clean).apply();
@@ -527,10 +531,82 @@ public final class IPDialToolsStore {
     public static String getRemoteSipApiAccessMode(Context c) {
         if (c == null) return "private_key";
         String raw = p(c).getString("remote_sip_api_access_mode", "private_key").trim().toLowerCase(Locale.US);
-        if ("public_free".equals(raw) || "locked".equals(raw) || "private_key".equals(raw)) {
+        if ("public_free".equals(raw)
+                || "public_limit".equals(raw)
+                || "maintenance".equals(raw)
+                || "locked".equals(raw)
+                || "private_key".equals(raw)) {
             return raw;
         }
         return "private_key";
+    }
+
+    public static void setRemoteSipApiMaintenance(Context c, boolean enabled) {
+        if (c == null) return;
+        p(c).edit().putBoolean("remote_sip_api_maintenance", enabled).apply();
+    }
+
+    public static boolean isRemoteSipApiMaintenance(Context c) {
+        if (c == null) return false;
+        return p(c).getBoolean("remote_sip_api_maintenance", false)
+                || "maintenance".equalsIgnoreCase(getRemoteSipApiAccessMode(c));
+    }
+
+    public static void setRemoteSipApiMaintenanceMsg(Context c, String msg) {
+        if (c == null) return;
+        String clean = msg == null ? "" : msg.trim();
+        p(c).edit().putString("remote_sip_api_maintenance_msg", clean).apply();
+    }
+
+    public static String getRemoteSipApiMaintenanceMsg(Context c) {
+        if (c == null) return "Balance API is temporarily under maintenance. Please try again later.";
+        String raw = p(c).getString("remote_sip_api_maintenance_msg", "").trim();
+        return raw.isEmpty() ? "Balance API is temporarily under maintenance. Please try again later." : raw;
+    }
+
+    public static void setRemoteSipApiShowUrl(Context c, boolean show) {
+        if (c == null) return;
+        p(c).edit().putBoolean("remote_sip_api_show_url", show).apply();
+    }
+
+    public static boolean isRemoteSipApiShowUrl(Context c) {
+        return c != null && p(c).getBoolean("remote_sip_api_show_url", false);
+    }
+
+    public static void setRemoteSipApiGlobalLimit(Context c, int limit) {
+        if (c == null) return;
+        p(c).edit().putInt("remote_sip_api_global_limit", Math.max(0, Math.min(1000000, limit))).apply();
+    }
+
+    public static int getRemoteSipApiGlobalLimit(Context c) {
+        return c == null ? 0 : Math.max(0, p(c).getInt("remote_sip_api_global_limit", 0));
+    }
+
+    public static void setRemoteSipApiGlobalUsed(Context c, int used) {
+        if (c == null) return;
+        p(c).edit().putInt("remote_sip_api_global_used", Math.max(0, used)).apply();
+    }
+
+    public static int getRemoteSipApiGlobalUsed(Context c) {
+        return c == null ? 0 : Math.max(0, p(c).getInt("remote_sip_api_global_used", 0));
+    }
+
+    public static void setLastNotifiedMaintenanceTag(Context c, String tag) {
+        if (c == null) return;
+        p(c).edit().putString("last_notified_maint_tag", tag == null ? "" : tag.trim()).apply();
+    }
+
+    public static String getLastNotifiedMaintenanceTag(Context c) {
+        return c == null ? "" : p(c).getString("last_notified_maint_tag", "").trim();
+    }
+
+    public static void setLastNotifiedApiStatusTag(Context c, String tag) {
+        if (c == null) return;
+        p(c).edit().putString("last_notified_api_status_tag", tag == null ? "" : tag.trim()).apply();
+    }
+
+    public static String getLastNotifiedApiStatusTag(Context c) {
+        return c == null ? "" : p(c).getString("last_notified_api_status_tag", "").trim();
     }
 
     public static void setUserPersonalApiKey(Context c, String apiKey) {
@@ -618,6 +694,15 @@ public final class IPDialToolsStore {
     public static String getVoiceQualityMode(Context c) {
         if (c == null) return SipHdAudioEngine.MODE_AUTO;
         return p(c).getString("voice_quality_mode", SipHdAudioEngine.MODE_AUTO);
+    }
+
+    public static void setNoiseCancellationEnabled(Context c, boolean enabled) {
+        if (c == null) return;
+        p(c).edit().putBoolean("smart_noise_cancellation_enabled", enabled).apply();
+    }
+
+    public static boolean isNoiseCancellationEnabled(Context c) {
+        return c == null || p(c).getBoolean("smart_noise_cancellation_enabled", true);
     }
 
     private IPDialToolsStore() {}

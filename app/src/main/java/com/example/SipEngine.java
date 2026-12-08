@@ -65,10 +65,107 @@ public class SipEngine {
     private volatile String password;
     private volatile String server;
     private volatile int serverPort = 5060;
+    private volatile String outboundProxy = "";
+    private volatile String regularProxy = "";
+    private volatile boolean useIpv6Sdp = false;
     private volatile String localIp = "0.0.0.0";
     private volatile int localSipPort;
     private volatile InetAddress cachedServerAddress;
     private volatile String cachedServerHost;
+    private volatile boolean noiseCancellationEnabled = true;
+
+    public void setProxyConfig(String outboundProxyRaw, String regularProxyRaw, boolean ipv6InSdp) {
+        this.outboundProxy = sanitizeProxySpec(outboundProxyRaw);
+        this.regularProxy = sanitizeProxySpec(regularProxyRaw);
+        this.useIpv6Sdp = ipv6InSdp;
+        this.cachedServerAddress = null;
+        this.cachedServerHost = null;
+    }
+
+    public void setNoiseCancellationEnabled(boolean enabled) {
+        this.noiseCancellationEnabled = enabled;
+        SipHdAudioEngine.setGlobalNoiseCancellationEnabled(enabled);
+        try {
+            if (noiseSuppressor != null) noiseSuppressor.setEnabled(enabled);
+        } catch (Exception ignored) {}
+    }
+
+    private static String sanitizeProxySpec(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.toLowerCase(Locale.US).startsWith("sip:")) s = s.substring(4);
+        else if (s.toLowerCase(Locale.US).startsWith("sips:")) s = s.substring(5);
+        int semi = s.indexOf(';');
+        if (semi >= 0) s = s.substring(0, semi);
+        int slash = s.indexOf('/');
+        if (slash >= 0) s = s.substring(0, slash);
+        return s.trim();
+    }
+
+    private String resolveFirstHopHost() {
+        String spec = !outboundProxy.isEmpty() ? outboundProxy : (!regularProxy.isEmpty() ? regularProxy : "");
+        if (spec.isEmpty()) return server;
+        if (spec.startsWith("[")) {
+            int rb = spec.indexOf(']');
+            return rb > 1 ? spec.substring(1, rb).trim() : server;
+        }
+        int colon = spec.lastIndexOf(':');
+        if (colon > 0 && spec.indexOf(':') == colon) {
+            return spec.substring(0, colon).trim();
+        }
+        return spec;
+    }
+
+    private int resolveFirstHopPort() {
+        String spec = !outboundProxy.isEmpty() ? outboundProxy : (!regularProxy.isEmpty() ? regularProxy : "");
+        if (spec.isEmpty()) return serverPort;
+        if (spec.startsWith("[")) {
+            int rb = spec.indexOf(']');
+            if (rb > 0 && rb + 2 <= spec.length() && spec.charAt(rb + 1) == ':') {
+                try {
+                    int p = Integer.parseInt(spec.substring(rb + 2).trim());
+                    if (p > 0 && p <= 65535) return p;
+                } catch (Exception ignored) {}
+            }
+            return 5060;
+        }
+        int colon = spec.lastIndexOf(':');
+        if (colon > 0 && spec.indexOf(':') == colon) {
+            try {
+                int p = Integer.parseInt(spec.substring(colon + 1).trim());
+                if (p > 0 && p <= 65535) return p;
+            } catch (Exception ignored) {}
+        }
+        return 5060;
+    }
+
+    /**
+     * When BOTH Outbound Proxy and Regular Proxy are set, RFC 3261 loose-routing sends the UDP packet
+     * to the Outbound Proxy on the first hop with a Route header directing the second hop to the Regular Proxy.
+     */
+    private String buildSecondHopRouteHeader() {
+        if (!outboundProxy.isEmpty() && !regularProxy.isEmpty()
+                && !outboundProxy.equalsIgnoreCase(regularProxy)) {
+            return "Route: <sip:" + regularProxy + ";lr>\r\n";
+        }
+        return "";
+    }
+
+    private String getSdpAddressFamily() {
+        if (useIpv6Sdp) {
+            String v6 = discoverLocalIpv6();
+            if (!v6.isEmpty()) return "IP6";
+        }
+        return "IP4";
+    }
+
+    private String getSdpAddressValue() {
+        if (useIpv6Sdp) {
+            String v6 = discoverLocalIpv6();
+            if (!v6.isEmpty()) return v6;
+        }
+        return localIp;
+    }
 
     private String realm;
     private String nonce;
@@ -382,8 +479,9 @@ public class SipEngine {
             DatagramSocket sock = sipSocket;
             if (!running || sock == null || sock.isClosed() || server == null || server.isEmpty()) return;
             InetAddress addr = resolveServerAddress();
+            int dstPort = resolveFirstHopPort();
             byte[] crlf = new byte[]{'\r', '\n', '\r', '\n'};
-            sock.send(new DatagramPacket(crlf, crlf.length, addr, serverPort));
+            sock.send(new DatagramPacket(crlf, crlf.length, addr, dstPort));
             lastNatKeepAliveAtMs = System.currentTimeMillis();
         } catch (Exception ignored) {}
     }
@@ -537,6 +635,15 @@ public class SipEngine {
         }
 
         serverPort = port > 0 ? port : 5060;
+        // Load active proxy, IPv6 SDP, and noise cancellation settings automatically
+        try {
+            this.outboundProxy = sanitizeProxySpec(IPDialFeatureStore.getSipOutboundProxy(context));
+            this.regularProxy = sanitizeProxySpec(IPDialFeatureStore.getSipRegularProxy(context));
+            this.useIpv6Sdp = IPDialFeatureStore.isSipUseIpv6Sdp(context);
+            boolean nc = IPDialToolsStore.isNoiseCancellationEnabled(context);
+            this.noiseCancellationEnabled = nc;
+            SipHdAudioEngine.setGlobalNoiseCancellationEnabled(nc);
+        } catch (Exception ignored) {}
         cachedServerAddress = null;
         cachedServerHost = null;
         autoReconnectEnabled = true;
@@ -590,6 +697,8 @@ public class SipEngine {
         b.append("REGISTER ").append(uri).append(" SIP/2.0\r\n");
         b.append("Via: SIP/2.0/UDP ").append(localIp).append(":")
                 .append(localSipPort).append(";branch=").append(branch).append(";rport\r\n");
+        String secondHopRoute = buildSecondHopRouteHeader();
+        if (!secondHopRoute.isEmpty()) b.append(secondHopRoute);
         b.append("Max-Forwards: 70\r\n");
         b.append("From: <sip:").append(username).append("@").append(server)
                 .append(">;tag=").append(fromTag).append("\r\n");
@@ -772,11 +881,13 @@ public class SipEngine {
 
         boolean preferPcma = shouldPreferPcmaForBd();
         String offerCodecs = preferPcma ? "8 0 101" : "0 8 101";
+        String sdpAf = getSdpAddressFamily();
+        String sdpIp = getSdpAddressValue();
         String sdp =
             "v=0\r\n" +
-            "o=SalamSIP 0 0 IN IP4 " + localIp + "\r\n" +
+            "o=SalamSIP 0 0 IN " + sdpAf + " " + sdpIp + "\r\n" +
             "s=Salam SIP HD Voice\r\n" +
-            "c=IN IP4 " + localIp + "\r\n" +
+            "c=IN " + sdpAf + " " + sdpIp + "\r\n" +
             "t=0 0\r\n" +
             "m=audio " + localRtpPort + " RTP/AVP " + offerCodecs + "\r\n" +
             (preferPcma
@@ -792,6 +903,8 @@ public class SipEngine {
         b.append("INVITE ").append(currentTarget).append(" SIP/2.0\r\n");
         b.append("Via: SIP/2.0/UDP ").append(localIp).append(":")
                 .append(localSipPort).append(";branch=").append(inviteBranch).append(";rport\r\n");
+        String secondHopRoute = buildSecondHopRouteHeader();
+        if (!secondHopRoute.isEmpty()) b.append(secondHopRoute);
         b.append("Max-Forwards: 70\r\n");
         b.append("From: <sip:").append(username).append("@").append(server)
                 .append(">;tag=").append(fromTag).append("\r\n");
@@ -830,11 +943,13 @@ public class SipEngine {
 
                     boolean usePcmaFirst = (negotiatedPayloadType == SipHdAudioEngine.PT_PCMA);
                     String codecOrder = usePcmaFirst ? "8 0 101" : "0 8 101";
+                    String ansAf = getSdpAddressFamily();
+                    String ansIp = getSdpAddressValue();
                     String sdp =
                         "v=0\r\n" +
-                        "o=SalamSIP 0 0 IN IP4 " + localIp + "\r\n" +
+                        "o=SalamSIP 0 0 IN " + ansAf + " " + ansIp + "\r\n" +
                         "s=Salam SIP HD Voice\r\n" +
-                        "c=IN IP4 " + localIp + "\r\n" +
+                        "c=IN " + ansAf + " " + ansIp + "\r\n" +
                         "t=0 0\r\n" +
                         "m=audio " + localRtpPort + " RTP/AVP " + codecOrder + "\r\n" +
                         (usePcmaFirst
@@ -1959,7 +2074,7 @@ public class SipEngine {
 
             String sdp = msg.substring(idx + 4);
 
-            Matcher c = Pattern.compile("(?m)^c=IN IP4 ([^\\r\\n]+)").matcher(sdp);
+            Matcher c = Pattern.compile("(?m)^c=IN IP[46] ([^\\r\\n]+)").matcher(sdp);
             if (c.find()) {
                 String rawIp = c.group(1).trim();
                 int slash = rawIp.indexOf('/');
@@ -2084,7 +2199,7 @@ public class SipEngine {
         try {
             if (NoiseSuppressor.isAvailable()) {
                 noiseSuppressor = NoiseSuppressor.create(audioSessionId);
-                if (noiseSuppressor != null) noiseSuppressor.setEnabled(true);
+                if (noiseSuppressor != null) noiseSuppressor.setEnabled(noiseCancellationEnabled);
             }
         } catch (Exception ignored) {}
         try {
@@ -2914,7 +3029,7 @@ public class SipEngine {
     }
 
     private InetAddress resolveServerAddress() throws Exception {
-        String s = server;
+        String s = resolveFirstHopHost();
         if (s == null || s.isEmpty()) throw new Exception("SIP server is empty");
         InetAddress cached = cachedServerAddress;
         if (cached != null && s.equals(cachedServerHost)) {
@@ -2934,12 +3049,13 @@ public class SipEngine {
             start();
 
         InetAddress address = resolveServerAddress();
+        int dstPort = resolveFirstHopPort();
         byte[] data = msg.getBytes("UTF-8");
         DatagramPacket p = new DatagramPacket(
-            data, data.length, address, serverPort
+            data, data.length, address, dstPort
         );
         sipSocket.send(p);
-        Log.d(TAG, "SIP TX to " + address.getHostAddress() + ":" + serverPort + "\n" + msg);
+        Log.d(TAG, "SIP TX to " + address.getHostAddress() + ":" + dstPort + "\n" + msg);
     }
 
     private int chooseRtpPort() throws Exception {
@@ -3070,6 +3186,36 @@ public class SipEngine {
         } catch (Exception ignored) {}
 
         return "0.0.0.0";
+    }
+
+    private String discoverLocalIpv6() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> e =
+                java.net.NetworkInterface.getNetworkInterfaces();
+            while (e.hasMoreElements()) {
+                java.net.NetworkInterface ni = e.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                java.util.Enumeration<java.net.InetAddress> a = ni.getInetAddresses();
+                while (a.hasMoreElements()) {
+                    InetAddress ip = a.nextElement();
+                    if (ip instanceof java.net.Inet6Address
+                            && !ip.isLoopbackAddress()
+                            && !ip.isLinkLocalAddress()
+                            && !ip.isSiteLocalAddress()
+                            && !ip.isMulticastAddress()) {
+                        String host = ip.getHostAddress();
+                        if (host != null) {
+                            int pct = host.indexOf('%');
+                            if (pct > 0) host = host.substring(0, pct);
+                            if (!host.toLowerCase(Locale.US).startsWith("fe80")) {
+                                return host;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     private void pcm16ToPcmu(byte[] pcm, int n, byte[] out) {

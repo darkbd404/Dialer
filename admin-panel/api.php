@@ -73,11 +73,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         }
         $ext = strtolower((string)pathinfo($fullPath, PATHINFO_EXTENSION));
         $mimeMap = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp'];
+        if (function_exists('apache_setenv')) {
+            @apache_setenv('no-gzip', '1');
+        }
+        @ini_set('zlib.output_compression', 'Off');
         while (ob_get_level() > 0) {
             @ob_end_clean();
         }
+        header('Access-Control-Allow-Origin: *');
         header('X-Content-Type-Options: nosniff');
         header('Content-Type: ' . ($mimeMap[$ext] ?? 'application/octet-stream'));
+        header('Content-Disposition: inline; filename="' . $reqImg . '"');
+        header('Accept-Ranges: bytes');
         header('Content-Length: ' . (int)filesize($fullPath));
         header('Cache-Control: public, max-age=86400');
         readfile($fullPath);
@@ -628,10 +635,20 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'balance_api_template' => build_effective_balance_api_template($pdo),
         'sip_api_enabled' => get_setting($pdo, 'sip_api_enabled', '1') === '1' && get_sip_api_access_mode($pdo) !== 'locked',
         'sip_api_access_mode' => get_sip_api_access_mode($pdo),
+        'sip_api_maintenance' => get_setting($pdo, 'sip_api_maintenance', '0') === '1' || get_sip_api_access_mode($pdo) === 'maintenance',
+        'sip_api_maintenance_msg' => trim(get_setting($pdo, 'sip_api_maintenance_msg', 'Balance API is temporarily under maintenance. Please try again later.')),
+        'sip_api_show_url' => get_setting($pdo, 'sip_api_show_url', '0') === '1',
+        'sip_api_global_limit' => max(0, min(1000000, (int)get_setting($pdo, 'sip_api_global_limit', '0'))),
+        'sip_api_global_used' => max(0, (int)get_setting($pdo, 'sip_api_global_used', '0')),
         'sip_api_require_key' => get_sip_api_access_mode($pdo) === 'private_key',
         'sip_api_has_key' => trim(get_setting($pdo, 'sip_api_app_key', '')) !== '',
         'sip_api_app_key' => trim(get_setting($pdo, 'sip_api_app_key', '')),
         'sip_recharge_url_template' => trim(get_setting($pdo, 'sip_recharge_url_template', 'https://{domain}/#recharge')),
+        'maintenance_enabled' => get_setting($pdo, 'maintenance_enabled', '0') === '1',
+        'maintenance_blocking' => get_setting($pdo, 'maintenance_blocking', '0') === '1',
+        'maintenance_title' => get_setting($pdo, 'maintenance_title', 'App Maintenance'),
+        'maintenance_message' => get_setting($pdo, 'maintenance_message', 'App maintenance is currently in progress.'),
+        'maintenance_eta' => get_setting($pdo, 'maintenance_eta', ''),
         'maintenance_image_url' => sanitize_http_url(get_setting($pdo, 'maintenance_image_url', '')),
         'update_available' => get_setting($pdo, 'update_enabled', '0') === '1' && trim(get_setting($pdo, 'update_download_url', '')) !== '',
         'update_force' => get_setting($pdo, 'update_force', '0') === '1',
@@ -642,6 +659,7 @@ if ($action === 'heartbeat' || $action === 'register' || $action === 'register_d
         'update_title' => get_setting($pdo, 'update_title', 'New Update Available'),
         'update_message' => get_setting($pdo, 'update_message', 'A new version of Salam Caller is ready.'),
         'panel_version' => '4.1',
+        'domain' => 'salam864.shop',
         'chat_unread_count' => $chatUnread,
         'latest_admin_chat' => $latestAdminChat,
         'incoming_sip_messages' => $incomingP2p,

@@ -376,6 +376,9 @@ function init_schema(PDO $pdo): void
         'sip_api_enabled' => '1',
         'sip_api_access_mode' => 'private_key',
         'sip_api_require_key' => '1',
+        'sip_api_maintenance' => '0',
+        'sip_api_maintenance_msg' => 'Balance API is temporarily under maintenance. Please try again later.',
+        'sip_api_show_url' => '0',
         'sip_api_global_limit' => '0',
         'sip_api_global_used' => '0',
         'sip_api_app_key' => '',
@@ -535,6 +538,15 @@ function feature_control_catalog(): array
         'app_permissions' => ['label' => 'App Permissions', 'category' => 'system', 'icon' => 'lock', 'color' => 'var(--blue)'],
         'sound_ringtones' => ['label' => 'Notification & Ringtone Sounds', 'category' => 'system', 'icon' => 'bell', 'color' => 'var(--amber)'],
         'sip_group_call' => ['label' => 'SIP 3-Way Group Call', 'category' => 'sip_tools', 'icon' => 'phone', 'color' => 'var(--emerald)'],
+        'sip_video_call' => ['label' => 'SIP-to-SIP Video Call', 'category' => 'sip_tools', 'icon' => 'activity', 'color' => 'var(--blue)'],
+        'screen_share' => ['label' => 'Live Screen Share (App-to-App)', 'category' => 'sip_tools', 'icon' => 'grid', 'color' => 'var(--indigo)'],
+        'tag_calling' => ['label' => '@Tag Private Calling & QR', 'category' => 'sip_tools', 'icon' => 'shield', 'color' => 'var(--cyan)'],
+        'offline_lan_call' => ['label' => 'Offline Nearby Wi-Fi / Hotspot Call', 'category' => 'sip_tools', 'icon' => 'wifi', 'color' => 'var(--emerald)'],
+        'voice_rooms' => ['label' => 'Group & Burnable Secret Rooms', 'category' => 'sip_tools', 'icon' => 'lock', 'color' => 'var(--amber)'],
+        'voice_notes' => ['label' => 'Voice Messages & Notes', 'category' => 'sip_tools', 'icon' => 'message', 'color' => 'var(--cobalt)'],
+        'privacy_decoy_lock' => ['label' => 'Privacy & Calculator Decoy Lock', 'category' => 'system', 'icon' => 'lock', 'color' => 'var(--crimson)'],
+        'hd_voice_settings' => ['label' => 'HD Voice & Noise Cancellation', 'category' => 'system', 'icon' => 'sliders', 'color' => 'var(--emerald)'],
+        'outbound_proxy' => ['label' => 'SIP Outbound Proxy & IPv6 SDP', 'category' => 'system', 'icon' => 'globe', 'color' => 'var(--blue)'],
     ];
 }
 
@@ -784,6 +796,19 @@ function sanitize_http_url(?string $url): string
     if ($trimmed === '') {
         return '';
     }
+    if (strpos($trimmed, '//') === 0) {
+        $trimmed = 'https:' . $trimmed;
+    } elseif ($trimmed[0] === '/') {
+        $trimmed = 'https://salam864.shop' . $trimmed;
+    } elseif (!preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*:/', $trimmed)) {
+        if (preg_match('/^(uploads\/|api\.php\?)/i', $trimmed)) {
+            $trimmed = 'https://salam864.shop/Salam_Caller/' . ltrim($trimmed, '/');
+        } elseif (preg_match('/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/|$)/', $trimmed)) {
+            $trimmed = 'https://' . $trimmed;
+        }
+    }
+    // Encode spaces so Android OkHttp/URI parsers never reject valid filenames
+    $trimmed = str_replace(' ', '%20', $trimmed);
     if (!filter_var($trimmed, FILTER_VALIDATE_URL)) {
         return '';
     }
@@ -860,9 +885,10 @@ function build_effective_balance_api_template(PDO $pdo): string
     if ($tpl === '') {
         $tpl = 'https://salam864.shop/sip_api/api.php?domain:{domain}:user:{user}:port:{port}:pass:{pass}';
     }
+    $mode = get_sip_api_access_mode($pdo);
     $appKey = trim(get_setting($pdo, 'sip_api_app_key', ''));
     $isManaged = stripos($tpl, 'salam864.shop/sip_api') !== false;
-    if ($appKey === '') {
+    if ($appKey === '' || $mode === 'public_free' || $mode === 'public_limit') {
         if ($isManaged) {
             $tpl = preg_replace('/:(?:key|api_key):[^:&]*/i', '', $tpl) ?? $tpl;
             $tpl = preg_replace('/([?&])(?:key|api_key)=[^&]*&?/i', '$1', $tpl) ?? $tpl;
@@ -1156,7 +1182,7 @@ function get_ringtone_controls(PDO $pdo): array
 function get_sip_api_access_mode(PDO $pdo): string
 {
     $raw = strtolower(trim(get_setting($pdo, 'sip_api_access_mode', 'private_key')));
-    if (in_array($raw, ['private_key', 'public_free', 'locked'], true)) {
+    if (in_array($raw, ['private_key', 'public_limit', 'public_free', 'maintenance', 'locked'], true)) {
         return $raw;
     }
     return 'private_key';

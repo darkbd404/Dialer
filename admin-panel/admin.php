@@ -638,9 +638,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $flash = 'All new device notifications marked as seen.';
         } elseif ($act === 'save_api_master') {
             $apiEnabled = !empty($_POST['sip_api_enabled']) ? '1' : '0';
+            $apiMaint = !empty($_POST['sip_api_maintenance']) ? '1' : '0';
+            $apiMaintMsg = trim((string)($_POST['sip_api_maintenance_msg'] ?? ''));
+            if ($apiMaintMsg === '') {
+                $apiMaintMsg = 'Balance API is temporarily under maintenance. Please try again later.';
+            }
+            $apiShowUrl = !empty($_POST['sip_api_show_url']) ? '1' : '0';
             $accessMode = strtolower(trim((string)($_POST['sip_api_access_mode'] ?? 'private_key')));
-            if (!in_array($accessMode, ['private_key', 'public_free', 'locked'], true)) {
+            if (!in_array($accessMode, ['private_key', 'public_limit', 'public_free', 'maintenance', 'locked'], true)) {
                 $accessMode = 'private_key';
+            }
+            if ($accessMode === 'maintenance') {
+                $apiMaint = '1';
             }
             $requireKey = ($accessMode === 'private_key') ? '1' : '0';
             $globalLimit = min(1000000, max(0, (int)($_POST['sip_api_global_limit'] ?? 0)));
@@ -663,6 +672,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             set_setting($pdo, 'sip_api_enabled', $apiEnabled);
+            set_setting($pdo, 'sip_api_maintenance', $apiMaint);
+            set_setting($pdo, 'sip_api_maintenance_msg', $apiMaintMsg);
+            set_setting($pdo, 'sip_api_show_url', $apiShowUrl);
             set_setting($pdo, 'sip_api_access_mode', $accessMode);
             set_setting($pdo, 'sip_api_require_key', $requireKey);
             set_setting($pdo, 'sip_api_global_limit', (string)$globalLimit);
@@ -673,14 +685,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!empty($_POST['reset_global_used'])) {
                 set_setting($pdo, 'sip_api_global_used', '0');
             }
+            $urlNote = $apiShowUrl === '1' ? ' (ইউজার অ্যাপে API URL দেখানো ও Copy চালু)' : ' (ইউজার অ্যাপে API URL গোপন রাখা হয়েছে)';
             if ($apiEnabled === '0' || $accessMode === 'locked') {
-                $flash = 'API সম্পূর্ণ লক (Authorities Unavailable) করা হয়েছে — কেউ ব্যবহার করতে পারবে না।';
+                $flash = 'API সম্পূর্ণ লক (Authorities Unavailable) করা হয়েছে — কেউ ব্যবহার করতে পারবে না।' . $urlNote;
+            } elseif ($apiMaint === '1' || $accessMode === 'maintenance') {
+                $flash = 'API এখন MAINTENANCE মোডে চালু — সবাই মেইনটেনেন্স মেসেজ ও নোটিফিকেশন পাবে।' . $urlNote;
             } elseif ($accessMode === 'public_free') {
-                $flash = 'API এখন PUBLIC FREE মোডে চালু — Key ও লিমিট ছাড়াই সবাই ব্যালেন্স চেক করতে পারবে।';
+                $flash = 'API এখন PUBLIC FREE (Unlimited) মোডে চালু — Key ও লিমিট ছাড়াই সবাই ব্যালেন্স চেক করতে পারবে।' . $urlNote;
+            } elseif ($accessMode === 'public_limit') {
+                $flash = 'API এখন PUBLIC + GLOBAL LIMIT মোডে চালু — Key ছাড়াই ব্যবহার করা যাবে, তবে গ্লোবাল লিমিট (' . ($globalLimit > 0 ? number_format($globalLimit) : 'Unlimited') . ') প্রযোজ্য।' . $urlNote;
             } elseif ($appKey === '') {
-                $flash = 'Protected Mode (Key & Limit) চালু আছে, কিন্তু কোনো App Key সেট নেই — তাই Key ছাড়া সবাই "Authorities Unavailable" পাবে।';
+                $flash = 'Protected Mode (Key & Limit) চালু আছে, কিন্তু কোনো App Key সেট নেই — তাই Key ছাড়া সবাই "Authorities Unavailable" পাবে।' . $urlNote;
             } else {
-                $flash = 'Protected Mode সেভ হয়েছে! Key ছাড়া কেউ API ব্যবহার করতে পারবে না (ইউজার অ্যাপে মূল API লিংক গোপন থাকবে)।';
+                $flash = 'Protected Mode সেভ হয়েছে! বৈধ Key ও লিমিট ছাড়া কেউ API ব্যবহার করতে পারবে না।' . $urlNote;
             }
         } elseif ($act === 'add_balance_tx') {
             $txSip = trim((string)($_POST['tx_sip_username'] ?? ''));
@@ -2807,6 +2824,9 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
         $effectiveBalanceApiTemplate = build_effective_balance_api_template($pdo);
         $sipApiEnabled = get_setting($pdo, 'sip_api_enabled', '1') === '1';
         $sipApiAccessMode = get_sip_api_access_mode($pdo);
+        $sipApiMaintenance = get_setting($pdo, 'sip_api_maintenance', '0') === '1' || $sipApiAccessMode === 'maintenance';
+        $sipApiMaintenanceMsg = get_setting($pdo, 'sip_api_maintenance_msg', 'Balance API is temporarily under maintenance. Please try again later.');
+        $sipApiShowUrl = get_setting($pdo, 'sip_api_show_url', '0') === '1';
         $sipApiRequireKey = ($sipApiAccessMode === 'private_key');
         $sipApiGlobalLimit = min(1000000, max(0, (int)get_setting($pdo, 'sip_api_global_limit', '0')));
         $sipApiGlobalUsed = max(0, (int)get_setting($pdo, 'sip_api_global_used', '0'));
@@ -5213,8 +5233,25 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                 <small>Changes apply immediately to /sip_api/api.php and all user apps</small>
                             </div>
                         </div>
-                        <span class="pill <?= $sipApiAccessMode === 'public_free' ? 'pill-green' : ($sipApiAccessMode === 'locked' || !$sipApiEnabled ? 'pill-red' : 'pill-indigo') ?>">
-                            <?= $sipApiAccessMode === 'public_free' ? 'Public Free' : ($sipApiAccessMode === 'locked' || !$sipApiEnabled ? 'Authorities Unavailable' : 'Private Key + Limit') ?>
+                        <?php
+                            $apiPillClass = 'pill-indigo';
+                            $apiPillText = 'Private Key + Limit';
+                            if (!$sipApiEnabled || $sipApiAccessMode === 'locked') {
+                                $apiPillClass = 'pill-red';
+                                $apiPillText = 'Authorities Unavailable';
+                            } elseif ($sipApiMaintenance || $sipApiAccessMode === 'maintenance') {
+                                $apiPillClass = 'pill-amber';
+                                $apiPillText = 'API Maintenance';
+                            } elseif ($sipApiAccessMode === 'public_free') {
+                                $apiPillClass = 'pill-green';
+                                $apiPillText = 'Public Free (∞)';
+                            } elseif ($sipApiAccessMode === 'public_limit') {
+                                $apiPillClass = 'pill-cyan';
+                                $apiPillText = 'Public + Global Limit';
+                            }
+                        ?>
+                        <span class="pill <?= $apiPillClass ?>">
+                            <?= h($apiPillText) ?>
                         </span>
                     </div>
 
@@ -5229,17 +5266,40 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                             </span>
                             <input type="checkbox" name="sip_api_enabled" value="1" <?= $sipApiEnabled ? 'checked' : '' ?>>
                         </label>
-                        <div class="bn-hint">চালু (ON) রাখলে নিচের Access Mode অনুযায়ী কাজ করবে। বন্ধ (OFF) করলে সবাই <b>"Authorities Unavailable"</b> মেসেজ পাবে।</div>
+                        <div class="bn-hint">চালু (ON) রাখলে নিচের Access Mode অনুযায়ী কাজ করবে। বন্ধ (OFF) করলে সবাই <b>"Authorities Unavailable"</b> মেসেজ পাবে (JSON-এ আপনার Developer Details সবসময় থাকবে)।</div>
+
+                        <label class="switch-tile" style="margin-top:6px;">
+                            <span style="display:flex; align-items:center; gap:9px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('wrench', 15) ?></span>
+                                <span>API Maintenance Mode (API মেইনটেনেন্স)</span>
+                            </span>
+                            <input type="checkbox" name="sip_api_maintenance" value="1" <?= $sipApiMaintenance ? 'checked' : '' ?>>
+                        </label>
+                        <input type="text" name="sip_api_maintenance_msg" value="<?= h($sipApiMaintenanceMsg) ?>" placeholder="Balance API is temporarily under maintenance..." style="margin-top:4px;">
+                        <div class="bn-hint">চালু করলে <code>/sip_api/api.php</code> (HTTP 503) ও ইউজার অ্যাপে মেইনটেনেন্স মেসেজ দেখাবে এবং স্ট্যাটাস বারে নোটিফিকেশন যাবে।</div>
+
+                        <label class="switch-tile" style="margin-top:6px;">
+                            <span style="display:flex; align-items:center; gap:9px;">
+                                <span class="icon-badge icon-badge-sm" style="--c: var(--blue);"><?= icon_svg('link', 15) ?></span>
+                                <span>Show Copyable API URL in User Apps (3rd-Party Use)</span>
+                            </span>
+                            <input type="checkbox" name="sip_api_show_url" value="1" <?= $sipApiShowUrl ? 'checked' : '' ?>>
+                        </label>
+                        <div class="bn-hint"><b>OFF (ডিফল্ট):</b> ইউজার অ্যাপে মূল API URL সম্পূর্ণ গোপন থাকবে। <b>ON করলে:</b> ইউজার অ্যাপের "API to Balance Show"-এ API লিংক ও Copy বাটন দেখাবে যেন সবাই থার্ড-পার্টি অ্যাপে ব্যবহার করতে পারে।</div>
 
                         <label style="margin-top:8px;">API Access Mode (সকল কন্ট্রোল শুধুমাত্র অ্যাডমিন প্যানেলে)</label>
                         <select name="sip_api_access_mode" style="font-weight:700;">
-                            <option value="private_key" <?= $sipApiAccessMode === 'private_key' ? 'selected' : '' ?>>🔒 Private Mode — Key &amp; Limit Required (ডিফল্ট • Key না দিলে Authorities Unavailable)</option>
-                            <option value="public_free" <?= $sipApiAccessMode === 'public_free' ? 'selected' : '' ?>>🌐 Public Free Mode — Without Key &amp; Limit (সবাই ফ্রি ব্যবহার করতে পারবে)</option>
+                            <option value="private_key" <?= $sipApiAccessMode === 'private_key' ? 'selected' : '' ?>>🔒 Private Mode — Key &amp; Limit Required (ডিফল্ট • বৈধ Key ছাড়া বন্ধ)</option>
+                            <option value="public_limit" <?= $sipApiAccessMode === 'public_limit' ? 'selected' : '' ?>>📊 Public + Limit Mode — No Key, Global Limit Enforced (Key ছাড়া চলবে, লিমিট কাটবে)</option>
+                            <option value="public_free" <?= $sipApiAccessMode === 'public_free' ? 'selected' : '' ?>>🌐 Public Free Mode — Without Key &amp; Unlimited (সবাই ফ্রি আনলিমিটেড)</option>
+                            <option value="maintenance" <?= $sipApiAccessMode === 'maintenance' ? 'selected' : '' ?>>🛠️ Maintenance Mode — Temporarily Paused (HTTP 503 মেইনটেনেন্স)</option>
                             <option value="locked" <?= $sipApiAccessMode === 'locked' ? 'selected' : '' ?>>⛔ Locked Mode — Authorities Unavailable (সম্পূর্ণ বন্ধ)</option>
                         </select>
                         <div class="bn-hint">
-                            <b>🔒 Private Mode (ডিফল্ট):</b> ইউজার অ্যাপে মূল API লিংক কখনো দেখাবে না। অ্যাডমিনের দেওয়া বৈধ Key ও Limit না থাকলে <code>Authorities Unavailable</code> দেখাবে (কোনো Key সেট না করলেও কেউ মূল API ব্যবহার করতে পারবে না)।<br>
-                            <b>🌐 Public Free Mode:</b> আপনি চাইলে যেকোনো সময় এটি অন করে দিলে Key ও Limit ছাড়াই সবাই ফ্রি ব্যালেন্স চেক করতে পারবে।
+                            <b>🔒 Private Mode:</b> Key ও Limit দুটিই যাচাই হবে।<br>
+                            <b>📊 Public + Limit Mode:</b> কোনো Key লাগবে না, তবে নিচের <b>Global Request Limit</b> অনুযায়ী ঠিক ১ রিকোয়েস্ট = ১ লিমিট কাটবে!<br>
+                            <b>🌐 Public Free Mode:</b> Key ও Limit ছাড়াই সবাই আনলিমিটেড ফ্রি ব্যবহার করতে পারবে (JSON-এ Developer Info থাকবে)।<br>
+                            <b>🛠️ Maintenance / ⛔ Locked:</b> সাথে সাথে API থেমে যাবে এবং ইউজারদের স্ট্যাটাস বারে আপডেট যাবে।
                         </div>
 
                         <label>Global Request Limit (0 = Unlimited, or 1 to 10,00,000 [10 Lakh])</label>

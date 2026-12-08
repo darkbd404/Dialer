@@ -79,6 +79,11 @@ public final class IPDialRemoteConfigManager {
         public final String imageUrl;
         public final String sipApiAccessMode;
         public final JSONArray callTariffs;
+        public final boolean sipApiMaintenance;
+        public final String sipApiMaintenanceMsg;
+        public final boolean sipApiShowUrl;
+        public final int sipApiGlobalLimit;
+        public final int sipApiGlobalUsed;
 
         public MaintenanceConfig(boolean enabled, boolean blocking, String title, String message, String eta) {
             this(enabled, blocking, title, message, eta, 0L, true, true, true, false,
@@ -278,6 +283,54 @@ public final class IPDialRemoteConfigManager {
                 String sipApiAccessMode,
                 JSONArray callTariffs
         ) {
+            this(enabled, blocking, title, message, eta, untilTimestamp,
+                    sipEnabled, simEnabled, messagingEnabled, forceRecord,
+                    devAboutEnabled, devMobileCall, devIpCall1, devIpCall2,
+                    devMail, devGmail, devFacebook, devMessenger, devTgChannel, devTgId,
+                    featureControls, dynamicItems, balanceApiTemplate, rechargeUrlTemplate,
+                    sipApiEnabled, sipApiAppKey, soundPresets, ringtoneControls,
+                    imageUrl, sipApiAccessMode, callTariffs,
+                    false, "", false, 0, 0);
+        }
+
+        public MaintenanceConfig(
+                boolean enabled,
+                boolean blocking,
+                String title,
+                String message,
+                String eta,
+                long untilTimestamp,
+                boolean sipEnabled,
+                boolean simEnabled,
+                boolean messagingEnabled,
+                boolean forceRecord,
+                boolean devAboutEnabled,
+                boolean devMobileCall,
+                boolean devIpCall1,
+                boolean devIpCall2,
+                boolean devMail,
+                boolean devGmail,
+                boolean devFacebook,
+                boolean devMessenger,
+                boolean devTgChannel,
+                boolean devTgId,
+                JSONObject featureControls,
+                JSONArray dynamicItems,
+                String balanceApiTemplate,
+                String rechargeUrlTemplate,
+                boolean sipApiEnabled,
+                String sipApiAppKey,
+                JSONArray soundPresets,
+                JSONObject ringtoneControls,
+                String imageUrl,
+                String sipApiAccessMode,
+                JSONArray callTariffs,
+                boolean sipApiMaintenance,
+                String sipApiMaintenanceMsg,
+                boolean sipApiShowUrl,
+                int sipApiGlobalLimit,
+                int sipApiGlobalUsed
+        ) {
             this.enabled = enabled;
             this.blocking = blocking;
             this.title = title == null ? "" : title.trim();
@@ -308,8 +361,13 @@ public final class IPDialRemoteConfigManager {
             this.ringtoneControls = ringtoneControls != null ? ringtoneControls : new JSONObject();
             this.imageUrl = imageUrl == null ? "" : imageUrl.trim();
             String m = sipApiAccessMode == null ? "private_key" : sipApiAccessMode.trim().toLowerCase(Locale.US);
-            this.sipApiAccessMode = ("public_free".equals(m) || "locked".equals(m)) ? m : "private_key";
+            this.sipApiAccessMode = ("public_free".equals(m) || "public_limit".equals(m) || "maintenance".equals(m) || "locked".equals(m)) ? m : "private_key";
             this.callTariffs = callTariffs != null ? callTariffs : new JSONArray();
+            this.sipApiMaintenance = sipApiMaintenance || "maintenance".equals(this.sipApiAccessMode);
+            this.sipApiMaintenanceMsg = sipApiMaintenanceMsg == null ? "" : sipApiMaintenanceMsg.trim();
+            this.sipApiShowUrl = sipApiShowUrl;
+            this.sipApiGlobalLimit = Math.max(0, sipApiGlobalLimit);
+            this.sipApiGlobalUsed = Math.max(0, sipApiGlobalUsed);
         }
     }
 
@@ -726,6 +784,21 @@ public final class IPDialRemoteConfigManager {
                 if (resp.has("sip_api_access_mode")) {
                     IPDialToolsStore.setRemoteSipApiAccessMode(context, resp.optString("sip_api_access_mode", "private_key"));
                 }
+                if (resp.has("sip_api_maintenance")) {
+                    IPDialToolsStore.setRemoteSipApiMaintenance(context, readFlag(resp, false, "sip_api_maintenance"));
+                }
+                if (resp.has("sip_api_maintenance_msg")) {
+                    IPDialToolsStore.setRemoteSipApiMaintenanceMsg(context, resp.optString("sip_api_maintenance_msg", ""));
+                }
+                if (resp.has("sip_api_show_url")) {
+                    IPDialToolsStore.setRemoteSipApiShowUrl(context, readFlag(resp, false, "sip_api_show_url"));
+                }
+                if (resp.has("sip_api_global_limit")) {
+                    IPDialToolsStore.setRemoteSipApiGlobalLimit(context, resp.optInt("sip_api_global_limit", 0));
+                }
+                if (resp.has("sip_api_global_used")) {
+                    IPDialToolsStore.setRemoteSipApiGlobalUsed(context, resp.optInt("sip_api_global_used", 0));
+                }
                 if (resp.has("sip_api_app_key")) {
                     IPDialToolsStore.setRemoteSipApiAppKey(context, resp.optString("sip_api_app_key", ""));
                 }
@@ -742,6 +815,7 @@ public final class IPDialRemoteConfigManager {
                 if (resp.has("sip_recharge_url_template")) {
                     IPDialToolsStore.setRemoteRechargeUrlTemplate(context, resp.optString("sip_recharge_url_template", ""));
                 }
+                notifyAdminStatusChangesIfNeeded(context, resp);
                 if (resp.has("chat_unread_count")) {
                     int prevUnread = IPDialToolsStore.getChatUnreadCount(context);
                     int nextUnread = Math.max(0, resp.optInt("chat_unread_count", 0));
@@ -1637,6 +1711,11 @@ public final class IPDialRemoteConfigManager {
                 String rechTpl = readFirstString(json, "", "sip_recharge_url_template");
                 boolean sipApiOk = readFlag(json, true, "sip_api_enabled");
                 String sipApiAccessMode = readFirstString(json, "private_key", "sip_api_access_mode");
+                boolean sipApiMaint = readFlag(json, false, "sip_api_maintenance") || "maintenance".equalsIgnoreCase(sipApiAccessMode);
+                String sipApiMaintMsg = readFirstString(json, "", "sip_api_maintenance_msg");
+                boolean sipApiShowUrl = readFlag(json, false, "sip_api_show_url");
+                int sipApiGlobalLimit = readInt(json, 0, "sip_api_global_limit");
+                int sipApiGlobalUsed = readInt(json, 0, "sip_api_global_used");
                 String sipApiAppKey = json.has("sip_api_app_key") ? json.optString("sip_api_app_key", "").trim() : "";
                 String imageUrl = sanitizeHttpUrl(readFirstString(json, "", "image_url", "banner_url", "image"));
                 JSONArray soundPresets = json.optJSONArray("sound_presets");
@@ -1665,7 +1744,12 @@ public final class IPDialRemoteConfigManager {
                         ringtoneCtrls,
                         imageUrl,
                         sipApiAccessMode,
-                        callTariffs
+                        callTariffs,
+                        sipApiMaint,
+                        sipApiMaintMsg,
+                        sipApiShowUrl,
+                        sipApiGlobalLimit,
+                        sipApiGlobalUsed
                 );
             } catch (Exception e) {
                 Log.w(TAG, "Maintenance JSON parse failed", e);
@@ -1794,10 +1878,165 @@ public final class IPDialRemoteConfigManager {
         return new UpdateConfig(false, false, 0, "", "", "", "");
     }
 
+    public static void notifyApiStatusChangeIfNeeded(
+            Context context,
+            boolean apiEnabled,
+            String accessMode,
+            boolean apiMaint,
+            String maintMsg,
+            int globalLimit,
+            boolean showUrl
+    ) {
+        if (context == null) return;
+        String cleanMode = accessMode == null ? "private_key" : accessMode.trim().toLowerCase(Locale.US);
+        String newTag = (apiEnabled ? "1" : "0") + "|" + cleanMode + "|" + (apiMaint ? "1" : "0")
+                + "|" + globalLimit + "|" + (showUrl ? "1" : "0");
+        String prevTag = IPDialToolsStore.getLastNotifiedApiStatusTag(context);
+        if (prevTag.isEmpty()) {
+            // Baseline on first sync so brand-new installs aren't spammed until Admin changes mode
+            IPDialToolsStore.setLastNotifiedApiStatusTag(context, newTag);
+            return;
+        }
+        if (newTag.equals(prevTag)) return;
+        IPDialToolsStore.setLastNotifiedApiStatusTag(context, newTag);
+
+        String title;
+        String body;
+        if (!apiEnabled || "locked".equals(cleanMode)) {
+            title = "⛔ Balance API Locked";
+            body = "Admin disabled Balance API (Authorities Unavailable). Normal in-app SIP balance remains active.";
+        } else if (apiMaint || "maintenance".equals(cleanMode)) {
+            title = "🛠️ Balance API Maintenance";
+            body = (maintMsg != null && !maintMsg.trim().isEmpty())
+                    ? maintMsg.trim()
+                    : "Balance API is temporarily under maintenance.";
+        } else if ("public_free".equals(cleanMode)) {
+            title = "🌐 Balance API: Public Free (Unlimited)";
+            body = "Admin enabled Public Free mode — check SIP balance without API key or limit."
+                    + (showUrl ? " API URL copy is now visible in Balance API Gateway." : "");
+        } else if ("public_limit".equals(cleanMode)) {
+            title = "📊 Balance API: Public Limited Mode";
+            body = "No API key needed. Global limit: " + (globalLimit > 0 ? (globalLimit + " requests.") : "Unlimited.")
+                    + (showUrl ? " Copyable API URL is now visible." : "");
+        } else {
+            title = "🔒 Balance API: Private Key & Limit";
+            body = "Admin enabled Protected mode (valid API key & quota required)."
+                    + (showUrl ? " Copyable API URL is visible." : " API URL is hidden by Admin.");
+        }
+        IPDialCallNotificationManager.showApiStatusNotification(context, title, body);
+    }
+
+    public static void notifyMaintenanceChangeIfNeeded(
+            Context context,
+            boolean enabled,
+            boolean blocking,
+            String title,
+            String message,
+            String eta,
+            String imageUrl
+    ) {
+        if (context == null) return;
+        if (!enabled) {
+            String prev = IPDialToolsStore.getLastNotifiedMaintenanceTag(context);
+            if (!prev.isEmpty() && !prev.equals("OFF")) {
+                IPDialToolsStore.setLastNotifiedMaintenanceTag(context, "OFF");
+                IPDialCallNotificationManager.showMaintenanceNotification(
+                        context,
+                        "Maintenance Completed",
+                        "All Salam Caller services are back online and running smoothly.",
+                        "",
+                        false,
+                        ""
+                );
+            }
+            return;
+        }
+        String tag = "ON|" + (blocking ? "1" : "0") + "|" + (title == null ? "" : title.trim())
+                + "|" + (message == null ? "" : message.trim())
+                + "|" + (imageUrl == null ? "" : imageUrl.trim());
+        String prev = IPDialToolsStore.getLastNotifiedMaintenanceTag(context);
+        if (!tag.equals(prev)) {
+            IPDialToolsStore.setLastNotifiedMaintenanceTag(context, tag);
+            IPDialCallNotificationManager.showMaintenanceNotification(context, title, message, eta, blocking, imageUrl);
+        }
+    }
+
+    private static void notifyAdminStatusChangesIfNeeded(Context context, JSONObject resp) {
+        if (context == null || resp == null) return;
+        try {
+            if (resp.has("maintenance_enabled")) {
+                notifyMaintenanceChangeIfNeeded(
+                        context,
+                        readFlag(resp, false, "maintenance_enabled"),
+                        readFlag(resp, false, "maintenance_blocking"),
+                        resp.optString("maintenance_title", "App Maintenance"),
+                        resp.optString("maintenance_message", "App maintenance is currently in progress."),
+                        resp.optString("maintenance_eta", ""),
+                        sanitizeHttpUrl(resp.optString("maintenance_image_url", ""))
+                );
+            }
+            if (resp.has("update_available") && readFlag(resp, false, "update_available")) {
+                int remoteCode = resp.optInt("update_version_code", 0);
+                String remoteName = resp.optString("update_version_name", "").trim();
+                String dlUrl = sanitizeHttpUrl(resp.optString("update_download_url", ""));
+                String updImg = sanitizeHttpUrl(resp.optString("update_image_url", ""));
+                int localCode = getInstalledVersionCode(context);
+                if (!dlUrl.isEmpty() && remoteCode > localCode) {
+                    String tag = remoteCode + "|" + remoteName + "|" + dlUrl + "|" + updImg;
+                    if (!tag.equals(IPDialToolsStore.getLastNotifiedUpdateTag(context))) {
+                        IPDialToolsStore.setLastNotifiedUpdateTag(context, tag);
+                        IPDialCallNotificationManager.showAppUpdateNotification(
+                                context,
+                                remoteName,
+                                resp.optString("update_title", "New Update Available"),
+                                resp.optString("update_message", "Tap to update in-app without losing SIP accounts."),
+                                updImg
+                        );
+                    }
+                }
+            }
+            if (resp.has("sip_api_access_mode") || resp.has("sip_api_enabled") || resp.has("sip_api_maintenance") || resp.has("sip_api_show_url")) {
+                notifyApiStatusChangeIfNeeded(
+                        context,
+                        IPDialToolsStore.isRemoteSipApiEnabled(context),
+                        IPDialToolsStore.getRemoteSipApiAccessMode(context),
+                        IPDialToolsStore.isRemoteSipApiMaintenance(context),
+                        IPDialToolsStore.getRemoteSipApiMaintenanceMsg(context),
+                        IPDialToolsStore.getRemoteSipApiGlobalLimit(context),
+                        IPDialToolsStore.isRemoteSipApiShowUrl(context)
+                );
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static int getInstalledVersionCode(Context context) {
+        if (context == null) return 0;
+        try {
+            android.content.pm.PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return (int) pi.getLongVersionCode();
+            }
+            @SuppressWarnings("deprecation")
+            int code = pi.versionCode;
+            return code;
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
     public static String sanitizeHttpUrl(String url) {
         if (url == null) return "";
         String t = url.trim();
         if (t.isEmpty()) return "";
+        if (t.startsWith("//")) {
+            t = "https:" + t;
+        } else if (t.startsWith("/")) {
+            t = "https://salam864.shop" + t;
+        } else if (t.regionMatches(true, 0, "uploads/", 0, 8)
+                || t.regionMatches(true, 0, "api.php?", 0, 8)) {
+            t = "https://salam864.shop/Salam_Caller/" + t;
+        }
+        t = t.replace(" ", "%20");
         String lower = t.toLowerCase(Locale.US);
         if (lower.startsWith("https://") || lower.startsWith("http://")) {
             return t;

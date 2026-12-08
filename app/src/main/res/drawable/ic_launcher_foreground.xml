@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/salam_caller_icon_1796133671980"
+        android:drawable="@drawable/salam_caller_icon"
         android:gravity="center" />
 </layer-list>

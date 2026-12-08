@@ -1049,6 +1049,8 @@ private fun SalamCallerApp(
                             onOpenSoundSettings = viewModel::openSoundSettings,
                             onConsumeOpenLiveChat = viewModel::consumeOpenLiveChatRequest,
                             onSelectVoiceQualityMode = viewModel::setVoiceQualityMode,
+                            onToggleNoiseCancellation = viewModel::setNoiseCancellationEnabled,
+                            onSaveSipProxySettings = viewModel::saveSipProxySettings,
                             onOpenTagHub = { tab -> viewModel.openTagHub(initialTab = tab) },
                             onOpenPrivacyLock = viewModel::openPrivacySheet
                         )
