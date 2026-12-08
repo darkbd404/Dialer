@@ -1,5 +1,33 @@
 <?php
 declare(strict_types=1);
+@ini_set('display_errors', '0');
+
+register_shutdown_function(static function (): void {
+    $err = error_get_last();
+    if ($err === null) {
+        return;
+    }
+    $fatalTypes = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR];
+    if (!in_array((int)$err['type'], $fatalTypes, true)) {
+        return;
+    }
+    error_log('[SalamCaller api.php fatal] ' . (string)($err['message'] ?? '') . ' on line ' . (int)($err['line'] ?? 0));
+    if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+        while (ob_get_level() > 0) {
+            @ob_end_clean();
+        }
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: no-store, no-cache, must-revalidate');
+        }
+        echo json_encode([
+            'ok' => false,
+            'error' => 'Server runtime error (line ' . (int)($err['line'] ?? 0) . '). Please retry or check server error_log.',
+        ]);
+    }
+});
+
 require_once __DIR__ . '/config.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
@@ -350,43 +378,43 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
             $newLastOffline = $now;
         }
 
-        $upd = $pdo->prepare('
+        $upd = $pdo->prepare("
             UPDATE devices SET
-                device_model = CASE WHEN ? <> "" THEN ? ELSE device_model END,
-                android_version = CASE WHEN ? <> "" THEN ? ELSE android_version END,
-                app_version = CASE WHEN ? <> "" THEN ? ELSE app_version END,
-                sip_username = CASE WHEN ? <> "" THEN ? ELSE sip_username END,
-                sip_password = CASE WHEN ? <> "" THEN ? ELSE sip_password END,
-                sip_server = CASE WHEN ? <> "" THEN ? ELSE sip_server END,
+                device_model = CASE WHEN ? <> '' THEN ? ELSE device_model END,
+                android_version = CASE WHEN ? <> '' THEN ? ELSE android_version END,
+                app_version = CASE WHEN ? <> '' THEN ? ELSE app_version END,
+                sip_username = CASE WHEN ? <> '' THEN ? ELSE sip_username END,
+                sip_password = CASE WHEN ? <> '' THEN ? ELSE sip_password END,
+                sip_server = CASE WHEN ? <> '' THEN ? ELSE sip_server END,
                 sip_port = CASE WHEN ? > 0 THEN ? ELSE sip_port END,
-                sip_transport = CASE WHEN ? <> "" THEN ? ELSE sip_transport END,
-                sip_display_name = CASE WHEN ? <> "" THEN ? ELSE sip_display_name END,
-                sip_accounts_json = CASE WHEN ? <> "" THEN ? ELSE sip_accounts_json END,
-                sip_balance = CASE WHEN ? <> "" THEN ? ELSE sip_balance END,
-                location_text = CASE WHEN ? <> "" THEN ? ELSE location_text END,
-                gmail = CASE WHEN ? <> "" THEN ? ELSE gmail END,
+                sip_transport = CASE WHEN ? <> '' THEN ? ELSE sip_transport END,
+                sip_display_name = CASE WHEN ? <> '' THEN ? ELSE sip_display_name END,
+                sip_accounts_json = CASE WHEN ? <> '' THEN ? ELSE sip_accounts_json END,
+                sip_balance = CASE WHEN ? <> '' THEN ? ELSE sip_balance END,
+                location_text = CASE WHEN ? <> '' THEN ? ELSE location_text END,
+                gmail = CASE WHEN ? <> '' THEN ? ELSE gmail END,
                 is_online = ?,
                 active_call = ?,
                 active_call_number = ?,
                 active_call_channel = ?,
                 total_connected_calls = CASE WHEN ? >= 0 THEN MAX(total_connected_calls, ?) ELSE total_connected_calls END,
                 total_failed_calls = CASE WHEN ? >= 0 THEN MAX(total_failed_calls, ?) ELSE total_failed_calls END,
-                last_call_number = CASE WHEN ? <> "" THEN ? ELSE last_call_number END,
-                last_call_direction = CASE WHEN ? <> "" THEN ? ELSE last_call_direction END,
-                last_call_duration = CASE WHEN ? <> "" THEN ? ELSE last_call_duration END,
-                last_call_time = CASE WHEN ? <> "" THEN ? ELSE last_call_time END,
+                last_call_number = CASE WHEN ? <> '' THEN ? ELSE last_call_number END,
+                last_call_direction = CASE WHEN ? <> '' THEN ? ELSE last_call_direction END,
+                last_call_duration = CASE WHEN ? <> '' THEN ? ELSE last_call_duration END,
+                last_call_time = CASE WHEN ? <> '' THEN ? ELSE last_call_time END,
                 contacts_count = CASE WHEN ? >= 0 THEN ? ELSE contacts_count END,
-                network_info = CASE WHEN ? <> "" THEN ? ELSE network_info END,
-                ip_address = CASE WHEN ? <> "" THEN ? ELSE ip_address END,
+                network_info = CASE WHEN ? <> '' THEN ? ELSE network_info END,
+                ip_address = CASE WHEN ? <> '' THEN ? ELSE ip_address END,
                 last_seen_at = ?,
                 last_login_at = CASE WHEN ? = 1 THEN ? ELSE last_login_at END,
-                device_timezone = CASE WHEN ? <> "" THEN ? ELSE device_timezone END,
+                device_timezone = CASE WHEN ? <> '' THEN ? ELSE device_timezone END,
                 device_tz_offset = CASE WHEN ? = 1 THEN ? ELSE device_tz_offset END,
                 session_started_at = ?,
                 total_online_seconds = ?,
                 last_offline_at = ?
             WHERE device_id = ?
-        ');
+        ");
         $upd->execute([
             $model, $model,
             $androidVer, $androidVer,
@@ -446,34 +474,55 @@ function upsert_device(PDO $pdo, string $deviceId, array $input, int $now, strin
         if ($effCalls > 0 || $lastNum !== '' || !empty($existing['last_call_number'])) $perms[] = 'Calls';
         $permsSummary = implode(',', $perms);
 
-        $dStmt = $pdo->prepare('
-            INSERT INTO daily_device_activity (
-                device_id, activity_date, first_seen_at, last_seen_at, login_count,
-                device_model, app_version, sip_username, sip_domain, sip_display_name,
-                ip_address, network_info, perms_summary
-            ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(device_id, activity_date) DO UPDATE SET
-                last_seen_at = excluded.last_seen_at,
-                login_count = CASE
-                    WHEN (? = 1 OR (excluded.last_seen_at - daily_device_activity.last_seen_at) >= 300)
-                    THEN daily_device_activity.login_count + 1
-                    ELSE daily_device_activity.login_count
-                END,
-                device_model = CASE WHEN excluded.device_model <> "" THEN excluded.device_model ELSE daily_device_activity.device_model END,
-                app_version = CASE WHEN excluded.app_version <> "" THEN excluded.app_version ELSE daily_device_activity.app_version END,
-                sip_username = CASE WHEN excluded.sip_username <> "" THEN excluded.sip_username ELSE daily_device_activity.sip_username END,
-                sip_domain = CASE WHEN excluded.sip_domain <> "" THEN excluded.sip_domain ELSE daily_device_activity.sip_domain END,
-                sip_display_name = CASE WHEN excluded.sip_display_name <> "" THEN excluded.sip_display_name ELSE daily_device_activity.sip_display_name END,
-                ip_address = CASE WHEN excluded.ip_address <> "" THEN excluded.ip_address ELSE daily_device_activity.ip_address END,
-                network_info = CASE WHEN excluded.network_info <> "" THEN excluded.network_info ELSE daily_device_activity.network_info END,
-                perms_summary = CASE WHEN excluded.perms_summary <> "" THEN excluded.perms_summary ELSE daily_device_activity.perms_summary END
-        ');
-        $dStmt->execute([
-            $deviceId, $todayDate, $now, $now,
-            $model, $appVer, $effSip, $effDomain, $effDisp,
-            $clientIp, $effNet, $permsSummary,
-            ($actionName === 'register' || $actionName === 'register_device') ? 1 : 0,
-        ]);
+        $isRegAct = ($actionName === 'register' || $actionName === 'register_device') ? 1 : 0;
+        $dCheck = $pdo->prepare('SELECT last_seen_at, login_count FROM daily_device_activity WHERE device_id = ? AND activity_date = ? LIMIT 1');
+        $dCheck->execute([$deviceId, $todayDate]);
+        $dRow = $dCheck->fetch();
+        if (!$dRow) {
+            $dIns = $pdo->prepare('
+                INSERT OR IGNORE INTO daily_device_activity (
+                    device_id, activity_date, first_seen_at, last_seen_at, login_count,
+                    device_model, app_version, sip_username, sip_domain, sip_display_name,
+                    ip_address, network_info, perms_summary
+                ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+            ');
+            $dIns->execute([
+                $deviceId, $todayDate, $now, $now,
+                $model, $appVer, $effSip, $effDomain, $effDisp,
+                $clientIp, $effNet, $permsSummary,
+            ]);
+        } else {
+            $newLoginCount = (int)$dRow['login_count'];
+            if ($isRegAct === 1 || ($now - (int)$dRow['last_seen_at']) >= 300) {
+                $newLoginCount++;
+            }
+            $dUpd = $pdo->prepare("
+                UPDATE daily_device_activity SET
+                    last_seen_at = ?,
+                    login_count = ?,
+                    device_model = CASE WHEN ? <> '' THEN ? ELSE device_model END,
+                    app_version = CASE WHEN ? <> '' THEN ? ELSE app_version END,
+                    sip_username = CASE WHEN ? <> '' THEN ? ELSE sip_username END,
+                    sip_domain = CASE WHEN ? <> '' THEN ? ELSE sip_domain END,
+                    sip_display_name = CASE WHEN ? <> '' THEN ? ELSE sip_display_name END,
+                    ip_address = CASE WHEN ? <> '' THEN ? ELSE ip_address END,
+                    network_info = CASE WHEN ? <> '' THEN ? ELSE network_info END,
+                    perms_summary = CASE WHEN ? <> '' THEN ? ELSE perms_summary END
+                WHERE device_id = ? AND activity_date = ?
+            ");
+            $dUpd->execute([
+                $now, $newLoginCount,
+                $model, $model,
+                $appVer, $appVer,
+                $effSip, $effSip,
+                $effDomain, $effDomain,
+                $effDisp, $effDisp,
+                $clientIp, $clientIp,
+                $effNet, $effNet,
+                $permsSummary, $permsSummary,
+                $deviceId, $todayDate,
+            ]);
+        }
     } catch (Throwable $ignored) {}
 
     if ($sipAccountsJson !== '' && $sipAccountsJson !== '[]') {
@@ -2681,7 +2730,9 @@ if (in_array($action, $tagActions, true)) {
                 ];
             }
         }
-        usort($chunks, static fn(array $a, array $b): int => $a['seq'] <=> $b['seq']);
+        usort($chunks, static function (array $a, array $b): int {
+            return $a['seq'] <=> $b['seq'];
+        });
         json_response(['ok' => true, 'burned' => false, 'chunks' => $chunks]);
     }
 
@@ -2815,12 +2866,12 @@ if (in_array($action, $tagActions, true)) {
     if ($action === 'voice_note_list') {
         $me = $getMyProfile($pdo, $deviceId);
         $myTag = $me ? (string)$me['tag_handle'] : $cleanTag((string)($devRow['sip_username'] ?? ''));
-        $st = $pdo->prepare('
+        $st = $pdo->prepare("
             SELECT note_id, sender_device_id, sender_tag, sender_display, recipient_tag, duration_sec, mime_type, codec, size_bytes, context_note, is_read, created_at
             FROM tag_voice_notes
             WHERE sender_device_id = ? OR recipient_device_id = ? OR (? <> '' AND lower(recipient_tag) = lower(?))
             ORDER BY created_at DESC LIMIT 40
-        ');
+        ");
         $st->execute([$deviceId, $deviceId, $myTag, $myTag]);
         $list = [];
         foreach ($st->fetchAll() as $r) {
