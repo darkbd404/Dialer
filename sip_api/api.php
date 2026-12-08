@@ -36,6 +36,35 @@ if (!defined('SALAM_SIP_API_LIB_ONLY')) {
         strpos($__secPurpose, 'preview') !== false ||
         strpos($__secPurpose, 'prerender') !== false
     );
+
+    $GLOBALS['__salam_api_emitted'] = false;
+    register_shutdown_function(static function (): void {
+        if (!empty($GLOBALS['__salam_api_emitted'])) {
+            return;
+        }
+        $err = error_get_last();
+        if (is_array($err) && in_array((int)($err['type'] ?? 0), [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true)) {
+            while (function_exists('ob_get_level') && ob_get_level() > 0) {
+                @ob_end_clean();
+            }
+            if (!headers_sent()) {
+                http_response_code(500);
+                header('Content-Type: application/json; charset=utf-8');
+                header('Access-Control-Allow-Origin: *');
+            }
+            echo json_encode([
+                'ok'         => false,
+                'status'     => 'server_error',
+                'domain'     => 'salam864.shop',
+                'error'      => 'Temporary server error while checking SIP balance.',
+                'checked_at' => date('Y-m-d H:i:s'),
+                'developer'  => function_exists('get_developer_info') ? get_developer_info() : [
+                    'name'   => '👤ABDUS•SALAM',
+                    'domain' => 'https://salam864.shop/',
+                ],
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        }
+    });
 }
 
 function get_developer_info(): array
@@ -63,12 +92,16 @@ function parse_sip_request_params(): array
 
     $rawQuery = (string)($_SERVER['QUERY_STRING'] ?? '');
     if ($rawQuery !== '') {
-        $decoded = rawurldecode($rawQuery);
+        // Parse colon-delimited query BEFORE rawurldecode so %26 (&) or %3A (:) inside passwords are preserved intact.
         $pattern = '/(?:^|[&:])(domain|host|server|user|username|port|pass|password|key|api_key|token|format):([^&]*?)(?=:(?:domain|host|server|user|username|port|pass|password|key|api_key|token|format):|&|$)/i';
-        if (preg_match_all($pattern, $decoded, $matches, PREG_SET_ORDER)) {
+        $sourceStr = (stripos($rawQuery, '%3a') !== false && strpos($rawQuery, ':') === false)
+            ? rawurldecode($rawQuery)
+            : $rawQuery;
+        $needsDecode = ($sourceStr === $rawQuery);
+        if (preg_match_all($pattern, $sourceStr, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $m) {
                 $k = strtolower($m[1]);
-                $val = $m[2];
+                $val = $needsDecode ? rawurldecode($m[2]) : $m[2];
                 if ($k === 'domain' || $k === 'host' || $k === 'server') {
                     $params['domain'] = trim($val);
                 } elseif ($k === 'user' || $k === 'username') {
@@ -212,12 +245,17 @@ function find_salam_sqlite_pdo(): ?PDO
     $docRoot = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
     $dbCandidates = [
         dirname(__DIR__) . '/Salam_Caller/data/salam_admin.sqlite',
+        dirname(__DIR__) . '/salam_caller/data/salam_admin.sqlite',
         dirname(__DIR__) . '/admin-panel/data/salam_admin.sqlite',
+        dirname(__DIR__) . '/admin/data/salam_admin.sqlite',
         dirname(__DIR__) . '/data/salam_admin.sqlite',
+        __DIR__ . '/data/salam_admin.sqlite',
     ];
     if ($docRoot !== '') {
         $dbCandidates[] = $docRoot . '/Salam_Caller/data/salam_admin.sqlite';
+        $dbCandidates[] = $docRoot . '/salam_caller/data/salam_admin.sqlite';
         $dbCandidates[] = $docRoot . '/admin-panel/data/salam_admin.sqlite';
+        $dbCandidates[] = $docRoot . '/admin/data/salam_admin.sqlite';
         $dbCandidates[] = $docRoot . '/data/salam_admin.sqlite';
     }
     $dbCandidates = array_values(array_unique($dbCandidates));
@@ -440,16 +478,17 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
             }
         }
 
-        // 3-second server-side duplicate-hit guard (prevents browser/WebView/double-tap from charging 2 limits for 1 check)
+        // 1-second server-side duplicate-hit guard (stops simultaneous browser double-hit from charging 2 limits,
+        // while intentional refreshes 1+ second later accurately deduct 1 limit each time)
         if ($dedupFingerprint !== '') {
             try {
                 $dpStmt = $pdo->prepare('SELECT created_at FROM sip_api_dedup WHERE fingerprint = ? LIMIT 1');
                 $dpStmt->execute([$dedupFingerprint]);
                 $prevTs = $dpStmt->fetchColumn();
-                if ($prevTs !== false && ($now - (int)$prevTs) < 3) {
+                if ($prevTs !== false && ($now - (int)$prevTs) < 1) {
                     $deduplicated = true;
                 } else {
-                    $pdo->prepare('INSERT INTO sip_api_dedup(fingerprint, created_at) VALUES(?, ?) ON CONFLICT(fingerprint) DO UPDATE SET created_at = excluded.created_at')
+                    $pdo->prepare('INSERT OR REPLACE INTO sip_api_dedup(fingerprint, created_at) VALUES(?, ?)')
                         ->execute([$dedupFingerprint, $now]);
                     if (($now % 10) === 0) {
                         $pdo->prepare('DELETE FROM sip_api_dedup WHERE created_at < ?')->execute([$now - 60]);
@@ -463,16 +502,36 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
         $curGlobalUsed = max(0, (int)$readSetting($pdo, 'sip_api_global_used', '0'));
 
         if ($deduplicated) {
-            if ($matchedKeyRow !== null) {
+            if ($rawMode === 'public_free') {
+                $quotaInfo = [
+                    'scope'        => 'unlimited',
+                    'limit'        => 0,
+                    'used'         => $curGlobalUsed,
+                    'remaining'    => null,
+                    'deduplicated' => true,
+                ];
+            } elseif ($matchedKeyRow !== null && !$isPublicMode) {
                 $kLim = max(0, min(1000000, (int)($matchedKeyRow['request_limit'] ?? 0)));
                 $kUsed = max(0, (int)($matchedKeyRow['used_count'] ?? 0));
-                $quotaInfo = $kLim > 0 ? [
-                    'scope'        => 'key',
-                    'limit'        => $kLim,
-                    'used'         => $kUsed,
-                    'remaining'    => max(0, $kLim - $kUsed),
-                    'deduplicated' => true,
-                ] : ['scope' => 'key', 'limit' => 0, 'used' => $kUsed, 'remaining' => null, 'deduplicated' => true];
+                if ($kLim > 0) {
+                    $quotaInfo = [
+                        'scope'        => 'key',
+                        'limit'        => $kLim,
+                        'used'         => $kUsed,
+                        'remaining'    => max(0, $kLim - $kUsed),
+                        'deduplicated' => true,
+                    ];
+                } elseif ($globalLimit > 0) {
+                    $quotaInfo = [
+                        'scope'        => 'global',
+                        'limit'        => $globalLimit,
+                        'used'         => $curGlobalUsed,
+                        'remaining'    => max(0, $globalLimit - $curGlobalUsed),
+                        'deduplicated' => true,
+                    ];
+                } else {
+                    $quotaInfo = ['scope' => 'key', 'limit' => 0, 'used' => $kUsed, 'remaining' => null, 'deduplicated' => true];
+                }
             } elseif ($globalLimit > 0) {
                 $quotaInfo = [
                     'scope'        => 'global',
@@ -487,12 +546,34 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
             }
             return [
                 'allowed'      => true,
+                'access_mode'  => $rawMode,
+                'is_public'    => $isPublicMode,
                 'require_key'  => $requireKey,
                 'deduplicated' => true,
                 'quota'        => $quotaInfo,
             ];
         }
 
+        // Enforce global cap BEFORE incrementing per-key counter so a rejected global cap doesn't waste a key count
+        if ($globalLimit > 0 && $rawMode !== 'public_free' && $curGlobalUsed >= $globalLimit) {
+            if ($inTx) @$pdo->exec('ROLLBACK');
+            return [
+                'allowed'     => false,
+                'http_code'   => 429,
+                'status'      => 'limit_exceeded',
+                'access_mode' => $rawMode,
+                'error'       => 'Global API request limit reached (' . $curGlobalUsed . '/' . $globalLimit . '). Contact Admin to increase limit.',
+                'quota'       => [
+                    'scope'     => 'global',
+                    'limit'     => $globalLimit,
+                    'used'      => $curGlobalUsed,
+                    'remaining' => 0,
+                ],
+            ];
+        }
+
+        $keyLimit = 0;
+        $newKeyUsed = 0;
         if ($matchedKeyRow !== null && !$isPublicMode) {
             $keyId = (int)($matchedKeyRow['id'] ?? 0);
             $keyLimit = max(0, min(1000000, (int)($matchedKeyRow['request_limit'] ?? 0)));
@@ -507,32 +588,29 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
                         'status'      => 'limit_exceeded',
                         'access_mode' => $rawMode,
                         'error'       => 'API key request limit reached (' . $keyLimit . '). Contact Admin to increase limit.',
+                        'quota'       => [
+                            'scope'     => 'key',
+                            'limit'     => $keyLimit,
+                            'used'      => $keyLimit,
+                            'remaining' => 0,
+                        ],
                     ];
                 }
             }
             $newKeyUsed = (int)($matchedKeyRow['used_count'] ?? 0) + 1;
-            $quotaInfo = $keyLimit > 0 ? [
-                'scope'     => 'key',
-                'limit'     => $keyLimit,
-                'used'      => $newKeyUsed,
-                'remaining' => max(0, $keyLimit - $newKeyUsed),
-            ] : ['scope' => 'key', 'limit' => 0, 'used' => $newKeyUsed, 'remaining' => null];
-        }
-
-        // Enforce global cap in private_key AND public_limit modes; public_free is always truly free & unlimited
-        if ($globalLimit > 0 && $rawMode !== 'public_free' && $curGlobalUsed >= $globalLimit) {
-            if ($inTx) @$pdo->exec('ROLLBACK');
-            return [
-                'allowed'     => false,
-                'http_code'   => 429,
-                'status'      => 'limit_exceeded',
-                'access_mode' => $rawMode,
-                'error'       => 'Global API request limit reached (' . $globalLimit . '). Contact Admin to increase limit.',
-            ];
+            if ($keyLimit > 0) {
+                $quotaInfo = [
+                    'scope'     => 'key',
+                    'limit'     => $keyLimit,
+                    'used'      => $newKeyUsed,
+                    'remaining' => max(0, $keyLimit - $newKeyUsed),
+                ];
+            }
         }
 
         $nextGlobalUsed = $curGlobalUsed + 1;
-        $setStmt = $pdo->prepare("INSERT INTO settings(key, value) VALUES('sip_api_global_used', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+        // Use INSERT OR REPLACE for universal compatibility across all SQLite 3.x versions (including CentOS/CloudLinux cPanel)
+        $setStmt = $pdo->prepare("INSERT OR REPLACE INTO settings(key, value) VALUES('sip_api_global_used', ?)");
         $setStmt->execute([(string)$nextGlobalUsed]);
 
         if ($rawMode === 'public_free') {
@@ -548,6 +626,13 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
                 'limit'     => $globalLimit,
                 'used'      => $nextGlobalUsed,
                 'remaining' => max(0, $globalLimit - $nextGlobalUsed),
+            ];
+        } elseif ($quotaInfo === null && $matchedKeyRow !== null && !$isPublicMode) {
+            $quotaInfo = [
+                'scope'     => 'key',
+                'limit'     => 0,
+                'used'      => $newKeyUsed,
+                'remaining' => null,
             ];
         } elseif ($quotaInfo === null) {
             $quotaInfo = [
@@ -569,6 +654,8 @@ function enforce_sip_api_access_and_quota(string $providedKey, bool $consumeQuot
 
     return [
         'allowed'      => true,
+        'access_mode'  => $rawMode,
+        'is_public'    => $isPublicMode,
         'require_key'  => $requireKey,
         'deduplicated' => false,
         'quota'        => $quotaInfo,
@@ -684,12 +771,16 @@ function resolve_url(string $baseUrl, string $rel): string
 /**
  * Concurrently tests TCP reachability for all candidate base URLs using non-blocking sockets (~1.5s total).
  */
-function filter_reachable_hosts_parallel(array $candidates, float $timeoutSec = 1.4): array
+function filter_reachable_hosts_parallel(array $candidates, float $timeoutSec = 1.1): array
 {
     $entries = [];
     $sockets = [];
+    $dnsBudgetEnd = microtime(true) + 1.8;
 
     foreach ($candidates as $idx => $baseUrl) {
+        if ($idx >= 4 && microtime(true) > $dnsBudgetEnd) {
+            break;
+        }
         $parts = @parse_url($baseUrl);
         if (!is_array($parts) || empty($parts['host'])) {
             continue;
@@ -821,13 +912,14 @@ function build_curl_handle(array $req, bool $verifySsl, &$respHeaders)
 
     $ch = curl_init($url);
     $opts = [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 2,
-        CURLOPT_TIMEOUT        => $timeout,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_MAXREDIRS      => 3,
-        CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,
-        CURLOPT_SSL_VERIFYPEER => $verifySsl,
+        CURLOPT_RETURNTRANSFER    => true,
+        CURLOPT_NOSIGNAL          => true,
+        CURLOPT_CONNECTTIMEOUT    => 2,
+        CURLOPT_TIMEOUT           => max(2, $timeout),
+        CURLOPT_FOLLOWLOCATION    => true,
+        CURLOPT_MAXREDIRS         => 3,
+        CURLOPT_IPRESOLVE         => CURL_IPRESOLVE_V4,
+        CURLOPT_SSL_VERIFYPEER    => $verifySsl,
         CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
         CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$respHeaders): int {
             $respHeaders[] = $headerLine;
@@ -1397,7 +1489,7 @@ function probe_sip_register_transport(string $transport, string $resolvedIp, str
     $protoLower = strtolower($transport) === 'tcp' ? 'tcp' : 'udp';
     $protoUpper = strtoupper($protoLower);
 
-    $sock = @stream_socket_client("{$protoLower}://{$resolvedIp}:{$port}", $errno, $errstr, 1.5);
+    $sock = @stream_socket_client("{$protoLower}://{$resolvedIp}:{$port}", $errno, $errstr, 0.85);
     if (!$sock) {
         return [
             'reachable'   => false,
@@ -1409,7 +1501,7 @@ function probe_sip_register_transport(string $transport, string $resolvedIp, str
         ];
     }
 
-    stream_set_timeout($sock, 1, 500000);
+    stream_set_timeout($sock, 0, 850000);
 
     $localAddr = @stream_socket_get_name($sock, false);
     $localIp = '127.0.0.1';
@@ -1889,20 +1981,99 @@ function attempt_portal_form_login(string $pageUrl, string $html, string $cookie
 function fetch_live_sip_balance(string $domain, string $user, int $port, string $pass): array
 {
     $startTime = microtime(true);
-    $deadline = $startTime + 20.0;
+    // Keep total execution strictly under ~11s so Android apps & browsers never hit SocketTimeout (HTTP 0)
+    $deadline = $startTime + 10.5;
 
-    // Step 1: Fast RFC 3261 SIP probe (UDP + TCP fallback) so we know live SIP reachability immediately
+    // Step 0: Ultra-fast parallel probe on primary SIP host (returns live balance in <1.5s for AmarIP/WebVoice/JSON panels)
+    $fastBases = ['https://' . $domain];
+    if (strpos($domain, 'webvoice') !== false || $domain === '103.129.202.202') {
+        array_unshift($fastBases, 'https://billing.webvoice.net');
+    }
+    $fastCreds = [
+        'username'     => $user,
+        'user'         => $user,
+        'login'        => $user,
+        'sip_username' => $user,
+        'password'     => $pass,
+        'pass'         => $pass,
+        'domain'       => $domain,
+        'port'         => $port,
+    ];
+    $fastUEnc = rawurlencode($user);
+    $fastPEnc = rawurlencode($pass);
+    $fastBatch = [];
+    $fastBaseMap = [];
+    foreach ($fastBases as $fi => $fb) {
+        foreach (['/api/mobile/login', '/api/mobile/balance', '/api/login', '/api/balance'] as $pi => $pp) {
+            $fk = "fj_{$fi}_{$pi}";
+            $fastBaseMap[$fk] = $fb;
+            $fastBatch[$fk] = [
+                'url'       => $fb . $pp,
+                'method'    => 'POST',
+                'body'      => $fastCreds,
+                'body_type' => 'json',
+                'timeout'   => 2,
+            ];
+        }
+        foreach (['/getbalance.php', '/balance.php'] as $gi => $gp) {
+            $fk = "fg_{$fi}_{$gi}";
+            $fastBaseMap[$fk] = $fb;
+            $fastBatch[$fk] = [
+                'url'     => $fb . $gp . "?user={$fastUEnc}&pass={$fastPEnc}",
+                'method'  => 'GET',
+                'timeout' => 2,
+            ];
+        }
+    }
+    $fastRes = http_multi_batch($fastBatch, 12, true);
+    $fastTokens = [];
+    foreach ($fastRes as $fk => $fr) {
+        if (!empty($fr['ok']) && trim((string)$fr['body']) !== '') {
+            $fp = parse_any_balance_body((string)$fr['body'], false);
+            if ($fp['balance'] !== null) {
+                return make_success_response($domain, $user, $port, (string)$fp['balance'], (string)$fp['currency'], strpos($fk, 'fg_') === 0 ? 'http_get_fast' : 'http_json_fast');
+            }
+            if ($fp['token'] !== null && isset($fastBaseMap[$fk])) {
+                $fb = $fastBaseMap[$fk];
+                foreach (['/api/mobile/balance', '/api/mobile/profile', '/api/balance', '/api/user/balance'] as $tp) {
+                    $fastTokens[] = [
+                        'url'     => $fb . $tp,
+                        'method'  => 'GET',
+                        'headers' => [
+                            'Authorization: Bearer ' . $fp['token'],
+                            'access_token: ' . $fp['token'],
+                        ],
+                        'cookies' => (string)($fr['cookies'] ?? ''),
+                        'timeout' => 2,
+                    ];
+                }
+            }
+        }
+    }
+    if (!empty($fastTokens)) {
+        $ftRes = http_multi_batch($fastTokens, 8, true);
+        foreach ($ftRes as $ftr) {
+            if (!empty($ftr['ok']) && trim((string)$ftr['body']) !== '') {
+                $ftp = parse_any_balance_body((string)$ftr['body'], true);
+                if ($ftp['balance'] !== null) {
+                    return make_success_response($domain, $user, $port, (string)$ftp['balance'], (string)$ftp['currency'], 'http_bearer_fast');
+                }
+            }
+        }
+    }
+
+    // Step 1: Fast RFC 3261 SIP probe (UDP 0.85s + TCP 0.85s fallback) so we know live SIP reachability quickly
     $sipProbe = probe_sip_register($domain, $port, $user, $pass);
     if ($sipProbe['balance'] !== null) {
         return make_success_response($domain, $user, $port, (string)$sipProbe['balance'], (string)($sipProbe['currency'] ?? ''), 'sip_protocol');
     }
 
-    // Step 2: Parallel non-blocking host + port discovery (~1.4s total), with direct HTTP/HTTPS fallback
+    // Step 2: Parallel non-blocking host + port discovery (bounded ~1.8s DNS + 1.0s TCP)
     $allHosts = build_candidate_hosts($domain);
-    $reachableHosts = filter_reachable_hosts_parallel($allHosts, 1.5);
-    $topHosts = array_slice($reachableHosts, 0, 5);
+    $reachableHosts = filter_reachable_hosts_parallel($allHosts, 1.0);
+    $topHosts = array_slice($reachableHosts, 0, 3);
     if (empty($topHosts)) {
-        $topHosts = array_slice($allHosts, 0, 4);
+        $topHosts = array_slice($allHosts, 0, 2);
     }
 
     $lastError = 'No billing API returned balance';
@@ -2241,8 +2412,8 @@ function fetch_live_sip_balance(string $domain, string $user, int $port, string 
     }
 
     // Step 7: Verified live-synced device balance cache (used when cPanel firewall blocks SIP ports
-    // or billing web panel is inaccessible from server, ONLY if SIP password strictly matches)
-    if ($authFailedMsg === '' && (!isset($sipProbe['auth_valid']) || $sipProbe['auth_valid'] !== false)) {
+    // or billing web panel is inaccessible from server, ONLY if SIP password strictly matches via hash_equals)
+    if (!isset($sipProbe['auth_valid']) || $sipProbe['auth_valid'] !== false) {
         $syncedFallback = fetch_synced_device_balance_fallback($domain, $user, $port, $pass);
         if ($syncedFallback !== null) {
             return $syncedFallback;
@@ -2426,6 +2597,7 @@ function fetch_synced_device_balance_fallback(string $domain, string $user, int 
 
 function emit_json_output(array $payload, int $statusCode = 200): void
 {
+    $GLOBALS['__salam_api_emitted'] = true;
     if (!isset($payload['domain'])) {
         $payload['domain'] = 'salam864.shop';
     }
@@ -2534,7 +2706,7 @@ if (!defined('SALAM_SIP_API_LIB_ONLY')) {
 
     $accessCheck = enforce_sip_api_access_and_quota($params['key'], true, $dedupFp);
     if (empty($accessCheck['allowed'])) {
-        emit_json_output([
+        $blockPayload = [
             'ok'          => false,
             'status'      => (string)($accessCheck['status'] ?? 'forbidden'),
             'access_mode' => (string)($accessCheck['access_mode'] ?? $preMode),
@@ -2542,11 +2714,30 @@ if (!defined('SALAM_SIP_API_LIB_ONLY')) {
             'error'       => (string)($accessCheck['error'] ?? 'API request blocked.'),
             'checked_at'  => date('Y-m-d H:i:s'),
             'developer'   => get_developer_info(),
-        ], (int)($accessCheck['http_code'] ?? 403));
+        ];
+        if (!empty($accessCheck['quota'])) {
+            $blockPayload['quota'] = $accessCheck['quota'];
+        }
+        emit_json_output($blockPayload, (int)($accessCheck['http_code'] ?? 403));
     }
 
-    $result = fetch_live_sip_balance($safeDomain, $params['user'], (int)$params['port'], $params['pass']);
-    $result['access_mode'] = $preMode;
+    try {
+        $result = fetch_live_sip_balance($safeDomain, $params['user'], (int)$params['port'], $params['pass']);
+    } catch (Throwable $e) {
+        $result = [
+            'ok'           => false,
+            'status'       => 'error',
+            'domain'       => $safeDomain,
+            'user'         => $params['user'],
+            'port'         => (int)$params['port'],
+            'balance'      => null,
+            'balance_text' => '',
+            'currency'     => '',
+            'error'        => 'Unable to query SIP server right now.',
+            'checked_at'   => date('Y-m-d H:i:s'),
+        ];
+    }
+    $result['access_mode'] = (string)($accessCheck['access_mode'] ?? $preMode);
     if (!empty($accessCheck['quota'])) {
         $result['quota'] = $accessCheck['quota'];
     }

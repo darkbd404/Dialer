@@ -4124,6 +4124,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     balanceApiTestResult = msg,
                     balanceText = if (ok && balance.isNotBlank()) balance else it.balanceText,
                     balanceCurrency = if (ok && currency.isNotBlank()) currency else it.balanceCurrency,
+                    balanceApiTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(ctx),
+                    sipApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(ctx),
+                    sipApiAccessMode = IPDialToolsStore.getRemoteSipApiAccessMode(ctx),
+                    sipApiMaintenance = IPDialToolsStore.isRemoteSipApiMaintenance(ctx),
+                    sipApiMaintenanceMsg = IPDialToolsStore.getRemoteSipApiMaintenanceMsg(ctx),
+                    sipApiShowUrl = IPDialToolsStore.isRemoteSipApiShowUrl(ctx),
+                    sipApiAppKey = IPDialToolsStore.getRemoteSipApiAppKey(ctx),
                     sipApiGlobalLimit = IPDialToolsStore.getRemoteSipApiGlobalLimit(ctx),
                     sipApiGlobalUsed = IPDialToolsStore.getRemoteSipApiGlobalUsed(ctx)
                 )

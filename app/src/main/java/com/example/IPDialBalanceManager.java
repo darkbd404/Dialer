@@ -28,10 +28,31 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
 public final class IPDialBalanceManager {
+
+    private static final OkHttpClient GATEWAY_CLIENT = new OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build();
+
+    private static final OkHttpClient QUICK_SYNC_CLIENT = new OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build();
 
     public interface Listener {
         void onBalance(String balance, String currency);
@@ -433,6 +454,90 @@ public final class IPDialBalanceManager {
         }
     }
 
+    private static void syncManagedApiConfigQuick(Context context) {
+        if (context == null) return;
+        Request req = new Request.Builder()
+                .url(IPDialRemoteConfigManager.MAINTENANCE_URL)
+                .get()
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .build();
+        try (Response resp = QUICK_SYNC_CLIENT.newCall(req).execute()) {
+            ResponseBody rb = resp.body();
+            if (!resp.isSuccessful() || rb == null) return;
+            String body = rb.string();
+            if (body == null || !body.trim().startsWith("{")) return;
+            JSONObject jo = new JSONObject(body.trim());
+            if (jo.has("sip_api_enabled")) {
+                IPDialToolsStore.setRemoteSipApiEnabled(context, readJsonBool(jo, "sip_api_enabled", true));
+            }
+            if (jo.has("sip_api_access_mode")) {
+                IPDialToolsStore.setRemoteSipApiAccessMode(context, jo.optString("sip_api_access_mode", "private_key"));
+            }
+            if (jo.has("sip_api_maintenance")) {
+                IPDialToolsStore.setRemoteSipApiMaintenance(context, readJsonBool(jo, "sip_api_maintenance", false));
+            }
+            if (jo.has("sip_api_maintenance_msg")) {
+                IPDialToolsStore.setRemoteSipApiMaintenanceMsg(context, jo.optString("sip_api_maintenance_msg", ""));
+            }
+            if (jo.has("sip_api_show_url")) {
+                IPDialToolsStore.setRemoteSipApiShowUrl(context, readJsonBool(jo, "sip_api_show_url", false));
+            }
+            if (jo.has("sip_api_global_limit")) {
+                IPDialToolsStore.setRemoteSipApiGlobalLimit(context, jo.optInt("sip_api_global_limit", 0));
+            }
+            if (jo.has("sip_api_global_used")) {
+                IPDialToolsStore.setRemoteSipApiGlobalUsed(context, jo.optInt("sip_api_global_used", 0));
+            }
+            if (jo.has("sip_api_app_key")) {
+                IPDialToolsStore.setRemoteSipApiAppKey(context, jo.optString("sip_api_app_key", ""));
+            }
+            String tpl = jo.optString("balance_api_template", "").trim();
+            if (!tpl.isEmpty()) {
+                IPDialToolsStore.setRemoteBalanceApiTemplate(context, tpl);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static boolean readJsonBool(JSONObject jo, String key, boolean fallback) {
+        if (jo == null || !jo.has(key) || jo.isNull(key)) return fallback;
+        Object v = jo.opt(key);
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Number) return ((Number) v).intValue() != 0;
+        String s = String.valueOf(v).trim().toLowerCase(Locale.US);
+        if ("1".equals(s) || "true".equals(s) || "yes".equals(s) || "on".equals(s)) return true;
+        if ("0".equals(s) || "false".equals(s) || "no".equals(s) || "off".equals(s)) return false;
+        return fallback;
+    }
+
+    private static HttpResp executeOkHttpGet(String urlStr, Map<String, String> extraHeaders) {
+        try {
+            Request.Builder rb = new Request.Builder()
+                    .url(urlStr)
+                    .get()
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Cache-Control", "no-cache")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36");
+            if (extraHeaders != null) {
+                for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null) {
+                        rb.header(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            try (Response resp = GATEWAY_CLIENT.newCall(rb.build()).execute()) {
+                ResponseBody bodyObj = resp.body();
+                String body = bodyObj != null ? bodyObj.string() : "";
+                return new HttpResp(resp.code(), body, "", resp.request().url().toString(), "");
+            }
+        } catch (Exception e) {
+            String err = e.getClass().getSimpleName() + (e.getMessage() != null && !e.getMessage().trim().isEmpty()
+                    ? ": " + e.getMessage().trim()
+                    : "");
+            return new HttpResp(0, "", "", urlStr, err);
+        }
+    }
+
     public static void testBalanceApi(
             final Context context,
             final String endpointOrTemplate,
@@ -443,16 +548,20 @@ public final class IPDialBalanceManager {
         final String pass = IPDialFeatureStore.getSipPass(context);
         final String server = normalizeHost(IPDialFeatureStore.getSipServer(context));
         final int port = IPDialFeatureStore.getSipPort(context);
-        final boolean adminApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(context);
-        final String accessMode = IPDialToolsStore.getRemoteSipApiAccessMode(context);
-        final boolean apiMaint = IPDialToolsStore.isRemoteSipApiMaintenance(context);
-        final String apiMaintMsg = IPDialToolsStore.getRemoteSipApiMaintenanceMsg(context);
-        final boolean isPublicMode = "public_free".equalsIgnoreCase(accessMode) || "public_limit".equalsIgnoreCase(accessMode);
-        final String effectiveKey = isPublicMode ? "" : resolveEffectiveApiKey(context);
 
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    // Always pull latest Admin API mode / key / show_url / quota immediately (0 API quota used)
+                    syncManagedApiConfigQuick(context);
+
+                    boolean adminApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(context);
+                    String accessMode = IPDialToolsStore.getRemoteSipApiAccessMode(context);
+                    boolean apiMaint = IPDialToolsStore.isRemoteSipApiMaintenance(context);
+                    String apiMaintMsg = IPDialToolsStore.getRemoteSipApiMaintenanceMsg(context);
+                    boolean isPublicMode = "public_free".equalsIgnoreCase(accessMode) || "public_limit".equalsIgnoreCase(accessMode);
+                    String effectiveKey = isPublicMode ? "" : resolveEffectiveApiKey(context);
+
                     String rawTpl = (endpointOrTemplate == null || endpointOrTemplate.trim().isEmpty())
                             ? IPDialToolsStore.getRemoteBalanceApiTemplate(context)
                             : endpointOrTemplate.trim();
@@ -472,6 +581,17 @@ public final class IPDialBalanceManager {
                         }
                     }
 
+                    if (user.isEmpty() || pass.isEmpty() || server.isEmpty()) {
+                        new Handler(Looper.getMainLooper()).post(new Runnable() {
+                            @Override public void run() {
+                                if (listener != null) {
+                                    listener.onResult(false, "", "", "Sign in to an active SIP account first.");
+                                }
+                            }
+                        });
+                        return;
+                    }
+
                     String url = expandTemplate(rawTpl, server, user, port, pass);
                     if (isManaged) {
                         if (isPublicMode) {
@@ -484,14 +604,40 @@ public final class IPDialBalanceManager {
                     if (isManaged && !isPublicMode && !effectiveKey.isEmpty()) {
                         hdrs.put("X-Api-Key", effectiveKey);
                     }
-                    HttpResp resp = requestHttpWithTimeouts("GET", url, null, null, hdrs, null, 4500, 15000);
-                    String adminRejection = parseApiRejectionMessage(resp.code, resp.body);
-                    ParsedBalance parsed = parseBalanceResponse(resp.body);
 
-                    // Sync live global quota from response JSON if present
+                    // Use OkHttpClient (35s read timeout, proper SNI/TLS/HTTP2) matching Maintenance.php
+                    HttpResp resp = executeOkHttpGet(url, hdrs);
+
+                    // If colon-style query got blocked/reset by carrier proxy or ModSecurity WAF, retry standard query string
+                    if (isManaged && resp.code == 0 && url.contains("?domain:")) {
+                        String base = url.substring(0, url.indexOf('?'));
+                        StringBuilder std = new StringBuilder(base)
+                                .append("?domain=").append(urlEncodeSafe(server))
+                                .append("&user=").append(urlEncodeSafe(user))
+                                .append("&port=").append(port > 0 ? port : 5060)
+                                .append("&pass=").append(urlEncodeSafe(pass));
+                        if (!isPublicMode && !effectiveKey.isEmpty()) {
+                            std.append("&key=").append(urlEncodeSafe(effectiveKey));
+                        }
+                        HttpResp fallbackResp = executeOkHttpGet(std.toString(), hdrs);
+                        if (fallbackResp.code > 0 || !fallbackResp.body.isEmpty()) {
+                            resp = fallbackResp;
+                        }
+                    }
+
+                    String serverMode = accessMode;
+                    // Sync live mode & global quota from response JSON if present
                     try {
                         if (resp.body != null && resp.body.trim().startsWith("{")) {
                             JSONObject rj = new JSONObject(resp.body.trim());
+                            String rm = rj.optString("access_mode", "").trim();
+                            if (!rm.isEmpty()) {
+                                serverMode = rm;
+                                IPDialToolsStore.setRemoteSipApiAccessMode(context, rm);
+                            }
+                            if (rj.optBoolean("maintenance", false) || resp.code == 503) {
+                                IPDialToolsStore.setRemoteSipApiMaintenance(context, true);
+                            }
                             JSONObject q = rj.optJSONObject("quota");
                             if (q != null && "global".equalsIgnoreCase(q.optString("scope", ""))) {
                                 if (q.has("limit")) IPDialToolsStore.setRemoteSipApiGlobalLimit(context, q.optInt("limit", 0));
@@ -500,12 +646,14 @@ public final class IPDialBalanceManager {
                         }
                     } catch (Exception ignored) {}
 
+                    String adminRejection = parseApiRejectionMessage(resp.code, resp.body, resp.error);
+                    ParsedBalance parsed = parseBalanceResponse(resp.body);
+
                     if (parsed.found) {
                         IPDialFeatureStore.setBalance(context, parsed.balance, parsed.currency);
                     }
 
-                    // Sanitized output — never leak raw main API URL, master key, or SIP password to UI!
-                    final String safePreview = buildSanitizedPreview(resp.code, resp.body, adminRejection, accessMode, parsed, effectiveKey);
+                    final String safePreview = buildSanitizedPreview(resp.code, resp.body, adminRejection, serverMode, parsed, effectiveKey, resp.error);
                     final ParsedBalance finalParsed = parsed;
                     new Handler(Looper.getMainLooper()).post(new Runnable() {
                         @Override public void run() {
@@ -601,7 +749,18 @@ public final class IPDialBalanceManager {
             if (!server.isEmpty()) out = out.replace("{domain}", server);
             if (!user.isEmpty()) out = out.replace("{user}", user);
             out = out.replace("{port}", String.valueOf(port > 0 ? port : 5060));
-            if (!pass.isEmpty()) out = out.replace("{pass}", pass);
+            if (!pass.isEmpty()) {
+                // Encode only URL-breaking delimiters so the copied link works cleanly in browsers & 3rd-party clients
+                String safePass = pass
+                        .replace("%", "%25")
+                        .replace("#", "%23")
+                        .replace("&", "%26")
+                        .replace("?", "%3F")
+                        .replace("+", "%2B")
+                        .replace(" ", "%20")
+                        .replace(":", "%3A");
+                out = out.replace("{pass}", safePass);
+            }
         }
         return out;
     }
@@ -621,7 +780,8 @@ public final class IPDialBalanceManager {
             String rejection,
             String accessMode,
             ParsedBalance parsed,
-            String effectiveKey
+            String effectiveKey,
+            String transportError
     ) {
         StringBuilder sb = new StringBuilder();
         String modeLabel;
@@ -648,12 +808,18 @@ public final class IPDialBalanceManager {
             sb.append("\n");
         } else if (!rejection.isEmpty()) {
             sb.append("Status: ").append(rejection).append("\n");
+        } else if (httpCode == 0 && transportError != null && !transportError.trim().isEmpty()) {
+            sb.append("Status: Connection failed (").append(transportError.trim()).append(")\n");
         } else {
             sb.append("Status: HTTP ").append(httpCode).append(" — Balance not returned\n");
         }
         try {
             if (rawBody != null && rawBody.trim().startsWith("{")) {
                 JSONObject jo = new JSONObject(rawBody.trim());
+                String src = jo.optString("source", "").trim();
+                if (!src.isEmpty() && parsed.found) {
+                    sb.append("Source: ").append(src).append("\n");
+                }
                 JSONObject quota = jo.optJSONObject("quota");
                 if (quota != null) {
                     int lim = quota.optInt("limit", 0);
@@ -669,7 +835,14 @@ public final class IPDialBalanceManager {
                 }
                 String checkedAt = jo.optString("checked_at", "").trim();
                 if (!checkedAt.isEmpty()) {
-                    sb.append("Checked: ").append(checkedAt);
+                    sb.append("Checked: ").append(checkedAt).append("\n");
+                }
+                JSONObject dev = jo.optJSONObject("developer");
+                if (dev != null) {
+                    String dn = dev.optString("name", "").trim();
+                    if (!dn.isEmpty()) {
+                        sb.append("Developer: ").append(dn);
+                    }
                 }
             }
         } catch (Exception ignored) {}
@@ -709,25 +882,50 @@ public final class IPDialBalanceManager {
         return trimmedUrl + (trimmedUrl.contains("?") ? "&key=" : "?key=") + encodedKey;
     }
 
-    private static String parseApiRejectionMessage(int httpCode, String body) {
+    private static String parseApiRejectionMessage(int httpCode, String body, String transportError) {
         if (body == null || body.trim().isEmpty()) {
+            if (httpCode == 0) {
+                if (transportError != null && !transportError.trim().isEmpty()) {
+                    return "Connection/Timeout (" + transportError.trim() + ")";
+                }
+                return "Server timed out or unreachable (upload latest sip_api/api.php).";
+            }
             if (httpCode == 401 || httpCode == 403) return "Authorities Unavailable — Admin authorization required.";
+            if (httpCode == 404) return "API endpoint not found (HTTP 404 — check /sip_api/api.php on server).";
             if (httpCode == 429) return "API request limit reached. Contact Admin.";
+            if (httpCode == 503) return "Maintenance Mode — Balance API is temporarily paused.";
+            if (httpCode >= 500) return "Server error (HTTP " + httpCode + "). Re-upload sip_api/api.php.";
             return "";
         }
         String trimmed = body.trim();
-        if (!trimmed.startsWith("{")) return "";
+        if (!trimmed.startsWith("{")) {
+            if (httpCode == 404) return "API endpoint not found (HTTP 404 — upload /sip_api/api.php).";
+            if (httpCode == 403) return "Blocked by server firewall (HTTP 403).";
+            if (httpCode == 503) return "Maintenance Mode (HTTP 503).";
+            if (httpCode >= 500) return "Server error (HTTP " + httpCode + ").";
+            return "";
+        }
         try {
             JSONObject jo = new JSONObject(trimmed);
+            String err = jo.optString("error", "").trim();
             String status = jo.optString("status", "").trim().toLowerCase(Locale.US);
+            boolean okFlag = jo.optBoolean("ok", true);
+            if ("maintenance".equals(status) || jo.optBoolean("maintenance", false) || httpCode == 503) {
+                return err.isEmpty() ? "Maintenance Mode — Balance API is temporarily paused." : ("Maintenance — " + err);
+            }
             if ("authorities_unavailable".equals(status)
                     || "api_disabled".equals(status)
                     || "api_key_required".equals(status)
                     || "invalid_api_key".equals(status)
                     || "api_key_disabled".equals(status)
-                    || "limit_exceeded".equals(status)) {
-                String err = jo.optString("error", "").trim();
-                return err.isEmpty() ? "Authorities Unavailable" : err;
+                    || "limit_exceeded".equals(status)
+                    || "invalid_parameters".equals(status)
+                    || "auth_failed".equals(status)
+                    || "balance_api_unavailable".equals(status)
+                    || "server_error".equals(status)
+                    || "error".equals(status)
+                    || !okFlag) {
+                return err.isEmpty() ? ("Status: " + (status.isEmpty() ? "HTTP " + httpCode : status)) : err;
             }
         } catch (Exception ignored) {}
         return "";
@@ -1258,11 +1456,16 @@ public final class IPDialBalanceManager {
         final String body;
         final String cookies;
         final String finalUrl;
+        final String error;
         HttpResp(int code, String body, String cookies, String finalUrl) {
+            this(code, body, cookies, finalUrl, "");
+        }
+        HttpResp(int code, String body, String cookies, String finalUrl, String error) {
             this.code = code;
             this.body = body == null ? "" : body;
             this.cookies = cookies == null ? "" : cookies;
             this.finalUrl = finalUrl == null ? "" : finalUrl;
+            this.error = error == null ? "" : error;
         }
     }
 
@@ -1345,7 +1548,8 @@ public final class IPDialBalanceManager {
             String body = read(in);
             return new HttpResp(code, body, mergedCookies, urlStr);
         } catch (Exception e) {
-            return new HttpResp(0, "", cookies == null ? "" : cookies, urlStr);
+            String err = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+            return new HttpResp(0, "", cookies == null ? "" : cookies, urlStr, err);
         } finally {
             if (conn != null) conn.disconnect();
         }

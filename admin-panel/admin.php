@@ -637,6 +637,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $flash = 'All new device notifications marked as seen.';
         } elseif ($act === 'save_api_master') {
+            $prevMode = get_sip_api_access_mode($pdo);
             $apiEnabled = !empty($_POST['sip_api_enabled']) ? '1' : '0';
             $apiMaint = !empty($_POST['sip_api_maintenance']) ? '1' : '0';
             $apiMaintMsg = trim((string)($_POST['sip_api_maintenance_msg'] ?? ''));
@@ -648,8 +649,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!in_array($accessMode, ['private_key', 'public_limit', 'public_free', 'maintenance', 'locked'], true)) {
                 $accessMode = 'private_key';
             }
+            // Keep toggles 100% synchronized when admin switches the mode dropdown
             if ($accessMode === 'maintenance') {
                 $apiMaint = '1';
+                $apiEnabled = '1';
+            } elseif ($accessMode === 'locked') {
+                $apiEnabled = '0';
+                $apiMaint = '0';
+            } elseif ($accessMode !== $prevMode && in_array($accessMode, ['private_key', 'public_limit', 'public_free'], true)) {
+                $apiEnabled = '1';
+                $apiMaint = '0';
             }
             $requireKey = ($accessMode === 'private_key') ? '1' : '0';
             $globalLimit = min(1000000, max(0, (int)($_POST['sip_api_global_limit'] ?? 0)));
@@ -5264,7 +5273,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                 <span class="icon-badge icon-badge-sm" style="--c: var(--emerald);"><?= icon_svg('power', 15) ?></span>
                                 <span>Turn Balance API ON / OFF</span>
                             </span>
-                            <input type="checkbox" name="sip_api_enabled" value="1" <?= $sipApiEnabled ? 'checked' : '' ?>>
+                            <input type="checkbox" id="sipApiEnabledChk" name="sip_api_enabled" value="1" <?= $sipApiEnabled ? 'checked' : '' ?>>
                         </label>
                         <div class="bn-hint">চালু (ON) রাখলে নিচের Access Mode অনুযায়ী কাজ করবে। বন্ধ (OFF) করলে সবাই <b>"Authorities Unavailable"</b> মেসেজ পাবে (JSON-এ আপনার Developer Details সবসময় থাকবে)।</div>
 
@@ -5273,7 +5282,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                 <span class="icon-badge icon-badge-sm" style="--c: var(--amber);"><?= icon_svg('wrench', 15) ?></span>
                                 <span>API Maintenance Mode (API মেইনটেনেন্স)</span>
                             </span>
-                            <input type="checkbox" name="sip_api_maintenance" value="1" <?= $sipApiMaintenance ? 'checked' : '' ?>>
+                            <input type="checkbox" id="sipApiMaintChk" name="sip_api_maintenance" value="1" <?= $sipApiMaintenance ? 'checked' : '' ?>>
                         </label>
                         <input type="text" name="sip_api_maintenance_msg" value="<?= h($sipApiMaintenanceMsg) ?>" placeholder="Balance API is temporarily under maintenance..." style="margin-top:4px;">
                         <div class="bn-hint">চালু করলে <code>/sip_api/api.php</code> (HTTP 503) ও ইউজার অ্যাপে মেইনটেনেন্স মেসেজ দেখাবে এবং স্ট্যাটাস বারে নোটিফিকেশন যাবে।</div>
@@ -5288,7 +5297,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                         <div class="bn-hint"><b>OFF (ডিফল্ট):</b> ইউজার অ্যাপে মূল API URL সম্পূর্ণ গোপন থাকবে। <b>ON করলে:</b> ইউজার অ্যাপের "API to Balance Show"-এ API লিংক ও Copy বাটন দেখাবে যেন সবাই থার্ড-পার্টি অ্যাপে ব্যবহার করতে পারে।</div>
 
                         <label style="margin-top:8px;">API Access Mode (সকল কন্ট্রোল শুধুমাত্র অ্যাডমিন প্যানেলে)</label>
-                        <select name="sip_api_access_mode" style="font-weight:700;">
+                        <select name="sip_api_access_mode" id="sipApiModeSelect" style="font-weight:700;" onchange="(function(s){var e=document.getElementById('sipApiEnabledChk'),m=document.getElementById('sipApiMaintChk');if(!e||!m)return;if(s.value==='locked'){e.checked=false;m.checked=false;}else if(s.value==='maintenance'){e.checked=true;m.checked=true;}else{e.checked=true;m.checked=false;}})(this)">
                             <option value="private_key" <?= $sipApiAccessMode === 'private_key' ? 'selected' : '' ?>>🔒 Private Mode — Key &amp; Limit Required (ডিফল্ট • বৈধ Key ছাড়া বন্ধ)</option>
                             <option value="public_limit" <?= $sipApiAccessMode === 'public_limit' ? 'selected' : '' ?>>📊 Public + Limit Mode — No Key, Global Limit Enforced (Key ছাড়া চলবে, লিমিট কাটবে)</option>
                             <option value="public_free" <?= $sipApiAccessMode === 'public_free' ? 'selected' : '' ?>>🌐 Public Free Mode — Without Key &amp; Unlimited (সবাই ফ্রি আনলিমিটেড)</option>
@@ -5347,6 +5356,10 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
 
                         <button class="btn" type="submit" style="width:100%;"><?= icon_svg('check', 15) ?> Save Master Controls &amp; Sync Live</button>
                     </form>
+                    <div style="margin-top:10px; border-top:1px solid var(--border); padding-top:10px;">
+                        <button type="button" class="btn btn-soft" style="width:100%;" onclick="(async function(btn){var out=document.getElementById('liveApiSelfTestOut');out.style.display='block';out.textContent='Testing /sip_api/api.php (0 quota used)...';btn.disabled=true;try{var k=document.querySelector('input[name=sip_api_app_key]')?.value?.trim()||'';var m=document.getElementById('sipApiModeSelect')?.value||'';var u='/sip_api/api.php'+(k&&m==='private_key'?('?key='+encodeURIComponent(k)):'');var r=await fetch(u,{cache:'no-store'});var t=await r.text();out.textContent='HTTP '+r.status+' — '+u+'\n\n'+t;}catch(e){out.textContent='Error: '+(e&&e.message?e.message:e);}finally{btn.disabled=false;}})(this)">⚡ Test Live /sip_api/api.php JSON (0 Limit)</button>
+                        <pre id="liveApiSelfTestOut" class="mono" style="display:none; margin:8px 0 0; padding:10px; border-radius:10px; background:#0f172a; color:#e2e8f0; font-size:11px; max-height:220px; overflow:auto; white-space:pre-wrap; word-break:break-word;"></pre>
+                    </div>
                 </div>
 
                 <!-- Create API Key Card -->

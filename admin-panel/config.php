@@ -781,7 +781,7 @@ function get_setting(PDO $pdo, string $key, string $default = ''): string
 
 function set_setting(PDO $pdo, string $key, string $value): void
 {
-    $stmt = $pdo->prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+    $stmt = $pdo->prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
     $stmt->execute([$key, $value]);
 }
 
