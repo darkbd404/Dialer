@@ -70,7 +70,9 @@ public final class IPDialBalanceManager {
     private static final String[] BALANCE_KEYS = new String[] {
             "balance_text", "balance", "credit", "remaining_credit", "user_balance",
             "account_balance", "available_balance", "current_balance", "call_balance",
-            "user_credit", "bal", "remain", "talktime", "amount", "points", "money", "wallet", "cash"
+            "wallet_balance", "sip_balance", "remaining_balance", "total_balance",
+            "user_credit", "credits", "bal", "remain", "talktime", "amount",
+            "points", "money", "wallet", "cash", "fund", "funds"
     };
 
     private static final String[] CURRENCY_KEYS = new String[] {
@@ -242,9 +244,29 @@ public final class IPDialBalanceManager {
         });
     }
 
+    public static void invalidateCache() {
+        synchronized (REFRESH_LOCK) {
+            inFlightSnapshotKey = "";
+            lastRefreshFinishedMs = 0L;
+            lastRefreshSnapshotKey = "";
+            lastRefreshError = "";
+        }
+    }
+
+    public static String normalizeCustomEndpointUrl(String rawUrl) {
+        if (rawUrl == null) return "";
+        String cleaned = rawUrl.replace("\r", "").replace("\n", "").trim();
+        if (cleaned.isEmpty()) return "";
+        String lower = cleaned.toLowerCase(Locale.US);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            cleaned = "https://" + cleaned.replaceFirst("^/+", "");
+        }
+        return cleaned;
+    }
+
     public static void refresh(final Context context, final Listener listener) {
-        final String customEndpoint = IPDialFeatureStore.getBalanceApi(context);
-        final String token = IPDialFeatureStore.getBalanceToken(context);
+        final String customEndpoint = normalizeCustomEndpointUrl(IPDialFeatureStore.getBalanceApi(context));
+        final String token = IPDialFeatureStore.getBalanceToken(context).trim();
         final String user = IPDialFeatureStore.getSipUser(context);
         final String pass = IPDialFeatureStore.getSipPass(context);
         final String rawServer = IPDialFeatureStore.getSipServer(context).trim();
@@ -253,9 +275,9 @@ public final class IPDialBalanceManager {
         final String remoteTemplate = IPDialToolsStore.getRemoteBalanceApiTemplate(context);
         final boolean adminApiEnabled = IPDialToolsStore.isRemoteSipApiEnabled(context);
         final String accessMode = IPDialToolsStore.getRemoteSipApiAccessMode(context);
-        final String snapshotKey = buildAccountSnapshotKey(user, rawServer, port);
+        final String snapshotKey = buildAccountSnapshotKey(user, rawServer, port, customEndpoint, token);
 
-        // Coalesce concurrent requests or rapid duplicate triggers within 4 seconds for the same account
+        // Coalesce concurrent requests or rapid duplicate triggers within 4 seconds for the EXACT same account & API config
         synchronized (REFRESH_LOCK) {
             if (refreshInFlight && snapshotKey.equals(inFlightSnapshotKey)) {
                 if (listener != null) pendingListeners.add(listener);
@@ -287,30 +309,34 @@ public final class IPDialBalanceManager {
 
         new Thread(new Runnable() {
             @Override public void run() {
+                String customErrMsg = "";
                 try {
                     if (!isSameActiveAccount(context, snapshotKey)) {
                         completeRefresh(snapshotKey, false, "", "", "");
                         return;
                     }
 
-                    // Priority 0: User-configured explicit THIRD-PARTY custom Balance API endpoint.
-                    // Legacy saved managed salam864.shop/sip_api URLs are ignored here so the external
-                    // "API to Balance Check" lock/limit never breaks normal in-app balance display.
-                    if (customEndpoint != null && !customEndpoint.trim().isEmpty()) {
-                        String cleanCustom = customEndpoint.trim();
-                        if (!isManagedSipApiUrl(cleanCustom)) {
-                            String resolvedUrl = expandTemplate(cleanCustom, server.isEmpty() ? rawServer : server, user, port, pass);
-                            ParsedBalance customParsed = tryCustomEndpoint(resolvedUrl, token, user, pass, server, port);
-                            if (customParsed.found && isSameActiveAccount(context, snapshotKey)) {
-                                IPDialFeatureStore.setBalance(context, customParsed.balance, customParsed.currency);
-                                completeRefresh(snapshotKey, true, customParsed.balance, customParsed.currency, "");
-                                return;
-                            }
+                    // Priority 0: User-configured optional Custom Balance API endpoint.
+                    // Runs only when the user explicitly entered an API URL in Custom Balance API (Optional).
+                    if (!customEndpoint.isEmpty()) {
+                        StringBuilder errBuf = new StringBuilder();
+                        String effDomain = server.isEmpty() ? rawServer : server;
+                        ParsedBalance customParsed = tryCustomEndpoint(
+                                context, customEndpoint, token, user, pass, effDomain, port, errBuf
+                        );
+                        if (customParsed.found && isSameActiveAccount(context, snapshotKey)) {
+                            IPDialFeatureStore.setBalance(context, customParsed.balance, customParsed.currency);
+                            completeRefresh(snapshotKey, true, customParsed.balance, customParsed.currency, "");
+                            return;
                         }
+                        customErrMsg = errBuf.toString().trim();
                     }
 
                     if (user.isEmpty() || pass.isEmpty() || server.isEmpty()) {
-                        completeRefresh(snapshotKey, false, "", "", "Sign in with SIP credentials first");
+                        String msg = !customErrMsg.isEmpty()
+                                ? customErrMsg
+                                : "Sign in with SIP credentials first";
+                        completeRefresh(snapshotKey, false, "", "", msg);
                         return;
                     }
 
@@ -391,7 +417,10 @@ public final class IPDialBalanceManager {
                         completeRefresh(snapshotKey, true, existingBal, existingCur, "");
                     } else {
                         IPDialFeatureStore.setBalance(context, "", "");
-                        completeRefresh(snapshotKey, false, "", "", "Balance API not exposed by " + server);
+                        String errText = !customErrMsg.isEmpty()
+                                ? customErrMsg
+                                : ("Balance API not exposed by " + server);
+                        completeRefresh(snapshotKey, false, "", "", errText);
                     }
                 } catch (final Exception e) {
                     if (!isSameActiveAccount(context, snapshotKey)) {
@@ -404,7 +433,10 @@ public final class IPDialBalanceManager {
                         completeRefresh(snapshotKey, true, existingBal, existingCur, "");
                     } else {
                         IPDialFeatureStore.setBalance(context, "", "");
-                        completeRefresh(snapshotKey, false, "", "", e.getMessage() != null ? e.getMessage() : "Unable to fetch balance");
+                        String errText = !customErrMsg.isEmpty()
+                                ? customErrMsg
+                                : (e.getMessage() != null ? e.getMessage() : "Unable to fetch balance");
+                        completeRefresh(snapshotKey, false, "", "", errText);
                     }
                 }
             }
@@ -515,6 +547,48 @@ public final class IPDialBalanceManager {
             Request.Builder rb = new Request.Builder()
                     .url(urlStr)
                     .get()
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Cache-Control", "no-cache")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36");
+            if (extraHeaders != null) {
+                for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null) {
+                        rb.header(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            try (Response resp = GATEWAY_CLIENT.newCall(rb.build()).execute()) {
+                ResponseBody bodyObj = resp.body();
+                String body = bodyObj != null ? bodyObj.string() : "";
+                return new HttpResp(resp.code(), body, "", resp.request().url().toString(), "");
+            }
+        } catch (Exception e) {
+            String err = e.getClass().getSimpleName() + (e.getMessage() != null && !e.getMessage().trim().isEmpty()
+                    ? ": " + e.getMessage().trim()
+                    : "");
+            return new HttpResp(0, "", "", urlStr, err);
+        }
+    }
+
+    private static HttpResp executeOkHttpPost(
+            String urlStr,
+            String bodyPayload,
+            String contentType,
+            Map<String, String> extraHeaders
+    ) {
+        try {
+            okhttp3.MediaType mt = okhttp3.MediaType.parse(
+                    (contentType == null || contentType.trim().isEmpty())
+                            ? "application/json; charset=utf-8"
+                            : contentType.trim()
+            );
+            okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
+                    bodyPayload == null ? "" : bodyPayload,
+                    mt
+            );
+            Request.Builder rb = new Request.Builder()
+                    .url(urlStr)
+                    .post(reqBody)
                     .header("Accept", "application/json, text/plain, */*")
                     .header("Cache-Control", "no-cache")
                     .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36");
@@ -931,41 +1005,137 @@ public final class IPDialBalanceManager {
         return "";
     }
 
-    private static String buildAccountSnapshotKey(String user, String server, int port) {
-        return (user == null ? "" : user.trim()) + "@" + (server == null ? "" : server.trim()) + ":" + (port > 0 ? port : 5060);
+    private static String buildAccountSnapshotKey(String user, String server, int port, String customUrl, String token) {
+        return (user == null ? "" : user.trim())
+                + "@" + (server == null ? "" : server.trim())
+                + ":" + (port > 0 ? port : 5060)
+                + "|api=" + (customUrl == null ? "" : customUrl.trim())
+                + "|tok=" + (token == null ? "" : token.trim());
     }
 
     private static boolean isSameActiveAccount(Context c, String snapshotKey) {
         String cur = buildAccountSnapshotKey(
                 IPDialFeatureStore.getSipUser(c),
                 IPDialFeatureStore.getSipServer(c),
-                IPDialFeatureStore.getSipPort(c)
+                IPDialFeatureStore.getSipPort(c),
+                normalizeCustomEndpointUrl(IPDialFeatureStore.getBalanceApi(c)),
+                IPDialFeatureStore.getBalanceToken(c)
         );
         return snapshotKey.equals(cur);
     }
 
-    private static ParsedBalance tryCustomEndpoint(String url, String token, String user, String pass, String server, int port) {
-        try {
-            HttpResp getResp = requestHttp("GET", url, null, null, authHeaders(token), null);
-            ParsedBalance pb = parseBalanceResponse(getResp.body);
-            if (pb.found) return pb;
-        } catch (Exception ignored) {}
+    private static ParsedBalance tryCustomEndpoint(
+            Context context,
+            String rawCustomUrl,
+            String token,
+            String user,
+            String pass,
+            String server,
+            int port,
+            StringBuilder errOut
+    ) {
+        String normalized = normalizeCustomEndpointUrl(rawCustomUrl);
+        if (normalized.isEmpty()) {
+            return new ParsedBalance(false, "", "");
+        }
 
-        try {
-            HttpResp postJson = requestHttp("POST", url, buildJsonCredentials(user, pass, server, port),
-                    "application/json", authHeaders(token), null);
-            ParsedBalance pb = parseBalanceResponse(postJson.body);
-            if (pb.found) return pb;
-        } catch (Exception ignored) {}
+        String effDomain = normalizeHost(server);
+        if (effDomain.isEmpty() && server != null) effDomain = server.trim();
+        int effPort = port > 0 ? port : 5060;
+        String cleanToken = token == null ? "" : token.trim();
+        boolean isManaged = isManagedSipApiUrl(normalized);
+        String effKey = !cleanToken.isEmpty() ? cleanToken : (isManaged ? resolveEffectiveApiKey(context) : "");
 
-        try {
-            String form = "user=" + urlEncodeRaw(user) + "&username=" + urlEncodeRaw(user)
-                    + "&pass=" + urlEncodeRaw(pass) + "&password=" + urlEncodeRaw(pass);
-            HttpResp postForm = requestHttp("POST", url, form, "application/x-www-form-urlencoded", authHeaders(token), null);
-            ParsedBalance pb = parseBalanceResponse(postForm.body);
-            if (pb.found) return pb;
-        } catch (Exception ignored) {}
+        String withKey = normalized;
+        if (!effKey.isEmpty()) {
+            withKey = withKey.replace("{key}", urlEncodeRaw(effKey)).replace("{token}", urlEncodeRaw(effKey));
+        } else {
+            withKey = withKey.replace("{key}", "").replace("{token}", "");
+        }
+        String resolvedUrl = expandTemplate(withKey, effDomain, user, effPort, pass);
+        if (isManaged && !effKey.isEmpty()
+                && !resolvedUrl.toLowerCase(Locale.US).contains(":key:")
+                && !resolvedUrl.toLowerCase(Locale.US).contains("key=")) {
+            resolvedUrl = applyConfiguredApiKeyIfNeeded(resolvedUrl, effKey);
+        }
 
+        Map<String, String> hdrs = authHeaders(cleanToken);
+        if (!effKey.isEmpty()) {
+            hdrs.put("X-Api-Key", effKey);
+        }
+
+        String lastErr = "";
+        List<String> getUrls = new ArrayList<>();
+        getUrls.add(resolvedUrl);
+
+        if (isManaged && resolvedUrl.contains("?domain:")) {
+            String base = resolvedUrl.substring(0, resolvedUrl.indexOf('?'));
+            StringBuilder std = new StringBuilder(base)
+                    .append("?domain=").append(urlEncodeSafe(effDomain))
+                    .append("&user=").append(urlEncodeSafe(user))
+                    .append("&port=").append(effPort)
+                    .append("&pass=").append(urlEncodeSafe(pass));
+            if (!effKey.isEmpty()) {
+                std.append("&key=").append(urlEncodeSafe(effKey));
+            }
+            getUrls.add(std.toString());
+        }
+
+        // If user entered a bare API URL without query parameters or placeholders, also try standard query params
+        String lowerOrig = normalized.toLowerCase(Locale.US);
+        boolean hasQueryOrPlaceholder = normalized.contains("?")
+                || lowerOrig.contains("{user}") || lowerOrig.contains("{username}")
+                || lowerOrig.contains(":user:") || lowerOrig.contains(":domain:");
+        if (!hasQueryOrPlaceholder && !user.isEmpty()) {
+            String uEnc = urlEncodeRaw(user);
+            String pEnc = urlEncodeRaw(pass);
+            String dEnc = urlEncodeRaw(effDomain);
+            getUrls.add(resolvedUrl + "?user=" + uEnc + "&pass=" + pEnc);
+            getUrls.add(resolvedUrl + "?username=" + uEnc + "&password=" + pEnc);
+            if (!dEnc.isEmpty()) {
+                getUrls.add(resolvedUrl + "?domain=" + dEnc + "&user=" + uEnc + "&port=" + effPort + "&pass=" + pEnc);
+            }
+        }
+
+        for (String candUrl : getUrls) {
+            HttpResp resp = executeOkHttpGet(candUrl, hdrs);
+            if (resp.code == 0 && candUrl.regionMatches(true, 0, "https://", 0, 8)) {
+                HttpResp httpFallback = executeOkHttpGet("http://" + candUrl.substring(8), hdrs);
+                if (httpFallback.code > 0 || !httpFallback.body.isEmpty()) {
+                    resp = httpFallback;
+                }
+            }
+            ParsedBalance pb = parseBalanceResponse(resp.body, true);
+            if (pb.found) return pb;
+            String rej = parseApiRejectionMessage(resp.code, resp.body, resp.error);
+            if (!rej.isEmpty() && lastErr.isEmpty()) lastErr = rej;
+        }
+
+        // Fallback POST JSON and POST Form when GET endpoints didn't return balance
+        String jsonPayload = buildJsonCredentials(user, pass, effDomain, effPort);
+        HttpResp postJson = executeOkHttpPost(resolvedUrl, jsonPayload, "application/json; charset=utf-8", hdrs);
+        if (postJson.code == 0 && resolvedUrl.regionMatches(true, 0, "https://", 0, 8)) {
+            HttpResp httpFallback = executeOkHttpPost("http://" + resolvedUrl.substring(8), jsonPayload, "application/json; charset=utf-8", hdrs);
+            if (httpFallback.code > 0 || !httpFallback.body.isEmpty()) postJson = httpFallback;
+        }
+        ParsedBalance pbJson = parseBalanceResponse(postJson.body, true);
+        if (pbJson.found) return pbJson;
+        String rejJson = parseApiRejectionMessage(postJson.code, postJson.body, postJson.error);
+        if (!rejJson.isEmpty() && lastErr.isEmpty()) lastErr = rejJson;
+
+        String form = "user=" + urlEncodeRaw(user) + "&username=" + urlEncodeRaw(user)
+                + "&pass=" + urlEncodeRaw(pass) + "&password=" + urlEncodeRaw(pass)
+                + "&domain=" + urlEncodeRaw(effDomain) + "&port=" + effPort
+                + "&pr_login=" + urlEncodeRaw(user) + "&pr_password=" + urlEncodeRaw(pass);
+        HttpResp postForm = executeOkHttpPost(resolvedUrl, form, "application/x-www-form-urlencoded", hdrs);
+        ParsedBalance pbForm = parseBalanceResponse(postForm.body, true);
+        if (pbForm.found) return pbForm;
+        String rejForm = parseApiRejectionMessage(postForm.code, postForm.body, postForm.error);
+        if (!rejForm.isEmpty() && lastErr.isEmpty()) lastErr = rejForm;
+
+        if (errOut != null && !lastErr.isEmpty()) {
+            errOut.append("Custom Balance API: ").append(lastErr);
+        }
         return new ParsedBalance(false, "", "");
     }
 
@@ -1605,12 +1775,15 @@ public final class IPDialBalanceManager {
 
     private static ParsedBalance extractFromJsonObject(JSONObject o, int depth) {
         if (o == null || depth > 5) return new ParsedBalance(false, "", "");
-        if ((o.has("ok") && !o.optBoolean("ok", true)) || (o.has("success") && !o.optBoolean("success", true))) {
-            // Still check if a numeric balance was somehow present alongside false? Usually false means failure
-            String status = o.optString("status", "");
-            if ("error".equalsIgnoreCase(status) || "auth_failed".equalsIgnoreCase(status) || !o.has("balance")) {
-                return new ParsedBalance(false, "", "");
-            }
+        String status = o.optString("status", "").trim().toLowerCase(Locale.US);
+        boolean explicitFail = !readJsonBool(o, "ok", true)
+                || !readJsonBool(o, "success", true)
+                || "error".equals(status)
+                || "fail".equals(status)
+                || "failed".equals(status)
+                || "auth_failed".equals(status);
+        if (explicitFail && !o.has("balance") && !o.has("credit")) {
+            return new ParsedBalance(false, "", "");
         }
 
         String cur = first(o, CURRENCY_KEYS);
@@ -1642,6 +1815,13 @@ public final class IPDialBalanceManager {
                             return new ParsedBalance(true, sub.balance, resolvedCur);
                         }
                     }
+                }
+            }
+            if ("data".equals(nested) || "result".equals(nested) || "response".equals(nested)) {
+                Object scalar = o.opt(nested);
+                if (scalar != null && !(scalar instanceof JSONObject) && !(scalar instanceof JSONArray)) {
+                    ParsedBalance split = splitAmountAndCurrency(String.valueOf(scalar), cur);
+                    if (split.found) return split;
                 }
             }
         }

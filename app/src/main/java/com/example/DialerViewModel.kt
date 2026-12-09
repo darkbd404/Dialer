@@ -2450,11 +2450,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val port = portText.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: 5060
-        val sanitizedBalanceUrl = if (IPDialBalanceManager.isManagedSipApiUrl(balanceApiUrl)) "" else balanceApiUrl.trim()
+        val sanitizedBalanceUrl = IPDialBalanceManager.normalizeCustomEndpointUrl(balanceApiUrl)
+        val cleanToken = balanceApiToken.trim()
+        val prevBalanceApiUrl = IPDialFeatureStore.getBalanceApi(ctx).trim()
+        val customApiChanged = !sanitizedBalanceUrl.equals(prevBalanceApiUrl, ignoreCase = true)
         val savedId = IPDialFeatureStore.saveSipAccount(
             ctx, existingAccountId, srv, usr, password, port, transport, accountName,
-            sanitizedBalanceUrl, balanceApiToken, true
+            sanitizedBalanceUrl, cleanToken, true
         )
+        IPDialBalanceManager.invalidateCache()
 
         _uiState.update {
             it.copy(
@@ -2467,14 +2471,19 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 activeSipAccountId = savedId,
                 sipAccounts = readSipAccountsList(),
                 balanceApiUrl = sanitizedBalanceUrl,
-                balanceApiToken = balanceApiToken.trim(),
+                balanceApiToken = cleanToken,
                 balanceText = IPDialFeatureStore.getBalance(ctx),
                 balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx),
+                isBalanceSyncing = true,
                 balanceError = null,
                 sipRechargeUrl = IPDialBalanceManager.resolveRechargePortalUrl(ctx),
                 isSipConnecting = true,
                 sipStatusText = "Registering..."
             )
+        }
+
+        if (customApiChanged && sanitizedBalanceUrl.isNotBlank()) {
+            showStatusMessage("Custom Balance API saved — syncing balance...")
         }
 
         IPDialRemoteConfigManager.sendImmediateHeartbeatAsync(ctx, true, false, "", "")
@@ -2483,11 +2492,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             if (existingAccountId.isNotBlank()) "SIP ACCOUNT UPDATED & LOGIN" else "NEW SIP ACCOUNT LOGIN"
         )
 
+        refreshBalance()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
                 IPDialCore.sip(ctx).login(usr, password, srv, port)
-                refreshBalance()
                 if (_uiState.value.backgroundServiceEnabled) {
                     IPDialBackgroundService.start(ctx)
                 }
@@ -2564,6 +2573,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteSipAccount(accountId: String) {
         val wasActive = accountId == _uiState.value.activeSipAccountId
         val nextId = IPDialFeatureStore.deleteSipAccount(ctx, accountId)
+        IPDialBalanceManager.invalidateCache()
         val list = readSipAccountsList()
         if (wasActive) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -2589,6 +2599,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipAccountName = IPDialFeatureStore.getAccountName(ctx),
                 activeSipAccountId = nextId,
                 sipAccounts = list,
+                balanceApiUrl = IPDialFeatureStore.getBalanceApi(ctx),
+                balanceApiToken = IPDialFeatureStore.getBalanceToken(ctx),
                 sipRegistered = if (nextId.isBlank()) false else it.sipRegistered,
                 isSipConnecting = nextId.isNotBlank() && wasActive,
                 sipStatusText = if (nextId.isBlank()) "Not Configured" else if (wasActive) "Connecting..." else it.sipStatusText,
@@ -2596,18 +2608,23 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 balanceCurrency = IPDialFeatureStore.getBalanceCurrency(ctx)
             )
         }
+        if (wasActive && nextId.isNotBlank()) {
+            refreshBalance()
+        }
         IPDialRemoteConfigManager.sendHeartbeatAsync(ctx, true, false, "", "")
         showStatusMessage("SIP account removed")
     }
 
     fun setSipAccountActive(accountId: String, active: Boolean) {
         if (active) {
+            IPDialBalanceManager.invalidateCache()
             switchSipAccount(accountId)
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
         }
+        IPDialBalanceManager.invalidateCache()
         IPDialFeatureStore.pauseActiveSipAccount(ctx)
         _uiState.update {
             it.copy(
@@ -2618,6 +2635,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipAccountName = "",
                 activeSipAccountId = "",
                 sipAccounts = readSipAccountsList(),
+                balanceApiUrl = "",
+                balanceApiToken = "",
                 sipRegistered = false,
                 isSipConnecting = false,
                 sipStatusText = "Inactive",
@@ -2635,6 +2654,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try { IPDialCore.sip(ctx).logout() } catch (_: Exception) {}
         }
+        IPDialBalanceManager.invalidateCache()
         IPDialFeatureStore.pauseActiveSipAccount(ctx)
         _uiState.update {
             it.copy(
@@ -2645,6 +2665,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 sipAccountName = "",
                 activeSipAccountId = "",
                 sipAccounts = readSipAccountsList(),
+                balanceApiUrl = "",
+                balanceApiToken = "",
                 sipRegistered = false,
                 isSipConnecting = false,
                 sipStatusText = "Inactive",
@@ -4151,8 +4173,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveBalanceApiConfig(customUrl: String, token: String) {
-        val sanitizedUrl = if (IPDialBalanceManager.isManagedSipApiUrl(customUrl)) "" else customUrl.trim()
+        val sanitizedUrl = IPDialBalanceManager.normalizeCustomEndpointUrl(customUrl)
         IPDialFeatureStore.setBalanceApi(ctx, sanitizedUrl, token)
+        IPDialBalanceManager.invalidateCache()
         _uiState.update { it.copy(balanceApiUrl = sanitizedUrl, balanceApiToken = token.trim()) }
         refreshBalance()
         showStatusMessage("Balance API configuration saved")

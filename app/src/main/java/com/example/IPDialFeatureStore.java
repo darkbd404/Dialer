@@ -183,7 +183,7 @@ public final class IPDialFeatureStore {
         String cleanTr = (transport == null || transport.trim().isEmpty())
                 ? "UDP" : transport.trim().toUpperCase(Locale.US);
         String cleanName = displayName == null ? "" : displayName.trim();
-        String cleanBalUrl = balanceApiUrl == null ? "" : balanceApiUrl.trim();
+        String cleanBalUrl = balanceApiUrl == null ? "" : balanceApiUrl.replace("\r", "").replace("\n", "").trim();
         String cleanBalTok = balanceApiToken == null ? "" : balanceApiToken.trim();
         String cleanOutProxy = outboundProxy == null ? "" : outboundProxy.trim();
         String cleanRegProxy = regularProxy == null ? "" : regularProxy.trim();
@@ -622,10 +622,32 @@ public final class IPDialFeatureStore {
 
     // Balance API
     public static void setBalanceApi(Context c, String url, String token) {
+        if (c == null) return;
+        String cleanUrl = url == null ? "" : url.replace("\r", "").replace("\n", "").trim();
+        String cleanTok = token == null ? "" : token.trim();
         p(c).edit()
-                .putString("balance_url", url == null ? "" : url.trim())
-                .putString("balance_token", token == null ? "" : token.trim())
+                .putString("balance_url", cleanUrl)
+                .putString("balance_token", cleanTok)
                 .apply();
+        String activeId = p(c).getString("active_sip_account_id", "");
+        if (!activeId.isEmpty()) {
+            try {
+                JSONArray arr = getSipAccountsJson(c);
+                boolean changed = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject obj = arr.optJSONObject(i);
+                    if (obj != null && activeId.equals(obj.optString("id", ""))) {
+                        obj.put("balance_api_url", cleanUrl);
+                        obj.put("balance_api_token", cleanTok);
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed) {
+                    p(c).edit().putString("sip_accounts_list", arr.toString()).apply();
+                }
+            } catch (Exception ignored) {}
+        }
     }
 
     public static String getBalanceApi(Context c) {

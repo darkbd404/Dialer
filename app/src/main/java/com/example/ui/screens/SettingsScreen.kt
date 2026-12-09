@@ -2359,12 +2359,12 @@ private fun SipConfigBottomSheet(
     var port by remember(state.sipPort) { mutableStateOf(state.sipPort.ifBlank { "5060" }) }
     var transport by remember(state.sipTransport) { mutableStateOf(state.sipTransport.ifBlank { "UDP" }) }
     var accountName by remember(state.sipAccountName) { mutableStateOf(state.sipAccountName) }
-    var balanceUrl by remember(state.balanceApiUrl) {
-        mutableStateOf(
-            if (IPDialBalanceManager.isManagedSipApiUrl(state.balanceApiUrl)) "" else state.balanceApiUrl
-        )
+    var balanceUrl by remember(state.balanceApiUrl, state.activeSipAccountId) {
+        mutableStateOf(state.balanceApiUrl)
     }
-    var balanceToken by remember(state.balanceApiToken) { mutableStateOf(state.balanceApiToken) }
+    var balanceToken by remember(state.balanceApiToken, state.activeSipAccountId) {
+        mutableStateOf(state.balanceApiToken)
+    }
     var showPassword by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -2478,6 +2478,13 @@ private fun SipConfigBottomSheet(
                                                 color = EmeraldCall
                                             )
                                         }
+                                        if (entry.balanceApiUrl.isNotBlank()) {
+                                            Text(
+                                                text = "Custom Balance API linked",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                     Switch(
                                         checked = entry.isActive,
@@ -2500,7 +2507,7 @@ private fun SipConfigBottomSheet(
                                             port = entry.port.toString()
                                             transport = entry.transport.ifBlank { "UDP" }
                                             accountName = entry.displayName
-                                            balanceUrl = if (IPDialBalanceManager.isManagedSipApiUrl(entry.balanceApiUrl)) "" else entry.balanceApiUrl
+                                            balanceUrl = entry.balanceApiUrl
                                             balanceToken = entry.balanceApiToken
                                         },
                                         modifier = Modifier.minimumInteractiveComponentSize()
@@ -2611,13 +2618,22 @@ private fun SipConfigBottomSheet(
                 value = balanceUrl,
                 onValueChange = { balanceUrl = it },
                 label = { Text("Custom Balance API (Optional)") },
-                placeholder = { Text("Protected Admin Gateway active (leave blank)") },
+                placeholder = { Text("https://example.com/api/balance?user={user}&pass={pass}") },
                 supportingText = {
-                    Text("Leave blank to use the admin-protected balance gateway automatically.")
+                    Text("Optional: Leave blank for auto balance. If your account doesn't show balance, paste its API URL here and tap Save.")
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                trailingIcon = {
+                    if (balanceUrl.isNotEmpty()) {
+                        IconButton(onClick = { balanceUrl = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear custom balance API URL")
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_balance_api_input")
             )
             OutlinedTextField(
                 value = balanceToken,
@@ -2625,7 +2641,16 @@ private fun SipConfigBottomSheet(
                 label = { Text("Custom Bearer Token (Optional)") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                trailingIcon = {
+                    if (balanceToken.isNotEmpty()) {
+                        IconButton(onClick = { balanceToken = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear custom bearer token")
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_balance_token_input")
             )
 
             Spacer(modifier = Modifier.height(4.dp))
