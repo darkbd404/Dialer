@@ -50,12 +50,12 @@ public class IPDialUpdateInstallReceiver extends BroadcastReceiver {
             IPDialToolsStore.setPendingUpdateApkPath(context, "");
             emitStatus(context, "success", "Update installed in-place! Your SIP accounts are preserved.", null);
         } else if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
-            IPDialToolsStore.setPendingUpdateApkPath(context, "");
             emitStatus(
                     context,
                     "conflict",
-                    "Signature mismatch with installed APK. To update without uninstalling, the new APK must be signed with the same keystore key and have a higher versionCode."
-            , null);
+                    "Signature mismatch with installed APK. To update without uninstalling, the new APK must be signed with the same keystore key and have a higher versionCode.",
+                    null
+            );
         } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             emitStatus(context, "aborted", "Update installation cancelled.", null);
         } else if (status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) {

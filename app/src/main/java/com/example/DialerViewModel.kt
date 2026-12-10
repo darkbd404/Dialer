@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.graphics.BitmapFactory
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -63,7 +64,8 @@ data class ChatMessageRecord(
     val direction: String,
     val body: String,
     val timestamp: Long,
-    val status: String
+    val status: String,
+    val isUnread: Boolean = false
 )
 
 data class RecordingEntry(
@@ -192,7 +194,9 @@ data class NotificationInboxEntry(
 enum class CallScreenMode {
     NONE,
     INCOMING_SIP,
-    ACTIVE_SIP
+    ACTIVE_SIP,
+    INCOMING_SIM,
+    ACTIVE_SIM
 }
 
 data class DialerUiState(
@@ -298,6 +302,8 @@ data class DialerUiState(
     val hasContactsPermission: Boolean = false,
     val hasWriteContactsPermission: Boolean = false,
     val hasSmsPermission: Boolean = false,
+    val hasReadSmsPermission: Boolean = false,
+    val messageFilter: String = "ALL",
     val hasAudioPermission: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val hasNotificationPermission: Boolean = false,
@@ -334,6 +340,8 @@ data class DialerUiState(
     val updateDownloadProgress: Float = 0f,
     val updateDownloadStatus: String = "",
     val updateDownloadError: String = "",
+    val updateIsSignatureConflict: Boolean = false,
+    val savedApkDownloadsLabel: String = "",
     val hasPendingUpdateApk: Boolean = false,
     val isCheckingRemoteStatus: Boolean = false,
     val adminNotifActive: Boolean = false,
@@ -463,6 +471,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioDeviceCallback: Any? = null
     private var scoStateReceiver: BroadcastReceiver? = null
+    private var telecomCallReceiver: BroadcastReceiver? = null
+    private var smsContentObserver: ContentObserver? = null
 
     private val appMediaManager = SipAppMediaManager(ctx)
     val appMediaState: StateFlow<AppMediaState> = appMediaManager.state
@@ -497,6 +507,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         loadAllState()
         registerAudioRoutingCallbacks()
         registerRealtimeNetworkCallback()
+        registerTelecomCallReceiver()
+        registerSmsObserverIfPermitted()
         attachSipListener()
         IPDialRemoteConfigManager.setSipP2pListener { count ->
             mainHandler.post {
@@ -973,12 +985,17 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 hasContactsPermission = IPDialPermissions.hasContactsPermission(ctx),
                 hasWriteContactsPermission = IPDialPermissions.hasWriteContactsPermission(ctx),
                 hasSmsPermission = IPDialPermissions.hasSmsPermission(ctx),
+                hasReadSmsPermission = IPDialPermissions.hasReadSmsPermission(ctx),
                 hasAudioPermission = IPDialPermissions.hasAudioPermission(ctx),
                 hasLocationPermission = IPDialPermissions.hasLocationPermission(ctx),
                 hasNotificationPermission = IPDialPermissions.hasNotificationPermission(ctx),
                 networkOnline = isNetworkAvailable(),
                 networkInfo = IPDialRemoteConfigManager.resolveDetailedNetworkInfo(ctx)
             )
+        }
+        registerSmsObserverIfPermitted()
+        if (IPDialPermissions.hasReadSmsPermission(ctx)) {
+            refreshMessages()
         }
         if (IPDialPermissions.hasPhonePermissions(ctx) && IPDialFeatureStore.isBackgroundEnabled(ctx)) {
             IPDialBackgroundService.start(ctx)
@@ -1138,6 +1155,20 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 appMediaState.value.active
             )
             IPDialBackgroundService.refreshStatusNotification(ctx)
+        } else if (mode == CallScreenMode.ACTIVE_SIM) {
+            IPDialCallNotificationManager.showOngoingCallNotification(
+                ctx,
+                snap.activeCallNumber,
+                snap.activeCallName,
+                snap.activeCallStatus,
+                snap.isCallConnected,
+                callStartedAtMs,
+                snap.isMuted,
+                snap.isSpeaker,
+                false,
+                true
+            )
+            IPDialBackgroundService.refreshStatusNotification(ctx)
         } else if (activeLanCall.value.active) {
             val lc = activeLanCall.value
             val label = lc.peerDisplay.ifBlank { "@${lc.peerTag}" }
@@ -1243,8 +1274,190 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && IPDialInCallService.hasActiveCall()) {
+                applyTelecomCallSnapshot(IPDialInCallService.getSnapshot())
+            } else if (snap.callScreenMode == CallScreenMode.INCOMING_SIM || snap.callScreenMode == CallScreenMode.ACTIVE_SIM) {
+                callTimerJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        callScreenMode = CallScreenMode.NONE,
+                        activeCallNumber = "",
+                        activeCallName = "",
+                        activeCallStatus = "",
+                        activeCallDurationSec = 0L,
+                        isCallConnected = false,
+                        isMuted = false,
+                        isSpeaker = false,
+                        isOnHold = false,
+                        showInCallKeypad = false
+                    )
+                }
             }
         } catch (_: Throwable) {}
+    }
+
+    private fun registerTelecomCallReceiver() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent == null || IPDialInCallService.ACTION_TELECOM_CALL_CHANGED != intent.action) return
+                    val snapshot = IPDialInCallService.TelecomCallSnapshot(
+                        intent.getBooleanExtra(IPDialInCallService.EXTRA_ACTIVE, false),
+                        intent.getIntExtra(IPDialInCallService.EXTRA_STATE, android.telecom.Call.STATE_DISCONNECTED),
+                        intent.getStringExtra(IPDialInCallService.EXTRA_NUMBER).orEmpty(),
+                        intent.getStringExtra(IPDialInCallService.EXTRA_NAME).orEmpty(),
+                        intent.getLongExtra(IPDialInCallService.EXTRA_CONNECTED_SINCE, 0L),
+                        intent.getBooleanExtra(IPDialInCallService.EXTRA_MUTED, false),
+                        intent.getBooleanExtra(IPDialInCallService.EXTRA_SPEAKER, false),
+                        intent.getBooleanExtra(IPDialInCallService.EXTRA_ON_HOLD, false),
+                        intent.getBooleanExtra(IPDialInCallService.EXTRA_BT_AVAILABLE, false),
+                        intent.getBooleanExtra(IPDialInCallService.EXTRA_BT_ACTIVE, false),
+                        intent.getStringExtra(IPDialInCallService.EXTRA_BT_NAME).orEmpty()
+                    )
+                    mainHandler.post { applyTelecomCallSnapshot(snapshot) }
+                }
+            }
+            ContextCompat.registerReceiver(
+                ctx,
+                receiver,
+                IntentFilter(IPDialInCallService.ACTION_TELECOM_CALL_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            telecomCallReceiver = receiver
+            if (IPDialInCallService.hasActiveCall()) {
+                applyTelecomCallSnapshot(IPDialInCallService.getSnapshot())
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun applyTelecomCallSnapshot(snapshot: IPDialInCallService.TelecomCallSnapshot) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val snap = _uiState.value
+        if (snap.callScreenMode == CallScreenMode.INCOMING_SIP || snap.callScreenMode == CallScreenMode.ACTIVE_SIP) {
+            return
+        }
+        if (!snapshot.active || snapshot.state == android.telecom.Call.STATE_DISCONNECTED) {
+            if (snap.callScreenMode == CallScreenMode.INCOMING_SIM || snap.callScreenMode == CallScreenMode.ACTIVE_SIM) {
+                callTimerJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        callScreenMode = CallScreenMode.NONE,
+                        activeCallNumber = "",
+                        activeCallName = "",
+                        activeCallStatus = "",
+                        activeCallDurationSec = 0L,
+                        isCallConnected = false,
+                        isRecordingActive = false,
+                        isMuted = false,
+                        isSpeaker = false,
+                        isOnHold = false,
+                        showInCallKeypad = false
+                    )
+                }
+                refreshHistory()
+            }
+            return
+        }
+
+        val num = snapshot.number.trim()
+        val resolvedName = snapshot.name.ifBlank {
+            if (num.isNotBlank() && !IPDialContactReader.isPlaceholderUnknown(num)) {
+                IPDialContactReader.lookupContactName(ctx, num)
+            } else ""
+        }
+        val nextMode = if (snapshot.state == android.telecom.Call.STATE_RINGING || snapshot.state == android.telecom.Call.STATE_NEW) {
+            CallScreenMode.INCOMING_SIM
+        } else {
+            CallScreenMode.ACTIVE_SIM
+        }
+        val connected = snapshot.state == android.telecom.Call.STATE_ACTIVE || snapshot.state == android.telecom.Call.STATE_HOLDING
+        val statusText = when (snapshot.state) {
+            android.telecom.Call.STATE_RINGING, android.telecom.Call.STATE_NEW -> "Incoming SIM Call"
+            android.telecom.Call.STATE_HOLDING -> "On Hold"
+            android.telecom.Call.STATE_ACTIVE -> "Connected"
+            android.telecom.Call.STATE_DIALING -> "Dialing via SIM..."
+            android.telecom.Call.STATE_CONNECTING -> "Connecting..."
+            else -> "SIM Call"
+        }
+        if (connected) {
+            callStartedAtMs = if (snapshot.connectedSinceMs > 0L) snapshot.connectedSinceMs else if (callStartedAtMs > 0L) callStartedAtMs else System.currentTimeMillis()
+        } else {
+            callStartedAtMs = 0L
+        }
+        _uiState.update {
+            it.copy(
+                callScreenMode = nextMode,
+                activeCallNumber = num.ifBlank { "Private Number" },
+                activeCallName = resolvedName,
+                activeCallStatus = statusText,
+                isCallConnected = connected,
+                isMuted = snapshot.muted,
+                isSpeaker = snapshot.speaker,
+                isOnHold = snapshot.onHold,
+                isBluetoothAvailable = snapshot.btAvailable,
+                isBluetoothActive = snapshot.btActive,
+                bluetoothDeviceName = snapshot.btName,
+                callCodecLabel = "SIM VoLTE / HD",
+                callNetworkLabel = "Mobile Carrier",
+                callQualityLabel = "Carrier HD",
+                callQualityBars = 4
+            )
+        }
+        if (connected && callTimerJob?.isActive != true) {
+            startCallTimer()
+        } else if (!connected) {
+            callTimerJob?.cancel()
+            _uiState.update { it.copy(activeCallDurationSec = 0L) }
+        }
+    }
+
+    fun answerIncomingSimCall() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            IPDialInCallService.answerActiveCall(ctx)
+        }
+    }
+
+    fun rejectIncomingSimCall() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            IPDialInCallService.rejectActiveCall(ctx)
+        }
+        callTimerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                callScreenMode = CallScreenMode.NONE,
+                activeCallNumber = "",
+                activeCallName = "",
+                activeCallStatus = "",
+                isCallConnected = false,
+                activeCallDurationSec = 0L
+            )
+        }
+    }
+
+    fun hangupSimCall() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            IPDialInCallService.disconnectActiveCall()
+        }
+        IPDialSoundManager.stopAll()
+        IPDialCallNotificationManager.cancelIncomingSimCallNotification(ctx)
+        IPDialCallNotificationManager.cancelOngoingCallNotification(ctx)
+        IPDialBackgroundService.stopCallForeground(ctx)
+        callTimerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                callScreenMode = CallScreenMode.NONE,
+                activeCallNumber = "",
+                activeCallName = "",
+                activeCallStatus = "",
+                activeCallDurationSec = 0L,
+                isCallConnected = false,
+                isMuted = false,
+                isSpeaker = false,
+                isOnHold = false,
+                showInCallKeypad = false
+            )
+        }
     }
 
     private fun attachSipListener() {
@@ -1937,6 +2150,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleMute() {
         val next = !_uiState.value.isMuted
+        val mode = _uiState.value.callScreenMode
+        if ((mode == CallScreenMode.INCOMING_SIM || mode == CallScreenMode.ACTIVE_SIM)
+            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+        ) {
+            IPDialInCallService.setCallMuted(next)
+            _uiState.update { it.copy(isMuted = next) }
+            return
+        }
         audioManager?.isMicrophoneMute = next
         IPDialCore.sip(ctx).setMute(next)
         _uiState.update { it.copy(isMuted = next) }
@@ -1945,6 +2166,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleSpeaker() {
         val next = !_uiState.value.isSpeaker
+        val mode = _uiState.value.callScreenMode
+        if ((mode == CallScreenMode.INCOMING_SIM || mode == CallScreenMode.ACTIVE_SIM)
+            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+        ) {
+            IPDialInCallService.setCallSpeaker(next)
+            _uiState.update { it.copy(isSpeaker = next, isBluetoothActive = false) }
+            return
+        }
         IPDialCore.setSpeakerAudioEnabled(ctx, next)
         IPDialCore.sip(ctx).setSpeaker(next)
         val btAvailable = IPDialCore.isBluetoothHeadsetConnected(ctx)
@@ -1971,6 +2200,21 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val nextBt = !_uiState.value.isBluetoothActive
+        val mode = _uiState.value.callScreenMode
+        if ((mode == CallScreenMode.INCOMING_SIM || mode == CallScreenMode.ACTIVE_SIM)
+            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+        ) {
+            IPDialInCallService.setCallBluetooth(nextBt)
+            _uiState.update {
+                it.copy(
+                    isBluetoothAvailable = true,
+                    bluetoothDeviceName = btName,
+                    isBluetoothActive = nextBt,
+                    isSpeaker = false
+                )
+            }
+            return
+        }
         val targetRoute = if (nextBt) IPDialCore.AUDIO_ROUTE_BLUETOOTH else IPDialCore.AUDIO_ROUTE_EARPIECE
         val ok = IPDialCore.applyCallAudioRoute(ctx, targetRoute)
         IPDialCore.sip(ctx).setSpeaker(false)
@@ -1985,6 +2229,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleHold() {
+        val mode = _uiState.value.callScreenMode
+        if ((mode == CallScreenMode.INCOMING_SIM || mode == CallScreenMode.ACTIVE_SIM)
+            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+        ) {
+            IPDialInCallService.toggleHoldActiveCall()
+            return
+        }
         val next = !_uiState.value.isOnHold
         IPDialCore.sip(ctx).setMute(next)
         _uiState.update { it.copy(isOnHold = next) }
@@ -1996,6 +2247,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun sendInCallDtmf(digit: Char) {
         if (_uiState.value.dialpadTonesEnabled) playDialTone(digit)
+        val mode = _uiState.value.callScreenMode
+        if ((mode == CallScreenMode.INCOMING_SIM || mode == CallScreenMode.ACTIVE_SIM)
+            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+        ) {
+            IPDialInCallService.sendDtmfTone(digit)
+            return
+        }
         IPDialCore.sip(ctx).sendDtmf(digit)
     }
 
@@ -2179,33 +2437,97 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         showStatusMessage("Call history cleared")
     }
 
-    // Messages (SIM 1 / SIM 2 / SIP)
+    // Messages (SIM 1 / SIM 2 / SIP / Free P2P)
+    private fun registerSmsObserverIfPermitted() {
+        if (smsContentObserver != null || !IPDialPermissions.hasReadSmsPermission(ctx)) return
+        try {
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    refreshMessages()
+                }
+            }
+            ctx.contentResolver.registerContentObserver(Uri.parse("content://sms"), true, observer)
+            smsContentObserver = observer
+        } catch (_: Throwable) {}
+    }
+
+    fun setMessageFilter(filter: String) {
+        _uiState.update { it.copy(messageFilter = filter) }
+    }
+
     fun refreshMessages() {
         viewModelScope.launch(Dispatchers.IO) {
+            val merged = ArrayList<ChatMessageRecord>()
+            val deviceSms = IPDialSmsManager.readDeviceSmsMessages(ctx, 400)
+
+            fun normalizeMsgPeer(raw: String): String {
+                val trimmed = raw.trim()
+                val digits = trimmed.filter { it.isDigit() }
+                return if (digits.length >= 7) digits.takeLast(10) else trimmed.lowercase(Locale.US)
+            }
+
+            deviceSms.forEach { sms ->
+                val resolvedName = if (!IPDialContactReader.isPlaceholderUnknown(sms.address)) {
+                    IPDialContactReader.lookupContactName(ctx, sms.address)
+                } else ""
+                merged.add(
+                    ChatMessageRecord(
+                        id = sms.id,
+                        peerNumber = sms.address,
+                        peerName = IPDialContactReader.sanitizeName(resolvedName),
+                        channel = sms.channel,
+                        channelLabel = sms.channelLabel,
+                        direction = sms.direction,
+                        body = sms.body,
+                        timestamp = sms.timestamp,
+                        status = sms.status,
+                        isUnread = sms.isUnread
+                    )
+                )
+            }
+
             val arr: JSONArray = IPDialFeatureStore.getChatMessages(ctx)
-            val list = ArrayList<ChatMessageRecord>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val num = obj.optString("peerNumber", "")
+                val num = obj.optString("peerNumber", "").trim()
+                if (num.isEmpty()) continue
+                val ch = obj.optString("channel", IPDialFeatureStore.CHANNEL_SIP)
+                val body = obj.optString("body", "")
+                val ts = obj.optLong("timestamp", System.currentTimeMillis())
+
+                val isSimRecord = ch == IPDialFeatureStore.CHANNEL_SIM1 || ch == IPDialFeatureStore.CHANNEL_SIM2
+                if (isSimRecord && deviceSms.isNotEmpty()) {
+                    val norm = normalizeMsgPeer(num)
+                    val alreadyInDeviceSms = merged.any { existing ->
+                        (existing.channel == IPDialFeatureStore.CHANNEL_SIM1 || existing.channel == IPDialFeatureStore.CHANNEL_SIM2) &&
+                            kotlin.math.abs(existing.timestamp - ts) <= 90_000L &&
+                            normalizeMsgPeer(existing.peerNumber) == norm &&
+                            existing.body.trim() == body.trim()
+                    }
+                    if (alreadyInDeviceSms) continue
+                }
+
                 var name = IPDialContactReader.sanitizeName(obj.optString("peerName", ""))
                 if (name.isBlank() && !IPDialContactReader.isPlaceholderUnknown(num)) {
                     name = IPDialContactReader.lookupContactName(ctx, num)
                 }
-                list.add(
+                merged.add(
                     ChatMessageRecord(
-                        id = obj.optString("id", i.toString()),
+                        id = obj.optString("id", "local_$i"),
                         peerNumber = num,
                         peerName = name,
-                        channel = obj.optString("channel", IPDialFeatureStore.CHANNEL_SIP),
+                        channel = ch,
                         channelLabel = obj.optString("channelLabel", "SIP"),
                         direction = obj.optString("direction", "Outgoing"),
-                        body = obj.optString("body", ""),
-                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                        status = obj.optString("status", "Sent")
+                        body = body,
+                        timestamp = ts,
+                        status = obj.optString("status", "Sent"),
+                        isUnread = false
                     )
                 )
             }
-            _uiState.update { it.copy(messages = list) }
+            merged.sortByDescending { it.timestamp }
+            _uiState.update { it.copy(messages = merged) }
         }
     }
 
@@ -3293,6 +3615,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             activeLanCall.value.active ||
             activeVoiceRoom.value.active
         val ringing = snap.callScreenMode == CallScreenMode.INCOMING_SIP ||
+            snap.callScreenMode == CallScreenMode.INCOMING_SIM ||
             incomingTagCall.value != null ||
             incomingLanCall.value != null
         if (!callRunning && !ringing && PrivacyLockStore.shouldAutoLockOnForeground(ctx)) {
@@ -3330,6 +3653,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         PrivacyLockStore.recordBackgroundTimestamp(ctx)
         val snap = _uiState.value
         if (snap.callScreenMode == CallScreenMode.ACTIVE_SIP ||
+            snap.callScreenMode == CallScreenMode.ACTIVE_SIM ||
             activeTagCall.value.active ||
             activeLanCall.value.active ||
             activeVoiceRoom.value.active
@@ -3337,6 +3661,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             updateOngoingCallNotification()
         } else if (snap.callScreenMode == CallScreenMode.INCOMING_SIP) {
             IPDialCallNotificationManager.showIncomingCallNotification(
+                ctx,
+                snap.activeCallNumber,
+                snap.activeCallName
+            )
+        } else if (snap.callScreenMode == CallScreenMode.INCOMING_SIM) {
+            IPDialCallNotificationManager.showIncomingSimCallNotification(
                 ctx,
                 snap.activeCallNumber,
                 snap.activeCallName
@@ -3664,7 +3994,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 isDownloadingUpdate = true,
                 updateDownloadProgress = -1f,
                 updateDownloadStatus = "Downloading update inside app...",
-                updateDownloadError = ""
+                updateDownloadError = "",
+                updateIsSignatureConflict = false,
+                savedApkDownloadsLabel = ""
             )
         }
         IPDialAppUpdater.downloadApkAsync(ctx, safeUrl, object : IPDialAppUpdater.UpdateCallback {
@@ -3698,12 +4030,39 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         return@post
                     }
                     IPDialToolsStore.setPendingUpdateApkPath(ctx, apkFile.absolutePath)
+
+                    val sigMatch = IPDialAppUpdater.checkApkSignatureMatch(ctx, apkFile)
+                    if (sigMatch == -1) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val savedLabel = IPDialAppUpdater.exportApkToDownloads(
+                                ctx,
+                                apkFile,
+                                _uiState.value.updateVersionName
+                            )
+                            mainHandler.post {
+                                _uiState.update {
+                                    it.copy(
+                                        isDownloadingUpdate = false,
+                                        updateDownloadProgress = 1f,
+                                        updateDownloadStatus = "",
+                                        updateDownloadError = "This update APK uses a different signing key (e.g. Release vs Debug build). A copy was saved to ${savedLabel.ifBlank { "Downloads" }}. Tap 'Uninstall & Install' or 'System Installer' below.",
+                                        updateIsSignatureConflict = true,
+                                        savedApkDownloadsLabel = savedLabel,
+                                        hasPendingUpdateApk = true
+                                    )
+                                }
+                            }
+                        }
+                        return@post
+                    }
+
                     _uiState.update {
                         it.copy(
                             isDownloadingUpdate = false,
                             updateDownloadProgress = 1f,
                             updateDownloadStatus = "APK verified. Opening in-place installer (SIP accounts stay logged in)...",
                             updateDownloadError = "",
+                            updateIsSignatureConflict = false,
                             hasPendingUpdateApk = true
                         )
                     }
@@ -3767,6 +4126,42 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         })
     }
 
+    fun installPendingApkWithSystemInstaller(activity: Activity) {
+        val pendingApk = IPDialAppUpdater.getPendingInstallApk(activity)
+        if (pendingApk == null) {
+            openUpdateDownloadUrl(activity)
+            return
+        }
+        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            activity.packageManager.canRequestPackageInstalls()
+        if (!canInstall) {
+            IPDialAppUpdater.installApkInApp(activity, pendingApk)
+            return
+        }
+        val ok = IPDialAppUpdater.launchFileProviderInstall(activity, pendingApk)
+        if (!ok) {
+            showStatusMessage("Could not open Android system installer")
+        }
+    }
+
+    fun uninstallCurrentAppForUpdate(activity: Activity) {
+        val pendingApk = IPDialAppUpdater.getPendingInstallApk(activity)
+        viewModelScope.launch(Dispatchers.IO) {
+            val savedLabel = if (pendingApk != null && _uiState.value.savedApkDownloadsLabel.isBlank()) {
+                IPDialAppUpdater.exportApkToDownloads(activity, pendingApk, _uiState.value.updateVersionName)
+            } else {
+                _uiState.value.savedApkDownloadsLabel
+            }
+            mainHandler.post {
+                if (savedLabel.isNotBlank()) {
+                    _uiState.update { it.copy(savedApkDownloadsLabel = savedLabel) }
+                    showStatusMessage("APK saved to $savedLabel. Uninstall old app, then tap the APK in Downloads.")
+                }
+                IPDialAppUpdater.launchUninstallCurrentApp(activity)
+            }
+        }
+    }
+
     fun resumePendingApkInstallIfAllowed(activity: Activity, userTriggered: Boolean = false) {
         val pendingApk = IPDialAppUpdater.getPendingInstallApk(activity)
         if (pendingApk == null) {
@@ -3802,11 +4197,32 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        if (IPDialAppUpdater.checkApkSignatureMatch(activity, pendingApk) == -1) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val saved = _uiState.value.savedApkDownloadsLabel.ifBlank {
+                    IPDialAppUpdater.exportApkToDownloads(activity, pendingApk, _uiState.value.updateVersionName)
+                }
+                mainHandler.post {
+                    _uiState.update {
+                        it.copy(
+                            showExplicitUpdateDialog = true,
+                            isDownloadingUpdate = false,
+                            updateIsSignatureConflict = true,
+                            savedApkDownloadsLabel = saved,
+                            updateDownloadStatus = "",
+                            updateDownloadError = "Different signing key detected. Saved copy to ${saved.ifBlank { "Downloads" }}. Tap 'Uninstall & Install' or 'System Installer'."
+                        )
+                    }
+                }
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 showExplicitUpdateDialog = true,
                 isDownloadingUpdate = false,
                 updateDownloadError = "",
+                updateIsSignatureConflict = false,
                 updateDownloadStatus = "Installing update in-place — your SIP accounts stay logged in...",
                 hasPendingUpdateApk = true
             )
@@ -3848,11 +4264,46 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         hasPendingUpdateApk = false,
                         updateAvailable = false,
                         showExplicitUpdateDialog = false,
+                        updateIsSignatureConflict = false,
+                        savedApkDownloadsLabel = "",
                         updateDownloadStatus = cleanMsg,
                         updateDownloadError = ""
                     )
                 }
                 if (cleanMsg.isNotBlank()) showStatusMessage(cleanMsg)
+            }
+            "conflict" -> {
+                val pendingApk = IPDialAppUpdater.getPendingInstallApk(ctx)
+                if (pendingApk != null) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val saved = IPDialAppUpdater.exportApkToDownloads(
+                            ctx, pendingApk, _uiState.value.updateVersionName
+                        )
+                        mainHandler.post {
+                            _uiState.update {
+                                it.copy(
+                                    isDownloadingUpdate = false,
+                                    updateDownloadStatus = "",
+                                    updateDownloadError = cleanMsg + if (saved.isNotBlank()) " A copy was saved to $saved." else "",
+                                    updateIsSignatureConflict = true,
+                                    savedApkDownloadsLabel = saved,
+                                    hasPendingUpdateApk = true
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadStatus = "",
+                            updateDownloadError = cleanMsg,
+                            updateIsSignatureConflict = true,
+                            hasPendingUpdateApk = false
+                        )
+                    }
+                }
+                if (cleanMsg.isNotBlank()) showStatusMessage("Signature mismatch — saved APK to Downloads")
             }
             "aborted" -> {
                 _uiState.update {
@@ -5721,6 +6172,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         } catch (_: Exception) {}
         try {
             scoStateReceiver?.let { ctx.unregisterReceiver(it) }
+        } catch (_: Exception) {}
+        try {
+            telecomCallReceiver?.let { ctx.unregisterReceiver(it) }
+        } catch (_: Exception) {}
+        try {
+            smsContentObserver?.let { ctx.contentResolver.unregisterContentObserver(it) }
+            smsContentObserver = null
         } catch (_: Exception) {}
         try { toneGenerator?.release() } catch (_: Exception) {}
     }

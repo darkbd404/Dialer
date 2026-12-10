@@ -321,7 +321,8 @@ public class IPDialBackgroundService extends Service {
             }
             IPDialRemoteConfigManager.sendHeartbeatAsync(this, true, true, pendingSimNumber, pendingSimChannel);
         } else if (state == TelephonyManager.CALL_STATE_IDLE) {
-            final boolean wasMissed = (lastPhoneState == TelephonyManager.CALL_STATE_RINGING && simWasRinging);
+            final boolean wasMissed = (lastPhoneState == TelephonyManager.CALL_STATE_RINGING && simWasRinging)
+                    && !IPDialInCallService.wasRecentlyRejectedByUser();
             final boolean wasOffhook = (lastPhoneState == TelephonyManager.CALL_STATE_OFFHOOK);
             final long dur = simOffhookAtMs > 0L
                     ? Math.max(1L, (System.currentTimeMillis() - simOffhookAtMs) / 1000L)

@@ -380,6 +380,7 @@ class MainActivity : ComponentActivity() {
             val activeLan by viewModel.activeLanCall.collectAsStateWithLifecycle()
             val activeRoom by viewModel.activeVoiceRoom.collectAsStateWithLifecycle()
             val shouldWakeLockScreen = state.callScreenMode == CallScreenMode.INCOMING_SIP ||
+                state.callScreenMode == CallScreenMode.INCOMING_SIM ||
                 incomingTag != null ||
                 incomingLan != null
             val shouldKeepScreenOn = state.callScreenMode != CallScreenMode.NONE ||
@@ -525,6 +526,12 @@ class MainActivity : ComponentActivity() {
                     onInstallPendingApk = {
                         viewModel.resumePendingApkInstallIfAllowed(this, userTriggered = true)
                     },
+                    onSystemInstallApk = {
+                        viewModel.installPendingApkWithSystemInstaller(this)
+                    },
+                    onUninstallAndInstallApk = {
+                        viewModel.uninstallCurrentAppForUpdate(this)
+                    },
                     onRunWithCameraPermission = { action ->
                         runWithCameraPermission(action)
                     },
@@ -631,6 +638,15 @@ class MainActivity : ComponentActivity() {
             "REJECT".equals(actionExtra, ignoreCase = true) -> {
                 viewModel.rejectIncomingSipCall()
             }
+            "ANSWER_SIM".equals(actionExtra, ignoreCase = true) -> {
+                viewModel.answerIncomingSimCall()
+            }
+            "REJECT_SIM".equals(actionExtra, ignoreCase = true) -> {
+                viewModel.rejectIncomingSimCall()
+            }
+            "OPEN_SIM_CALL".equals(actionExtra, ignoreCase = true) -> {
+                viewModel.syncActiveCallScreenIfRunning()
+            }
             "RETURN_TO_CALL".equals(actionExtra, ignoreCase = true) -> {
                 viewModel.syncActiveCallScreenIfRunning()
             }
@@ -638,6 +654,8 @@ class MainActivity : ComponentActivity() {
                 when {
                     viewModel.activeLanCall.value.active || viewModel.activeTagCall.value.active -> viewModel.endActiveTagCall()
                     viewModel.activeVoiceRoom.value.active -> viewModel.leaveOrBurnVoiceRoom(burn = false)
+                    viewModel.uiState.value.callScreenMode == CallScreenMode.INCOMING_SIM ||
+                        viewModel.uiState.value.callScreenMode == CallScreenMode.ACTIVE_SIM -> viewModel.hangupSimCall()
                     else -> viewModel.hangupSipCall()
                 }
             }
@@ -682,6 +700,8 @@ private fun SalamCallerApp(
     onPickSystemSound: (String) -> Unit,
     onStartInAppUpdate: () -> Unit,
     onInstallPendingApk: () -> Unit,
+    onSystemInstallApk: () -> Unit,
+    onUninstallAndInstallApk: () -> Unit,
     onRunWithCameraPermission: (() -> Unit) -> Unit,
     onRequestScreenShare: (String, String) -> Unit,
     onPickQrFromGallery: () -> Unit
@@ -995,7 +1015,9 @@ private fun SalamCallerApp(
                                     },
                                     onRecordVoiceNote = { peer ->
                                         viewModel.openVoiceNoteRecorder(peer, contextNote = "Sent from P2P chat")
-                                    }
+                                    },
+                                    onSetMessageFilter = viewModel::setMessageFilter,
+                                    onRefreshMessages = viewModel::refreshMessages
                                 )
                                 else -> SettingsScreen(
                             state = displayState,
@@ -1101,11 +1123,12 @@ private fun SalamCallerApp(
         }
 
         if (state.callScreenMode != CallScreenMode.NONE) {
+            val isSimCall = state.callScreenMode == CallScreenMode.INCOMING_SIM || state.callScreenMode == CallScreenMode.ACTIVE_SIM
             InCallOverlay(
                 state = state,
-                onAnswer = viewModel::answerIncomingSipCall,
-                onReject = viewModel::rejectIncomingSipCall,
-                onHangup = viewModel::hangupSipCall,
+                onAnswer = if (isSimCall) viewModel::answerIncomingSimCall else viewModel::answerIncomingSipCall,
+                onReject = if (isSimCall) viewModel::rejectIncomingSimCall else viewModel::rejectIncomingSipCall,
+                onHangup = if (isSimCall) viewModel::hangupSimCall else viewModel::hangupSipCall,
                 onToggleMute = viewModel::toggleMute,
                 onToggleSpeaker = viewModel::toggleSpeaker,
                 onToggleHold = viewModel::toggleHold,
@@ -1240,6 +1263,8 @@ private fun SalamCallerApp(
                 state = state,
                 onUpdateNow = onStartInAppUpdate,
                 onInstallPendingApk = onInstallPendingApk,
+                onSystemInstall = onSystemInstallApk,
+                onUninstallAndInstall = onUninstallAndInstallApk,
                 onDismiss = {
                     viewModel.dismissExplicitUpdateDialog()
                     viewModel.dismissUpdateDialog()
@@ -1510,7 +1535,8 @@ private fun SalamCallerApp(
 
         if (state.isAppLocked &&
             ringingTag == null &&
-            state.callScreenMode != CallScreenMode.INCOMING_SIP
+            state.callScreenMode != CallScreenMode.INCOMING_SIP &&
+            state.callScreenMode != CallScreenMode.INCOMING_SIM
         ) {
             BackHandler { /* keep lock screen active */ }
             PrivacyLockOverlay(

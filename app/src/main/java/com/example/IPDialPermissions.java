@@ -25,6 +25,7 @@ public class IPDialPermissions {
         list.add(Manifest.permission.READ_CONTACTS);
         list.add(Manifest.permission.WRITE_CONTACTS);
         list.add(Manifest.permission.SEND_SMS);
+        list.add(Manifest.permission.READ_SMS);
         list.add(Manifest.permission.RECORD_AUDIO);
         list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         list.add(Manifest.permission.ACCESS_FINE_LOCATION);
@@ -61,6 +62,10 @@ public class IPDialPermissions {
 
     public static boolean hasSmsPermission(Context c) {
         return hasPermission(c, Manifest.permission.SEND_SMS);
+    }
+
+    public static boolean hasReadSmsPermission(Context c) {
+        return hasPermission(c, Manifest.permission.READ_SMS);
     }
 
     public static boolean hasAudioPermission(Context c) {

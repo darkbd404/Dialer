@@ -2,13 +2,19 @@ package com.example;
 
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -19,11 +25,19 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import okhttp3.Cookie;
+import okhttp3.CookieJar;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -47,12 +61,29 @@ public final class IPDialAppUpdater {
     private static final Pattern DRIVE_UUID_PATTERN =
             Pattern.compile("name=\"uuid\"\\s+value=\"([^\"]+)\"");
 
+    private static final ConcurrentHashMap<String, List<Cookie>> COOKIE_STORE = new ConcurrentHashMap<>();
+
     private static final OkHttpClient DOWNLOAD_CLIENT = new OkHttpClient.Builder()
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .cookieJar(new CookieJar() {
+                @Override
+                public void saveFromResponse(HttpUrl url, List<Cookie> cookies) {
+                    if (url != null && cookies != null && !cookies.isEmpty()) {
+                        COOKIE_STORE.put(url.host(), new ArrayList<>(cookies));
+                    }
+                }
+
+                @Override
+                public List<Cookie> loadForRequest(HttpUrl url) {
+                    if (url == null) return Collections.emptyList();
+                    List<Cookie> list = COOKIE_STORE.get(url.host());
+                    return list != null ? list : Collections.emptyList();
+                }
+            })
             .build();
 
     public interface UpdateCallback {
@@ -319,6 +350,134 @@ public final class IPDialAppUpdater {
         }
     }
 
+    /**
+     * Checks whether the downloaded APK is signed with the same certificate as the installed app.
+     * Returns 0 if matched, -1 if mismatched, 1 if unable to determine.
+     */
+    @SuppressWarnings("deprecation")
+    public static int checkApkSignatureMatch(Context context, File apkFile) {
+        if (context == null || apkFile == null || !apkFile.exists()) return 1;
+        try {
+            PackageManager pm = context.getPackageManager();
+            String pkg = context.getPackageName();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageInfo curInfo = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES);
+                PackageInfo arcInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
+                if (curInfo == null || arcInfo == null || curInfo.signingInfo == null || arcInfo.signingInfo == null) {
+                    return 1;
+                }
+                SigningInfo curSi = curInfo.signingInfo;
+                SigningInfo arcSi = arcInfo.signingInfo;
+                Signature[] curSigs = curSi.hasMultipleSigners() ? curSi.getApkContentsSigners() : curSi.getSigningCertificateHistory();
+                Signature[] arcSigs = arcSi.hasMultipleSigners() ? arcSi.getApkContentsSigners() : arcSi.getSigningCertificateHistory();
+                if (curSigs == null || arcSigs == null || curSigs.length == 0 || arcSigs.length == 0) {
+                    return 1;
+                }
+                for (Signature cs : curSigs) {
+                    for (Signature as : arcSigs) {
+                        if (Arrays.equals(cs.toByteArray(), as.toByteArray())) {
+                            return 0;
+                        }
+                    }
+                }
+                return -1;
+            } else {
+                PackageInfo curInfo = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES);
+                PackageInfo arcInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+                if (curInfo == null || arcInfo == null || curInfo.signatures == null || arcInfo.signatures == null) {
+                    return 1;
+                }
+                for (Signature cs : curInfo.signatures) {
+                    for (Signature as : arcInfo.signatures) {
+                        if (Arrays.equals(cs.toByteArray(), as.toByteArray())) {
+                            return 0;
+                        }
+                    }
+                }
+                return -1;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Signature comparison skipped: " + t.getMessage());
+            return 1;
+        }
+    }
+
+    /**
+     * Exports a copy of the downloaded APK into the user's Downloads folder so it survives
+     * uninstalling a differently-signed build (e.g. Debug -> Release switch).
+     */
+    public static String exportApkToDownloads(Context context, File apkFile, String versionLabel) {
+        if (context == null || apkFile == null || !apkFile.exists()) return "";
+        Context appCtx = context.getApplicationContext();
+        String safeVer = (versionLabel == null ? "" : versionLabel.trim().replaceAll("[^a-zA-Z0-9._-]", "_"));
+        String fileName = safeVer.isEmpty() ? "SalamCaller_update.apk" : ("SalamCaller_v" + safeVer + ".apk");
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                ContentResolver resolver = appCtx.getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SalamCaller");
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (itemUri != null) {
+                    try (InputStream in = new FileInputStream(apkFile);
+                         OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out != null) {
+                            byte[] buf = new byte[32768];
+                            int n;
+                            while ((n = in.read(buf)) != -1) {
+                                out.write(buf, 0, n);
+                            }
+                            out.flush();
+                        }
+                    }
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(itemUri, done, null, null);
+                    return "Downloads/SalamCaller/" + fileName;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "MediaStore Downloads export failed: " + t.getMessage());
+            }
+        }
+
+        try {
+            File extDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (extDir != null && (extDir.exists() || extDir.mkdirs())) {
+                File dest = new File(extDir, fileName);
+                try (InputStream in = new FileInputStream(apkFile);
+                     OutputStream out = new FileOutputStream(dest)) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                }
+                return dest.getAbsolutePath();
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    public static boolean launchUninstallCurrentApp(Context context) {
+        if (context == null) return false;
+        try {
+            Intent del = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + context.getPackageName()));
+            if (!(context instanceof Activity)) {
+                del.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            context.startActivity(del);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "Uninstall launch failed: " + e.getMessage());
+            return false;
+        }
+    }
+
     private static String extractDirectUrlFromHtml(String currentUrl, String html) {
         if (html == null || html.isEmpty()) return "";
 
@@ -426,8 +585,8 @@ public final class IPDialAppUpdater {
             }
         }
 
-        // Permission granted — clear pending marker once session begins
-        IPDialToolsStore.setPendingUpdateApkPath(appCtx, "");
+        // Keep pending APK path stored until STATUS_SUCCESS so retry / System Installer fallback never loses the download
+        IPDialToolsStore.setPendingUpdateApkPath(appCtx, apkFile.getAbsolutePath());
 
         PackageInstaller.Session session = null;
         try {

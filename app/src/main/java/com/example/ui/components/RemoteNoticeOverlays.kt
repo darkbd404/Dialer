@@ -874,6 +874,8 @@ fun AppUpdateDialog(
     state: DialerUiState,
     onUpdateNow: () -> Unit,
     onInstallPendingApk: () -> Unit = onUpdateNow,
+    onSystemInstall: () -> Unit = onInstallPendingApk,
+    onUninstallAndInstall: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -1003,12 +1005,53 @@ fun AppUpdateDialog(
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = state.updateDownloadError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(10.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = state.updateDownloadError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            if (state.hasPendingUpdateApk) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onSystemInstall,
+                                        shape = CircleShape,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "System Installer",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                    if (state.updateIsSignatureConflict) {
+                                        Button(
+                                            onClick = onUninstallAndInstall,
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                                contentColor = MaterialTheme.colorScheme.onError
+                                            ),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = "Uninstall Old",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else if (state.updateDownloadStatus.isNotBlank()) {
                     Surface(

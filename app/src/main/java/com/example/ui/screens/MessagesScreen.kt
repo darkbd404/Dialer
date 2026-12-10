@@ -41,11 +41,19 @@ import com.example.ui.theme.*
 import kotlin.math.absoluteValue
 
 private data class ConversationSummary(
+    val threadKey: String,
     val peerNumber: String,
     val peerName: String,
     val lastMessage: ChatMessageRecord,
-    val count: Int
+    val count: Int,
+    val unreadCount: Int
 )
+
+private fun normalizeConversationKey(raw: String): String {
+    val trimmed = raw.trim()
+    val digits = trimmed.filter { it.isDigit() }
+    return if (digits.length >= 7) digits.takeLast(10) else trimmed.lowercase()
+}
 
 @Composable
 fun MessagesScreen(
@@ -66,7 +74,9 @@ fun MessagesScreen(
     onStopP2pPolling: () -> Unit = {},
     onStartVideoCall: (String) -> Unit = {},
     onStartScreenShare: (String) -> Unit = {},
-    onRecordVoiceNote: (String) -> Unit = {}
+    onRecordVoiceNote: (String) -> Unit = {},
+    onSetMessageFilter: (String) -> Unit = {},
+    onRefreshMessages: () -> Unit = {}
 ) {
     DisposableEffect(Unit) {
         onStartP2pPolling()
@@ -98,29 +108,45 @@ fun MessagesScreen(
 
     var searchQuery by remember { mutableStateOf("") }
 
-    val conversations = remember(state.messages, searchQuery) {
+    val conversations = remember(state.messages, searchQuery, state.messageFilter) {
+        val filteredMsgs = when (state.messageFilter) {
+            "SIM" -> state.messages.filter {
+                it.channel == IPDialFeatureStore.CHANNEL_SIM1 || it.channel == IPDialFeatureStore.CHANNEL_SIM2
+            }
+            IPDialFeatureStore.CHANNEL_SIM1 -> state.messages.filter { it.channel == IPDialFeatureStore.CHANNEL_SIM1 }
+            IPDialFeatureStore.CHANNEL_SIM2 -> state.messages.filter { it.channel == IPDialFeatureStore.CHANNEL_SIM2 }
+            IPDialFeatureStore.CHANNEL_SIP_P2P -> state.messages.filter { it.channel == IPDialFeatureStore.CHANNEL_SIP_P2P }
+            IPDialFeatureStore.CHANNEL_SIP -> state.messages.filter { it.channel == IPDialFeatureStore.CHANNEL_SIP }
+            else -> state.messages
+        }
         val grouped = linkedMapOf<String, MutableList<ChatMessageRecord>>()
-        for (msg in state.messages) {
-            val key = msg.peerNumber.trim()
+        for (msg in filteredMsgs) {
+            val trimmed = msg.peerNumber.trim()
+            if (trimmed.isEmpty()) continue
+            val key = normalizeConversationKey(trimmed)
             grouped.getOrPut(key) { mutableListOf() }.add(msg)
         }
-        grouped.entries.mapNotNull { (peer, list) ->
+        grouped.entries.mapNotNull { (threadKey, list) ->
             val latest = list.maxByOrNull { it.timestamp } ?: return@mapNotNull null
+            val displayPeer = list.firstOrNull { it.peerNumber.startsWith("+") }?.peerNumber
+                ?: latest.peerNumber.trim()
             val displayName = list.firstOrNull { it.peerName.isNotBlank() }?.peerName ?: ""
             val q = searchQuery.trim()
             if (q.isNotEmpty()) {
-                val match = peer.contains(q, ignoreCase = true) ||
+                val match = displayPeer.contains(q, ignoreCase = true) ||
                     displayName.contains(q, ignoreCase = true) ||
-                    latest.body.contains(q, ignoreCase = true)
+                    list.any { it.body.contains(q, ignoreCase = true) }
                 if (!match) return@mapNotNull null
             }
             ConversationSummary(
-                peerNumber = peer,
+                threadKey = threadKey,
+                peerNumber = displayPeer,
                 peerName = displayName,
                 lastMessage = latest,
-                count = list.size
+                count = list.size,
+                unreadCount = list.count { it.isUnread }
             )
-        }
+        }.sortedByDescending { it.lastMessage.timestamp }
     }
 
     Column(
@@ -141,31 +167,58 @@ fun MessagesScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                val unreadTotal = state.messages.count { it.isUnread }
+                val defaultSub = if (conversations.isNotEmpty()) {
+                    val unreadPart = if (unreadTotal > 0) " • $unreadTotal unread" else ""
+                    "${conversations.size} conversations$unreadPart"
+                } else {
+                    "SIM 1, SIM 2 SMS, Free P2P & SIP"
+                }
                 Text(
-                    text = state.featureSubtitle("tab_messages", "Free SIP P2P Chat, SIP, or SIM SMS"),
+                    text = state.featureSubtitle("tab_messages", defaultSub),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (composeEnabled) {
-                FilledTonalButton(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
                     onClick = {
-                        if (composeMaint) {
-                            onShowStatusMessage(
-                                state.featureMaintenanceMessage("messages_compose", "New Message Compose")
-                            )
-                        } else {
-                            onOpenConversation("")
-                        }
+                        onRefreshMessages()
+                        if (state.sipUsername.isNotBlank()) onRefreshP2pMessages()
                     },
-                    shape = CircleShape,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .testTag("new_message_button")
+                        .testTag("messages_sync_all_btn")
                 ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (composeMaint) "Maint" else "New")
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = "Sync SMS & Messages",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (composeEnabled) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (composeMaint) {
+                                onShowStatusMessage(
+                                    state.featureMaintenanceMessage("messages_compose", "New Message Compose")
+                                )
+                            } else {
+                                onOpenConversation("")
+                            }
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("new_message_button")
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (composeMaint) "Maint" else "New")
+                    }
                 }
             }
         }
@@ -425,7 +478,83 @@ fun MessagesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (!state.hasReadSmsPermission) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onRequestSmsPermission)
+                    .testTag("sms_read_permission_banner"),
+                shape = RoundedCornerShape(18.dp),
+                color = AmberSim2.copy(alpha = 0.14f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sms,
+                        contentDescription = null,
+                        tint = AmberSim2,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Show All Phone SIM SMS",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Allow SMS access to display SIM 1 & SIM 2 messages here",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onRequestSmsPermission,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("grant_read_sms_button")
+                    ) {
+                        Text("Allow")
+                    }
+                }
+            }
+        }
+
+        val sim1ChipName = state.simSlots.getOrNull(0)?.displayTitle ?: "SIM 1"
+        val sim2ChipName = state.simSlots.getOrNull(1)?.displayTitle ?: "SIM 2"
+        val msgFilters = listOf(
+            "ALL" to "All",
+            "SIM" to "SIM SMS",
+            IPDialFeatureStore.CHANNEL_SIM1 to sim1ChipName,
+            IPDialFeatureStore.CHANNEL_SIM2 to sim2ChipName,
+            IPDialFeatureStore.CHANNEL_SIP_P2P to "Free P2P",
+            IPDialFeatureStore.CHANNEL_SIP to "SIP"
+        )
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(msgFilters, key = { it.first }) { (key, label) ->
+                val selected = state.messageFilter == key
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSetMessageFilter(key) },
+                    label = { Text(label, maxLines = 1) },
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("msg_filter_$key")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         if (conversations.isEmpty()) {
             Box(
@@ -457,7 +586,11 @@ fun MessagesScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Tap New to send SMS on SIM 1 / SIM 2 or SIP message",
+                        text = if (!state.hasReadSmsPermission) {
+                            "Allow SMS access above or tap New to send a message"
+                        } else {
+                            "Tap New to send SMS on SIM 1 / SIM 2 or SIP message"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -489,7 +622,7 @@ fun MessagesScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 18.dp)
             ) {
-                items(conversations, key = { it.peerNumber }) { conv ->
+                items(conversations, key = { it.threadKey }) { conv ->
                     ConversationRowCard(
                         summary = conv,
                         simSlots = state.simSlots,
@@ -552,7 +685,9 @@ private fun ConversationRowCard(
                 ) {
                     Text(
                         text = displayTitle,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = if (summary.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold
+                        ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -561,8 +696,11 @@ private fun ConversationRowCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = formatTimestampShort(summary.lastMessage.timestamp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (summary.unreadCount > 0) FontWeight.Bold else FontWeight.Normal
+                        ),
+                        color = if (summary.unreadCount > 0) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Spacer(modifier = Modifier.height(3.dp))
@@ -571,12 +709,36 @@ private fun ConversationRowCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = (if (summary.lastMessage.direction == "Outgoing") "You: " else "") + summary.lastMessage.body,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (summary.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (summary.unreadCount > 0) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (summary.unreadCount > 0) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = summary.unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (summary.count > 1) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${summary.count}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -621,14 +783,15 @@ private fun MessageThreadView(
 
     val threadMessages = remember(state.messages, cleanPeer) {
         if (cleanPeer.isEmpty()) emptyList()
-        else state.messages
-            .filter {
-                it.peerNumber.equals(cleanPeer, ignoreCase = true) ||
-                    it.peerNumber.replace("[^0-9]".toRegex(), "")
-                        .takeLast(10) == cleanPeer.replace("[^0-9]".toRegex(), "").takeLast(10) &&
-                    cleanPeer.replace("[^0-9]".toRegex(), "").length >= 6
-            }
-            .sortedBy { it.timestamp }
+        else {
+            val cleanKey = normalizeConversationKey(cleanPeer)
+            state.messages
+                .filter {
+                    it.peerNumber.equals(cleanPeer, ignoreCase = true) ||
+                        normalizeConversationKey(it.peerNumber) == cleanKey
+                }
+                .sortedBy { it.timestamp }
+        }
     }
 
     val listState = rememberLazyListState()

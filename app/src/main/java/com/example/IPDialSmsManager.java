@@ -102,5 +102,164 @@ public final class IPDialSmsManager {
         } catch (Exception ignored) {}
     }
 
+    public static final class DeviceSmsItem {
+        public final String id;
+        public final String address;
+        public final String body;
+        public final long timestamp;
+        public final String channel;
+        public final String channelLabel;
+        public final String direction;
+        public final String status;
+        public final boolean isUnread;
+
+        public DeviceSmsItem(
+                String id,
+                String address,
+                String body,
+                long timestamp,
+                String channel,
+                String channelLabel,
+                String direction,
+                String status,
+                boolean isUnread
+        ) {
+            this.id = id;
+            this.address = address;
+            this.body = body;
+            this.timestamp = timestamp;
+            this.channel = channel;
+            this.channelLabel = channelLabel;
+            this.direction = direction;
+            this.status = status;
+            this.isUnread = isUnread;
+        }
+    }
+
+    public static java.util.List<DeviceSmsItem> readDeviceSmsMessages(Context context, int limit) {
+        java.util.ArrayList<DeviceSmsItem> results = new java.util.ArrayList<>();
+        if (context == null || !IPDialPermissions.hasReadSmsPermission(context)) {
+            return results;
+        }
+
+        android.util.SparseIntArray subIdToSlot = new android.util.SparseIntArray();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
+                    IPDialPermissions.hasPermission(context, android.Manifest.permission.READ_PHONE_STATE)) {
+                android.telephony.SubscriptionManager sm =
+                        (android.telephony.SubscriptionManager) context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
+                if (sm != null) {
+                    java.util.List<android.telephony.SubscriptionInfo> active = sm.getActiveSubscriptionInfoList();
+                    if (active != null) {
+                        for (android.telephony.SubscriptionInfo info : active) {
+                            subIdToSlot.put(info.getSubscriptionId(), info.getSimSlotIndex());
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        String customSim1 = IPDialFeatureStore.getCustomSimName(context, 0);
+        String customSim2 = IPDialFeatureStore.getCustomSimName(context, 1);
+        String sim1Label = (customSim1 != null && !customSim1.trim().isEmpty()) ? customSim1.trim() : "SIM 1";
+        String sim2Label = (customSim2 != null && !customSim2.trim().isEmpty()) ? customSim2.trim() : "SIM 2";
+        int sim1SubId = IPDialCore.getSubscriptionIdForSlot(context, 0);
+        int sim2SubId = IPDialCore.getSubscriptionIdForSlot(context, 1);
+
+        android.database.Cursor cursor = null;
+        try {
+            Uri smsUri = Uri.parse("content://sms");
+            String[] projection = new String[] { "_id", "address", "body", "date", "type", "read", "sub_id" };
+            cursor = context.getContentResolver().query(smsUri, projection, null, null, "date DESC");
+            if (cursor == null) {
+                cursor = context.getContentResolver().query(
+                        smsUri,
+                        new String[] { "_id", "address", "body", "date", "type", "read" },
+                        null,
+                        null,
+                        "date DESC"
+                );
+            }
+            if (cursor != null) {
+                int idxId = cursor.getColumnIndex("_id");
+                int idxAddr = cursor.getColumnIndex("address");
+                int idxBody = cursor.getColumnIndex("body");
+                int idxDate = cursor.getColumnIndex("date");
+                int idxType = cursor.getColumnIndex("type");
+                int idxRead = cursor.getColumnIndex("read");
+                int idxSubId = cursor.getColumnIndex("sub_id");
+
+                int count = 0;
+                int safeLimit = limit > 0 ? limit : 300;
+                while (cursor.moveToNext() && count < safeLimit) {
+                    long rowId = idxId >= 0 ? cursor.getLong(idxId) : count;
+                    String addr = idxAddr >= 0 ? cursor.getString(idxAddr) : "";
+                    String body = idxBody >= 0 ? cursor.getString(idxBody) : "";
+                    long ts = idxDate >= 0 ? cursor.getLong(idxDate) : 0L;
+                    int type = idxType >= 0 ? cursor.getInt(idxType) : 1;
+                    int readFlag = idxRead >= 0 ? cursor.getInt(idxRead) : 1;
+                    int subId = idxSubId >= 0 ? cursor.getInt(idxSubId) : -1;
+
+                    if (addr == null || addr.trim().isEmpty()) continue;
+                    if (body == null) body = "";
+                    if (type == 3) continue; // skip unsent drafts
+
+                    int slotIndex = 0;
+                    if (subId > 0) {
+                        int mapped = subIdToSlot.get(subId, -1);
+                        if (mapped == 1 || (mapped < 0 && subId == sim2SubId && sim2SubId > 0)) {
+                            slotIndex = 1;
+                        } else if (mapped == 0 || (subId == sim1SubId && sim1SubId > 0)) {
+                            slotIndex = 0;
+                        }
+                    }
+                    String channel = slotIndex == 1 ? IPDialFeatureStore.CHANNEL_SIM2 : IPDialFeatureStore.CHANNEL_SIM1;
+                    String channelLabel = slotIndex == 1 ? sim2Label : sim1Label;
+
+                    boolean isIncoming = (type == 1);
+                    String direction = isIncoming ? "Incoming" : "Outgoing";
+                    String status;
+                    switch (type) {
+                        case 1:
+                            status = readFlag == 0 ? "Unread" : "Received";
+                            break;
+                        case 2:
+                            status = "Sent";
+                            break;
+                        case 5:
+                            status = "Failed";
+                            break;
+                        case 4:
+                        case 6:
+                            status = "Sending";
+                            break;
+                        default:
+                            status = "Sent";
+                            break;
+                    }
+
+                    results.add(new DeviceSmsItem(
+                            "sms_" + rowId,
+                            addr.trim(),
+                            body,
+                            ts > 0L ? ts : System.currentTimeMillis(),
+                            channel,
+                            channelLabel,
+                            direction,
+                            status,
+                            isIncoming && readFlag == 0
+                    ));
+                    count++;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (cursor != null) {
+                try { cursor.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return results;
+    }
+
     private IPDialSmsManager() {}
 }

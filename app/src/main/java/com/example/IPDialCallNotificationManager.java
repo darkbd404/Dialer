@@ -25,6 +25,7 @@ public final class IPDialCallNotificationManager {
     private static final String MISSED_CHANNEL_ID = "missed_calls_v1";
     private static final int INCOMING_NOTIFICATION_ID = 4301;
     private static final int INCOMING_TAG_NOTIFICATION_ID = 4305;
+    private static final int INCOMING_SIM_NOTIFICATION_ID = 4308;
     private static final int ONGOING_NOTIFICATION_ID = 4310;
     private static final int MISSED_NOTIFICATION_BASE_ID = 4400;
     private static final int UPDATE_NOTIFICATION_ID = 4701;
@@ -56,6 +57,24 @@ public final class IPDialCallNotificationManager {
             boolean isMuted,
             boolean isSpeaker,
             boolean isMediaActive
+    ) {
+        showOngoingCallNotification(
+                c, callerNumber, callerName, statusText,
+                isConnected, connectedSinceMs, isMuted, isSpeaker, isMediaActive, false
+        );
+    }
+
+    public static void showOngoingCallNotification(
+            Context c,
+            String callerNumber,
+            String callerName,
+            String statusText,
+            boolean isConnected,
+            long connectedSinceMs,
+            boolean isMuted,
+            boolean isSpeaker,
+            boolean isMediaActive,
+            boolean isSimCall
     ) {
         if (c == null || !canPostNotifications(c)) return;
         try {
@@ -119,13 +138,17 @@ public final class IPDialCallNotificationManager {
 
             String compactTitle = (isConnected ? "" : "Calling • ") + displayTitle;
             String compactSub = isConnected
-                    ? ((isMediaActive ? "HD Video/Screen" : "HD Clear Voice")
+                    ? ((isSimCall ? "Mobile Carrier Voice" : (isMediaActive ? "HD Video/Screen" : "HD Clear Voice"))
                             + (isMuted ? " • Muted" : "")
                             + (isSpeaker ? " • Speaker" : ""))
-                    : ((statusText != null && !statusText.trim().isEmpty()) ? statusText.trim() : "Dialing via SIP...");
-            String expBadge = isMediaActive ? "HD VIDEO / SCREEN" : (isConnected ? "HD VOICE ACTIVE" : "DIALING SIP");
+                    : ((statusText != null && !statusText.trim().isEmpty())
+                            ? statusText.trim()
+                            : (isSimCall ? "Dialing via SIM..." : "Dialing via SIP..."));
+            String expBadge = isSimCall
+                    ? (isConnected ? "SIM VOICE ACTIVE" : "DIALING SIM")
+                    : (isMediaActive ? "HD VIDEO / SCREEN" : (isConnected ? "HD VOICE ACTIVE" : "DIALING SIP"));
             String expSub = (!cleanNum.isEmpty() && !cleanNum.equalsIgnoreCase(displayTitle) ? cleanNum + " • " : "")
-                    + (isConnected ? "Tap Open to return to call" : "Establishing encrypted HD audio...");
+                    + (isConnected ? "Tap Open to return to call" : (isSimCall ? "Connecting carrier voice..." : "Establishing encrypted HD audio..."));
 
             compactRv.setTextViewText(R.id.notif_ongoing_compact_title, compactTitle);
             compactRv.setTextViewText(R.id.notif_ongoing_compact_subtitle, compactSub);
@@ -415,6 +438,117 @@ public final class IPDialCallNotificationManager {
         try {
             NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(INCOMING_TAG_NOTIFICATION_ID);
+        } catch (Throwable ignored) {}
+    }
+
+    public static void showIncomingSimCallNotification(Context c, String callerNumber, String callerName) {
+        if (c == null || !canPostNotifications(c)) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            try {
+                android.os.PowerManager pm = (android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && !pm.isInteractive()) {
+                    @SuppressWarnings("deprecation")
+                    android.os.PowerManager.WakeLock wl = pm.newWakeLock(
+                            android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                    | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                    | android.os.PowerManager.ON_AFTER_RELEASE,
+                            "SalamCaller:IncomingSimCall"
+                    );
+                    wl.acquire(6000L);
+                }
+            } catch (Throwable ignored) {}
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        INCOMING_CHANNEL_ID,
+                        "Incoming SIP & Carrier Calls",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                ch.setDescription("High-priority alerts for incoming SIM, SIP & @Tag calls");
+                ch.enableVibration(true);
+                ch.setVibrationPattern(new long[]{0L, 450L, 250L, 450L, 250L, 450L});
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                ch.setSound(null, null);
+                nm.createNotificationChannel(ch);
+            }
+
+            String cleanName = IPDialContactReader.sanitizeName(callerName);
+            boolean hasNum = !IPDialContactReader.isPlaceholderUnknown(callerNumber);
+            String numberSub = hasNum ? callerNumber.trim() : "Private Number";
+            String displayTitle = !cleanName.isEmpty() ? cleanName : numberSub;
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                    (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+
+            Intent fullScreenIntent = new Intent(c, MainActivity.class);
+            fullScreenIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            fullScreenIntent.putExtra("caller", numberSub);
+            fullScreenIntent.putExtra("incoming_action", "OPEN_SIM_CALL");
+            PendingIntent fullScreenPi = PendingIntent.getActivity(c, 4308, fullScreenIntent, piFlags);
+
+            Intent answerIntent = new Intent(c, MainActivity.class);
+            answerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            answerIntent.putExtra("caller", numberSub);
+            answerIntent.putExtra("incoming_action", "ANSWER_SIM");
+            PendingIntent answerPi = PendingIntent.getActivity(c, 4309, answerIntent, piFlags);
+
+            Intent rejectIntent = new Intent(c, MainActivity.class);
+            rejectIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            rejectIntent.putExtra("caller", numberSub);
+            rejectIntent.putExtra("incoming_action", "REJECT_SIM");
+            PendingIntent rejectPi = PendingIntent.getActivity(c, 4313, rejectIntent, piFlags);
+
+            RemoteViews compactRv = new RemoteViews(c.getPackageName(), R.layout.notif_incoming_call_compact);
+            RemoteViews expandedRv = new RemoteViews(c.getPackageName(), R.layout.notif_incoming_call_expanded);
+
+            compactRv.setTextViewText(R.id.notif_incoming_compact_title, displayTitle);
+            compactRv.setTextViewText(R.id.notif_incoming_compact_subtitle, "Incoming SIM Call • " + numberSub);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_root, fullScreenPi);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_answer, answerPi);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_decline, rejectPi);
+
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_badge, "INCOMING SIM CALL");
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_title, displayTitle);
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_subtitle, numberSub + " • Mobile Carrier Voice");
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_expanded_root, fullScreenPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_exp_answer, answerPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_exp_decline, rejectPi);
+
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, INCOMING_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_call)
+                    .setColor(0xFF0F9D58)
+                    .setColorized(false)
+                    .setContentTitle("Incoming Call • " + displayTitle)
+                    .setContentText(numberSub)
+                    .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
+                    .setCustomContentView(compactRv)
+                    .setCustomBigContentView(expandedRv)
+                    .setOngoing(true)
+                    .setAutoCancel(false)
+                    .setVibrate(new long[]{0L, 450L, 250L, 450L})
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(fullScreenPi)
+                    .setFullScreenIntent(fullScreenPi, true);
+
+            nm.notify(INCOMING_SIM_NOTIFICATION_ID, b.build());
+        } catch (Throwable e) {
+            Log.e(TAG, "Failed incoming SIM call notification", e);
+        }
+    }
+
+    public static void cancelIncomingSimCallNotification(Context c) {
+        if (c == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(INCOMING_SIM_NOTIFICATION_ID);
         } catch (Throwable ignored) {}
     }
 

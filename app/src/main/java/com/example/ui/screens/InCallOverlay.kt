@@ -88,6 +88,8 @@ fun InCallOverlay(
 ) {
     var showLiveChat by remember { mutableStateOf(false) }
     var maintDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val isSimCall = state.callScreenMode == CallScreenMode.INCOMING_SIM || state.callScreenMode == CallScreenMode.ACTIVE_SIM
+    val isIncoming = state.callScreenMode == CallScreenMode.INCOMING_SIP || state.callScreenMode == CallScreenMode.INCOMING_SIM
     LaunchedEffect(showLiveChat) { onInCallChatVisibilityChanged(showLiveChat) }
     val bgBrush = Brush.verticalGradient(
         colors = listOf(Color(0xFF0A111D), Color(0xFF15253F), Color(0xFF0A111D))
@@ -206,7 +208,9 @@ fun InCallOverlay(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = when {
+                                state.callScreenMode == CallScreenMode.INCOMING_SIM -> "Incoming SIM Call"
                                 state.callScreenMode == CallScreenMode.INCOMING_SIP -> "Incoming SIP Call"
+                                isSimCall -> "SIM Carrier Voice"
                                 mediaState.active && mediaState.localMode == "screen" -> "HD Voice • Sharing Screen"
                                 mediaState.active && mediaState.peerMode == "screen" -> "HD Voice • Viewing Screen"
                                 mediaState.active -> "SIP HD Video Call"
@@ -265,7 +269,7 @@ fun InCallOverlay(
                         modifier = Modifier.size(128.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (state.callScreenMode == CallScreenMode.INCOMING_SIP) {
+                        if (isIncoming) {
                             Box(
                                 modifier = Modifier
                                     .size(96.dp)
@@ -410,7 +414,7 @@ fun InCallOverlay(
             }
 
             // Bottom Pixel Call Controls
-            if (state.callScreenMode == CallScreenMode.INCOMING_SIP) {
+            if (isIncoming) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -525,7 +529,7 @@ fun InCallOverlay(
                                 )
                             )
                         }
-                        if (state.isFeatureEnabled("call_video") && state.isFeatureEnabled("sip_video_call")) {
+                        if (!isSimCall && state.isFeatureEnabled("call_video") && state.isFeatureEnabled("sip_video_call")) {
                             val isVideoOn = mediaState.active && mediaState.localMode == "video"
                             val vidMaint = state.isFeatureMaint("call_video") || state.isFeatureMaint("sip_video_call")
                             add(
@@ -546,7 +550,7 @@ fun InCallOverlay(
                                 )
                             )
                         }
-                        if (state.isFeatureEnabled("call_screen_share") && state.isFeatureEnabled("screen_share")) {
+                        if (!isSimCall && state.isFeatureEnabled("call_screen_share") && state.isFeatureEnabled("screen_share")) {
                             val isScreenOn = mediaState.active && mediaState.localMode == "screen"
                             val scrMaint = state.isFeatureMaint("call_screen_share") || state.isFeatureMaint("screen_share")
                             add(
@@ -629,7 +633,7 @@ fun InCallOverlay(
                                     onClick = { triggerCallFeature("call_bluetooth", "Bluetooth Audio", onToggleBluetooth) }
                                 )
                             )
-                        } else if (state.isFeatureEnabled("call_group")) {
+                        } else if (!isSimCall && state.isFeatureEnabled("call_group")) {
                             val grpTitle = state.featureTitle("call_group", "Group")
                             add(
                                 CallActionSpec(
@@ -685,7 +689,7 @@ fun InCallOverlay(
                         Spacer(modifier = Modifier.height(10.dp))
                     }
 
-                    if (!state.showInCallKeypad) {
+                    if (!state.showInCallKeypad && !isSimCall) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
