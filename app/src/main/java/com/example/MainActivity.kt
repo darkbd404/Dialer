@@ -86,6 +86,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.BlockingMaintenanceScreen
 import com.example.ui.components.ChannelPickerSheet
+import com.example.ui.components.FeatureIconMapper
 import com.example.ui.components.NotificationCenterSheet
 import com.example.ui.components.TabMaintenancePlaceholder
 import com.example.ui.components.TopAppNotificationHeader
@@ -806,13 +807,17 @@ private fun SalamCallerApp(
                     visibleTabs.forEach { tab ->
                         val selected = state.selectedTab == tab.index
                         val tabTitle = state.featureTitle(tab.featureKey, tab.label)
+                        val tabIcon = FeatureIconMapper.resolve(
+                            state.featureIcon(tab.featureKey),
+                            if (selected) tab.selectedIcon else tab.unselectedIcon
+                        )
                         NavigationBarItem(
                             selected = selected,
                             onClick = { viewModel.selectTab(tab.index) },
                             modifier = Modifier.testTag(tab.testTag),
                             icon = {
                                 Icon(
-                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    imageVector = tabIcon,
                                     contentDescription = tabTitle
                                 )
                             },
@@ -1152,7 +1157,9 @@ private fun SalamCallerApp(
                 inCallChatUnread = inCallChatUnread,
                 onSendInCallChat = viewModel::sendInCallChat,
                 onInCallChatVisibilityChanged = viewModel::setInCallChatVisible,
-                onToggleLowDataMode = viewModel::toggleLowDataMode
+                onToggleLowDataMode = viewModel::toggleLowDataMode,
+                onToggleNoiseCancellation = { viewModel.setNoiseCancellationEnabled(!state.noiseCancellationEnabled) },
+                onShowStatusMessage = viewModel::showStatusMessage
             )
         } else if (mediaState.active) {
             BackHandler { viewModel.stopMediaSession() }

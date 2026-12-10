@@ -10,7 +10,10 @@ import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.View;
+import android.widget.RemoteViews;
 
 import androidx.core.app.NotificationCompat;
 
@@ -111,13 +114,57 @@ public final class IPDialCallNotificationManager {
             hangupIntent.putExtra("incoming_action", "HANGUP");
             PendingIntent hangupPi = PendingIntent.getActivity(c, 4312, hangupIntent, piFlags);
 
+            RemoteViews compactRv = new RemoteViews(c.getPackageName(), R.layout.notif_ongoing_call_compact);
+            RemoteViews expandedRv = new RemoteViews(c.getPackageName(), R.layout.notif_ongoing_call_expanded);
+
+            String compactTitle = (isConnected ? "" : "Calling • ") + displayTitle;
+            String compactSub = isConnected
+                    ? ((isMediaActive ? "HD Video/Screen" : "HD Clear Voice")
+                            + (isMuted ? " • Muted" : "")
+                            + (isSpeaker ? " • Speaker" : ""))
+                    : ((statusText != null && !statusText.trim().isEmpty()) ? statusText.trim() : "Dialing via SIP...");
+            String expBadge = isMediaActive ? "HD VIDEO / SCREEN" : (isConnected ? "HD VOICE ACTIVE" : "DIALING SIP");
+            String expSub = (!cleanNum.isEmpty() && !cleanNum.equalsIgnoreCase(displayTitle) ? cleanNum + " • " : "")
+                    + (isConnected ? "Tap Open to return to call" : "Establishing encrypted HD audio...");
+
+            compactRv.setTextViewText(R.id.notif_ongoing_compact_title, compactTitle);
+            compactRv.setTextViewText(R.id.notif_ongoing_compact_subtitle, compactSub);
+            expandedRv.setTextViewText(R.id.notif_ongoing_exp_badge, expBadge);
+            expandedRv.setTextViewText(R.id.notif_ongoing_exp_title, displayTitle);
+            expandedRv.setTextViewText(R.id.notif_ongoing_exp_subtitle, expSub);
+            expandedRv.setTextViewText(R.id.notif_ongoing_exp_mute, isMuted ? "Unmute" : "Mute");
+
+            if (isConnected && connectedSinceMs > 0L) {
+                long elapsedMs = Math.max(0L, System.currentTimeMillis() - connectedSinceMs);
+                long baseElapsed = SystemClock.elapsedRealtime() - elapsedMs;
+                compactRv.setViewVisibility(R.id.notif_ongoing_compact_timer, View.VISIBLE);
+                compactRv.setChronometer(R.id.notif_ongoing_compact_timer, baseElapsed, null, true);
+                expandedRv.setViewVisibility(R.id.notif_ongoing_exp_timer, View.VISIBLE);
+                expandedRv.setChronometer(R.id.notif_ongoing_exp_timer, baseElapsed, null, true);
+            } else {
+                compactRv.setViewVisibility(R.id.notif_ongoing_compact_timer, View.GONE);
+                compactRv.setChronometer(R.id.notif_ongoing_compact_timer, SystemClock.elapsedRealtime(), null, false);
+                expandedRv.setViewVisibility(R.id.notif_ongoing_exp_timer, View.GONE);
+                expandedRv.setChronometer(R.id.notif_ongoing_exp_timer, SystemClock.elapsedRealtime(), null, false);
+            }
+
+            compactRv.setOnClickPendingIntent(R.id.notif_ongoing_compact_root, returnPi);
+            compactRv.setOnClickPendingIntent(R.id.notif_ongoing_compact_hangup, hangupPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_ongoing_expanded_root, returnPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_ongoing_exp_open, returnPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_ongoing_exp_mute, mutePi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_ongoing_exp_hangup, hangupPi);
+
             NotificationCompat.Builder b = new NotificationCompat.Builder(c, ONGOING_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_call)
                     .setColor(0xFF0F9D58)
-                    .setColorized(true)
+                    .setColorized(false)
                     .setContentTitle((isConnected ? "Ongoing Call • " : "Calling • ") + displayTitle)
                     .setContentText(sub.toString())
                     .setSubText(!cleanNum.isEmpty() && !cleanNum.equalsIgnoreCase(displayTitle) ? cleanNum : "Salam Caller")
+                    .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
+                    .setCustomContentView(compactRv)
+                    .setCustomBigContentView(expandedRv)
                     .setOngoing(true)
                     .setAutoCancel(false)
                     .setOnlyAlertOnce(true)
@@ -127,10 +174,7 @@ public final class IPDialCallNotificationManager {
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_CALL)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                    .setContentIntent(returnPi)
-                    .addAction(android.R.drawable.sym_action_call, "Open", returnPi)
-                    .addAction(android.R.drawable.ic_btn_speak_now, isMuted ? "Unmute" : "Mute", mutePi)
-                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hang Up", hangupPi);
+                    .setContentIntent(returnPi);
 
             nm.notify(ONGOING_NOTIFICATION_ID, b.build());
         } catch (Throwable e) {
@@ -195,22 +239,38 @@ public final class IPDialCallNotificationManager {
             rejectIntent.putExtra("incoming_action", "REJECT");
             PendingIntent rejectPi = PendingIntent.getActivity(c, 4303, rejectIntent, piFlags);
 
+            RemoteViews compactRv = new RemoteViews(c.getPackageName(), R.layout.notif_incoming_call_compact);
+            RemoteViews expandedRv = new RemoteViews(c.getPackageName(), R.layout.notif_incoming_call_expanded);
+
+            compactRv.setTextViewText(R.id.notif_incoming_compact_title, displayTitle);
+            compactRv.setTextViewText(R.id.notif_incoming_compact_subtitle, "Incoming SIP HD • " + numberSub);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_root, fullScreenPi);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_answer, answerPi);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_decline, rejectPi);
+
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_badge, "INCOMING SIP HD CALL");
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_title, displayTitle);
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_subtitle, numberSub + " • Encrypted HD Voice");
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_expanded_root, fullScreenPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_exp_answer, answerPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_exp_decline, rejectPi);
+
             NotificationCompat.Builder b = new NotificationCompat.Builder(c, INCOMING_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_call)
                     .setColor(0xFF0B57D0)
                     .setColorized(false)
                     .setContentTitle("Incoming SIP Call • " + displayTitle)
                     .setContentText(numberSub)
-                    .setStyle(new NotificationCompat.BigTextStyle().bigText(displayTitle + "\n" + numberSub))
+                    .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
+                    .setCustomContentView(compactRv)
+                    .setCustomBigContentView(expandedRv)
                     .setOngoing(true)
                     .setAutoCancel(false)
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setCategory(NotificationCompat.CATEGORY_CALL)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(fullScreenPi)
-                    .setFullScreenIntent(fullScreenPi, true)
-                    .addAction(android.R.drawable.sym_action_call, "Answer", answerPi)
-                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", rejectPi);
+                    .setFullScreenIntent(fullScreenPi, true);
 
             nm.notify(INCOMING_NOTIFICATION_ID, b.build());
         } catch (Exception e) {
@@ -307,13 +367,34 @@ public final class IPDialCallNotificationManager {
             rejectIntent.putExtra("tag_caller_handle", cleanTag);
             PendingIntent rejectPi = PendingIntent.getActivity(c, 4307, rejectIntent, piFlags);
 
+            RemoteViews compactRv = new RemoteViews(c.getPackageName(), R.layout.notif_incoming_call_compact);
+            RemoteViews expandedRv = new RemoteViews(c.getPackageName(), R.layout.notif_incoming_call_expanded);
+
+            compactRv.setInt(R.id.notif_incoming_compact_root, "setBackgroundResource", R.drawable.bg_notif_call_tag);
+            expandedRv.setInt(R.id.notif_incoming_expanded_root, "setBackgroundResource", R.drawable.bg_notif_call_tag);
+
+            compactRv.setTextViewText(R.id.notif_incoming_compact_title, titleName);
+            compactRv.setTextViewText(R.id.notif_incoming_compact_subtitle, modeSub);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_root, fullScreenPi);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_answer, answerPi);
+            compactRv.setOnClickPendingIntent(R.id.notif_incoming_compact_decline, rejectPi);
+
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_badge, lowData ? "LOW-DATA @TAG CALL" : "HD @TAG VOICE CALL");
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_title, titleName);
+            expandedRv.setTextViewText(R.id.notif_incoming_exp_subtitle, modeSub);
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_expanded_root, fullScreenPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_exp_answer, answerPi);
+            expandedRv.setOnClickPendingIntent(R.id.notif_incoming_exp_decline, rejectPi);
+
             NotificationCompat.Builder b = new NotificationCompat.Builder(c, INCOMING_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_call)
                     .setColor(0xFF00838F)
-                    .setColorized(true)
+                    .setColorized(false)
                     .setContentTitle("Incoming @Tag Call • " + titleName)
                     .setContentText(modeSub)
-                    .setStyle(new NotificationCompat.BigTextStyle().bigText(titleName + "\n" + modeSub))
+                    .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
+                    .setCustomContentView(compactRv)
+                    .setCustomBigContentView(expandedRv)
                     .setOngoing(true)
                     .setAutoCancel(false)
                     .setVibrate(new long[]{0L, 400L, 250L, 400L})
@@ -321,9 +402,7 @@ public final class IPDialCallNotificationManager {
                     .setCategory(NotificationCompat.CATEGORY_CALL)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(fullScreenPi)
-                    .setFullScreenIntent(fullScreenPi, true)
-                    .addAction(android.R.drawable.sym_action_call, "Answer", answerPi)
-                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", rejectPi);
+                    .setFullScreenIntent(fullScreenPi, true);
 
             nm.notify(INCOMING_TAG_NOTIFICATION_ID, b.build());
         } catch (Throwable e) {
@@ -696,7 +775,7 @@ public final class IPDialCallNotificationManager {
         try {
             okhttp3.Request req = new okhttp3.Request.Builder()
                     .url(targetUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SalamCaller/4.1")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SalamCaller/4.2")
                     .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.5")
                     .get()
                     .build();

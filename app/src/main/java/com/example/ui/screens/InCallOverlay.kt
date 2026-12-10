@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -17,7 +19,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -34,8 +38,24 @@ import com.example.AppMediaState
 import com.example.CallScreenMode
 import com.example.DialerUiState
 import com.example.IPDialContactReader
+import com.example.featureIcon
+import com.example.featureMaintenanceMessage
+import com.example.featureTitle
 import com.example.formatDurationTimer
+import com.example.isFeatureEnabled
+import com.example.isFeatureMaint
+import com.example.ui.components.FeatureIconMapper
 import com.example.ui.theme.*
+
+private data class CallActionSpec(
+    val key: String,
+    val label: String,
+    val icon: ImageVector,
+    val active: Boolean,
+    val maint: Boolean,
+    val testTag: String,
+    val onClick: () -> Unit
+)
 
 @Composable
 fun InCallOverlay(
@@ -62,15 +82,49 @@ fun InCallOverlay(
     inCallChatUnread: Int = 0,
     onSendInCallChat: (String) -> Unit = {},
     onInCallChatVisibilityChanged: (Boolean) -> Unit = {},
-    onToggleLowDataMode: () -> Unit = {}
+    onToggleLowDataMode: () -> Unit = {},
+    onToggleNoiseCancellation: () -> Unit = {},
+    onShowStatusMessage: (String) -> Unit = {}
 ) {
     var showLiveChat by remember { mutableStateOf(false) }
+    var maintDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(showLiveChat) { onInCallChatVisibilityChanged(showLiveChat) }
     val bgBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xFF0D111A), Color(0xFF162238), Color(0xFF0D111A))
+        colors = listOf(Color(0xFF0A111D), Color(0xFF15253F), Color(0xFF0A111D))
     )
     val remoteBmp = mediaState.remoteBitmap
     val hasRemoteMedia = mediaState.active && remoteBmp != null && !remoteBmp.isRecycled && remoteBmp.width > 0 && remoteBmp.height > 0
+
+    val pulseTransition = rememberInfiniteTransition(label = "incoming_sonar")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.55f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse_scale"
+    )
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse_alpha"
+    )
+
+    fun triggerCallFeature(key: String, fallbackTitle: String, action: () -> Unit) {
+        if (state.isFeatureMaint(key)) {
+            val title = state.featureTitle(key, fallbackTitle)
+            val msg = state.featureMaintenanceMessage(key, title)
+            maintDialog = title to msg
+            onShowStatusMessage(msg)
+        } else {
+            action()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -120,7 +174,7 @@ fun InCallOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top HD Voice & Live Network Quality HUD
+            // Top HD Voice & Live Network Quality HUD (Admin Controlled)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -128,18 +182,23 @@ fun InCallOverlay(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFF202530).copy(alpha = 0.88f)
+                    color = Color(0xFF1E2738).copy(alpha = 0.90f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = when {
+                        val hudIcon = FeatureIconMapper.resolve(
+                            state.featureIcon("call_quality_hud"),
+                            when {
                                 mediaState.active && mediaState.remoteKind == "screen" && mediaState.peerMode == "screen" -> Icons.Rounded.ScreenShare
                                 mediaState.active -> Icons.Rounded.Videocam
                                 else -> Icons.Rounded.GraphicEq
-                            },
+                            }
+                        )
+                        Icon(
+                            imageVector = hudIcon,
                             contentDescription = null,
                             tint = if (mediaState.active) EmeraldCallBright else GoogleBlueBright,
                             modifier = Modifier.size(16.dp)
@@ -151,7 +210,7 @@ fun InCallOverlay(
                                 mediaState.active && mediaState.localMode == "screen" -> "HD Voice • Sharing Screen"
                                 mediaState.active && mediaState.peerMode == "screen" -> "HD Voice • Viewing Screen"
                                 mediaState.active -> "SIP HD Video Call"
-                                else -> "SIP HD Clear Voice"
+                                else -> state.featureTitle("call_quality_hud", "SIP HD Clear Voice")
                             },
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = Color(0xFFE3E3E3)
@@ -159,15 +218,29 @@ fun InCallOverlay(
                     }
                 }
 
-                if (state.isCallConnected) {
-                    CallAudioQualityPill(
-                        codecLabel = state.callCodecLabel,
-                        networkLabel = state.callNetworkLabel,
-                        jitterMs = state.callJitterMs,
-                        lossPercent = state.callLossPercent,
-                        qualityLabel = state.callQualityLabel,
-                        bars = state.callQualityBars
-                    )
+                if (state.isCallConnected && state.isFeatureEnabled("call_quality_hud")) {
+                    if (state.isFeatureMaint("call_quality_hud")) {
+                        Surface(
+                            shape = CircleShape,
+                            color = AmberSim2.copy(alpha = 0.22f)
+                        ) {
+                            Text(
+                                text = "Quality HUD Under Maintenance",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberSim2Bright,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        CallAudioQualityPill(
+                            codecLabel = state.callCodecLabel,
+                            networkLabel = state.callNetworkLabel,
+                            jitterMs = state.callJitterMs,
+                            lossPercent = state.callLossPercent,
+                            qualityLabel = state.callQualityLabel,
+                            bars = state.callQualityBars
+                        )
+                    }
                 }
             }
 
@@ -189,19 +262,44 @@ fun InCallOverlay(
 
                 if (!hasRemoteMedia) {
                     Box(
-                        modifier = Modifier
-                            .size(96.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF0842A0)),
+                        modifier = Modifier.size(128.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = initial,
-                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 38.sp),
-                            color = GoogleBlueContainerLight
-                        )
+                        if (state.callScreenMode == CallScreenMode.INCOMING_SIP) {
+                            Box(
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .scale(pulseScale)
+                                    .alpha(pulseAlpha)
+                                    .border(2.dp, EmeraldCallBright, CircleShape)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .scale(1f + (pulseScale - 1f) * 0.55f)
+                                    .alpha(pulseAlpha * 0.8f)
+                                    .background(EmeraldCall.copy(alpha = 0.28f), CircleShape)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(96.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF0A4DA2), Color(0xFF10B981).copy(alpha = 0.72f))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = initial,
+                                style = MaterialTheme.typography.displaySmall.copy(fontSize = 38.sp),
+                                color = Color.White
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
 
                 Text(
@@ -240,11 +338,17 @@ fun InCallOverlay(
 
                 if (state.balanceText.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Balance: ${state.balanceText} ${state.balanceCurrency}".trim(),
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = Color(0xFF9AA0A6)
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.08f)
+                    ) {
+                        Text(
+                            text = "Balance: ${state.balanceText} ${state.balanceCurrency}".trim(),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = Color(0xFFD2E3FC),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                 }
 
                 if (state.isGroupCallActive) {
@@ -322,7 +426,8 @@ fun InCallOverlay(
                                 .clickable(onClick = onReject)
                                 .testTag("reject_call_button"),
                             shape = CircleShape,
-                            color = CrimsonAlert
+                            color = CrimsonAlert,
+                            shadowElevation = 8.dp
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -338,22 +443,32 @@ fun InCallOverlay(
                     }
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Surface(
-                            modifier = Modifier
-                                .size(74.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onAnswer)
-                                .testTag("answer_call_button"),
-                            shape = CircleShape,
-                            color = EmeraldCall
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Call,
-                                    contentDescription = "Answer",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(32.dp)
-                                )
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(74.dp)
+                                    .scale(1f + (pulseScale - 1f) * 0.55f)
+                                    .alpha(pulseAlpha)
+                                    .background(EmeraldCall.copy(alpha = 0.35f), CircleShape)
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .size(74.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onAnswer)
+                                    .testTag("answer_call_button"),
+                                shape = CircleShape,
+                                color = EmeraldCall,
+                                shadowElevation = 10.dp
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Call,
+                                        contentDescription = "Answer",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
@@ -361,6 +476,176 @@ fun InCallOverlay(
                     }
                 }
             } else {
+                // Admin-controlled call grid actions
+                val callActions: List<CallActionSpec> = remember(
+                    state.featureControls,
+                    state.isMuted,
+                    state.isSpeaker,
+                    state.showInCallKeypad,
+                    state.isOnHold,
+                    state.isRecordingActive,
+                    state.isBluetoothAvailable,
+                    state.isBluetoothActive,
+                    state.bluetoothDeviceName,
+                    state.isGroupCallActive,
+                    state.groupCallParticipants.size,
+                    mediaState.active,
+                    mediaState.localMode
+                ) {
+                    buildList {
+                        if (state.isFeatureEnabled("call_mute")) {
+                            add(
+                                CallActionSpec(
+                                    key = "call_mute",
+                                    label = state.featureTitle("call_mute", "Mute"),
+                                    icon = FeatureIconMapper.resolve(
+                                        state.featureIcon("call_mute"),
+                                        if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic
+                                    ),
+                                    active = state.isMuted,
+                                    maint = state.isFeatureMaint("call_mute"),
+                                    testTag = "incall_mute_button",
+                                    onClick = { triggerCallFeature("call_mute", "Mute Mic", onToggleMute) }
+                                )
+                            )
+                        }
+                        if (state.isFeatureEnabled("call_speaker")) {
+                            add(
+                                CallActionSpec(
+                                    key = "call_speaker",
+                                    label = state.featureTitle("call_speaker", "Speaker"),
+                                    icon = FeatureIconMapper.resolve(
+                                        state.featureIcon("call_speaker"),
+                                        Icons.AutoMirrored.Rounded.VolumeUp
+                                    ),
+                                    active = state.isSpeaker,
+                                    maint = state.isFeatureMaint("call_speaker"),
+                                    testTag = "incall_speaker_button",
+                                    onClick = { triggerCallFeature("call_speaker", "Speakerphone", onToggleSpeaker) }
+                                )
+                            )
+                        }
+                        if (state.isFeatureEnabled("call_video") && state.isFeatureEnabled("sip_video_call")) {
+                            val isVideoOn = mediaState.active && mediaState.localMode == "video"
+                            val vidMaint = state.isFeatureMaint("call_video") || state.isFeatureMaint("sip_video_call")
+                            add(
+                                CallActionSpec(
+                                    key = "call_video",
+                                    label = if (isVideoOn) "Cam On" else state.featureTitle("call_video", "Video"),
+                                    icon = FeatureIconMapper.resolve(
+                                        state.featureIcon("call_video"),
+                                        if (isVideoOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff
+                                    ),
+                                    active = isVideoOn,
+                                    maint = vidMaint,
+                                    testTag = "incall_video_button",
+                                    onClick = {
+                                        val mKey = if (state.isFeatureMaint("sip_video_call")) "sip_video_call" else "call_video"
+                                        triggerCallFeature(mKey, "Video Call", onToggleVideoCall)
+                                    }
+                                )
+                            )
+                        }
+                        if (state.isFeatureEnabled("call_screen_share") && state.isFeatureEnabled("screen_share")) {
+                            val isScreenOn = mediaState.active && mediaState.localMode == "screen"
+                            val scrMaint = state.isFeatureMaint("call_screen_share") || state.isFeatureMaint("screen_share")
+                            add(
+                                CallActionSpec(
+                                    key = "call_screen_share",
+                                    label = if (isScreenOn) "Stop Share" else state.featureTitle("call_screen_share", "Share"),
+                                    icon = FeatureIconMapper.resolve(
+                                        state.featureIcon("call_screen_share"),
+                                        if (isScreenOn) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare
+                                    ),
+                                    active = isScreenOn,
+                                    maint = scrMaint,
+                                    testTag = "incall_screen_share_button",
+                                    onClick = {
+                                        val mKey = if (state.isFeatureMaint("screen_share")) "screen_share" else "call_screen_share"
+                                        triggerCallFeature(mKey, "Screen Share", onToggleScreenShare)
+                                    }
+                                )
+                            )
+                        }
+                        if (state.isFeatureEnabled("call_keypad")) {
+                            add(
+                                CallActionSpec(
+                                    key = "call_keypad",
+                                    label = state.featureTitle("call_keypad", "Keypad"),
+                                    icon = FeatureIconMapper.resolve(state.featureIcon("call_keypad"), Icons.Rounded.Dialpad),
+                                    active = state.showInCallKeypad,
+                                    maint = state.isFeatureMaint("call_keypad"),
+                                    testTag = "incall_keypad_button",
+                                    onClick = { triggerCallFeature("call_keypad", "DTMF Keypad", onToggleKeypad) }
+                                )
+                            )
+                        }
+                        if (state.isFeatureEnabled("call_hold")) {
+                            add(
+                                CallActionSpec(
+                                    key = "call_hold",
+                                    label = state.featureTitle("call_hold", "Hold"),
+                                    icon = FeatureIconMapper.resolve(state.featureIcon("call_hold"), Icons.Rounded.Pause),
+                                    active = state.isOnHold,
+                                    maint = state.isFeatureMaint("call_hold"),
+                                    testTag = "incall_hold_button",
+                                    onClick = { triggerCallFeature("call_hold", "Hold Call", onToggleHold) }
+                                )
+                            )
+                        }
+                        if (state.isFeatureEnabled("call_record")) {
+                            val isVideo = mediaState.active && mediaState.localMode == "video"
+                            add(
+                                CallActionSpec(
+                                    key = "call_record",
+                                    label = if (isVideo) "Flip Cam" else state.featureTitle("call_record", "Record"),
+                                    icon = if (isVideo) Icons.Rounded.Cameraswitch else FeatureIconMapper.resolve(
+                                        state.featureIcon("call_record"),
+                                        Icons.Rounded.FiberManualRecord
+                                    ),
+                                    active = if (isVideo) false else state.isRecordingActive,
+                                    maint = !isVideo && state.isFeatureMaint("call_record"),
+                                    testTag = "incall_record_button",
+                                    onClick = if (isVideo) onSwitchCamera else {
+                                        { triggerCallFeature("call_record", "Record Call", onToggleRecording) }
+                                    }
+                                )
+                            )
+                        }
+                        if (state.isBluetoothAvailable && state.isFeatureEnabled("call_bluetooth")) {
+                            val btLabel = state.bluetoothDeviceName.takeIf { it.isNotBlank() }?.take(7)
+                                ?: state.featureTitle("call_bluetooth", "BT")
+                            add(
+                                CallActionSpec(
+                                    key = "call_bluetooth",
+                                    label = btLabel,
+                                    icon = FeatureIconMapper.resolve(
+                                        state.featureIcon("call_bluetooth"),
+                                        if (state.isBluetoothActive) Icons.Rounded.BluetoothAudio else Icons.Rounded.Bluetooth
+                                    ),
+                                    active = state.isBluetoothActive,
+                                    maint = state.isFeatureMaint("call_bluetooth"),
+                                    testTag = "bluetooth_audio_button",
+                                    onClick = { triggerCallFeature("call_bluetooth", "Bluetooth Audio", onToggleBluetooth) }
+                                )
+                            )
+                        } else if (state.isFeatureEnabled("call_group")) {
+                            val grpTitle = state.featureTitle("call_group", "Group")
+                            add(
+                                CallActionSpec(
+                                    key = "call_group",
+                                    label = if (state.isGroupCallActive) "$grpTitle (${state.groupCallParticipants.size + 1})" else grpTitle,
+                                    icon = FeatureIconMapper.resolve(state.featureIcon("call_group"), Icons.Rounded.GroupAdd),
+                                    active = state.isGroupCallActive,
+                                    maint = state.isFeatureMaint("call_group"),
+                                    testTag = "group_call_button",
+                                    onClick = { triggerCallFeature("call_group", "Group Call", onOpenAddParticipant) }
+                                )
+                            )
+                        }
+                    }
+                }
+
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -368,7 +653,7 @@ fun InCallOverlay(
                     if (state.showInCallKeypad) {
                         InCallDtmfGrid(onSendDtmf = onSendDtmf)
                         Spacer(modifier = Modifier.height(16.dp))
-                    } else {
+                    } else if (callActions.isNotEmpty()) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(28.dp),
@@ -378,131 +663,161 @@ fun InCallOverlay(
                                 modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    PixelCallToolButton(
-                                        label = "Mute",
-                                        icon = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                        active = state.isMuted,
-                                        onClick = onToggleMute
-                                    )
-                                    PixelCallToolButton(
-                                        label = "Speaker",
-                                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                                        active = state.isSpeaker,
-                                        onClick = onToggleSpeaker
-                                    )
-                                    PixelCallToolButton(
-                                        label = if (mediaState.active && mediaState.localMode == "video") "Cam On" else "Video",
-                                        icon = if (mediaState.active && mediaState.localMode == "video") Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
-                                        active = mediaState.active && mediaState.localMode == "video",
-                                        modifier = Modifier.testTag("incall_video_button"),
-                                        onClick = onToggleVideoCall
-                                    )
-                                    PixelCallToolButton(
-                                        label = if (mediaState.active && mediaState.localMode == "screen") "Stop Share" else "Share",
-                                        icon = if (mediaState.active && mediaState.localMode == "screen") Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
-                                        active = mediaState.active && mediaState.localMode == "screen",
-                                        modifier = Modifier.testTag("incall_screen_share_button"),
-                                        onClick = onToggleScreenShare
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    PixelCallToolButton(
-                                        label = "Keypad",
-                                        icon = Icons.Rounded.Dialpad,
-                                        active = state.showInCallKeypad,
-                                        onClick = onToggleKeypad
-                                    )
-                                    PixelCallToolButton(
-                                        label = "Hold",
-                                        icon = Icons.Rounded.Pause,
-                                        active = state.isOnHold,
-                                        onClick = onToggleHold
-                                    )
-                                    PixelCallToolButton(
-                                        label = if (mediaState.active && mediaState.localMode == "video") "Flip Cam" else "Record",
-                                        icon = if (mediaState.active && mediaState.localMode == "video") Icons.Rounded.Cameraswitch else Icons.Rounded.FiberManualRecord,
-                                        active = if (mediaState.active && mediaState.localMode == "video") false else state.isRecordingActive,
-                                        onClick = if (mediaState.active && mediaState.localMode == "video") onSwitchCamera else onToggleRecording
-                                    )
-                                    val btLabel = when {
-                                        state.isBluetoothAvailable && state.bluetoothDeviceName.isNotBlank() ->
-                                            state.bluetoothDeviceName.take(7)
-                                        state.isBluetoothAvailable -> "BT"
-                                        else -> "Group"
+                                callActions.chunked(4).forEach { rowItems ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        rowItems.forEach { item ->
+                                            PixelCallToolButton(
+                                                label = if (item.maint) "Maint" else item.label,
+                                                icon = if (item.maint) Icons.Rounded.Engineering else item.icon,
+                                                active = item.active && !item.maint,
+                                                isMaintenance = item.maint,
+                                                modifier = Modifier.testTag(item.testTag),
+                                                onClick = item.onClick
+                                            )
+                                        }
                                     }
-                                    PixelCallToolButton(
-                                        label = if (state.isBluetoothAvailable) btLabel else if (state.isGroupCallActive) "Group (${state.groupCallParticipants.size + 1})" else "Group",
-                                        icon = if (state.isBluetoothAvailable) {
-                                            if (state.isBluetoothActive) Icons.Rounded.BluetoothAudio else Icons.Rounded.Bluetooth
-                                        } else {
-                                            Icons.Rounded.GroupAdd
-                                        },
-                                        active = if (state.isBluetoothAvailable) state.isBluetoothActive else state.isGroupCallActive,
-                                        modifier = Modifier.testTag(if (state.isBluetoothAvailable) "bluetooth_audio_button" else "group_call_button"),
-                                        onClick = if (state.isBluetoothAvailable) onToggleBluetooth else onOpenAddParticipant
-                                    )
                                 }
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
+                    }
+
+                    if (!state.showInCallKeypad) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (showLiveChat) CyanSip else Color.White.copy(alpha = 0.14f),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { showLiveChat = !showLiveChat }
-                                    .testTag("incall_live_chat_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            if (state.isFeatureEnabled("call_live_chat")) {
+                                val chatMaint = state.isFeatureMaint("call_live_chat")
+                                val chatTitle = state.featureTitle("call_live_chat", "Live Chat")
+                                Surface(
+                                    shape = CircleShape,
+                                    color = when {
+                                        chatMaint -> AmberSim2.copy(alpha = 0.25f)
+                                        showLiveChat -> CyanSip
+                                        else -> Color.White.copy(alpha = 0.14f)
+                                    },
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            triggerCallFeature("call_live_chat", "In-Call Chat") {
+                                                showLiveChat = !showLiveChat
+                                            }
+                                        }
+                                        .testTag("incall_live_chat_btn")
                                 ) {
-                                    Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = "Live Chat", tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Text(
-                                        text = if (inCallChatUnread > 0) "Live Chat ($inCallChatUnread)" else "Live Chat",
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            FeatureIconMapper.resolve(state.featureIcon("call_live_chat"), Icons.Rounded.ChatBubbleOutline),
+                                            contentDescription = chatTitle,
+                                            tint = if (chatMaint) AmberSim2Bright else Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = when {
+                                                chatMaint -> "$chatTitle (Maint)"
+                                                inCallChatUnread > 0 -> "$chatTitle ($inCallChatUnread)"
+                                                else -> chatTitle
+                                            },
+                                            color = if (chatMaint) AmberSim2Bright else Color.White,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
                                 }
                             }
-                            Surface(
-                                shape = CircleShape,
-                                color = if (state.lowDataMode) AmberSim2.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.14f),
-                                border = if (state.lowDataMode) BorderStroke(1.dp, AmberSim2Bright.copy(alpha = 0.7f)) else null,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onToggleLowDataMode)
-                                    .testTag("incall_low_data_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+
+                            if (state.isFeatureEnabled("call_low_data")) {
+                                val lowMaint = state.isFeatureMaint("call_low_data")
+                                val lowTitle = state.featureTitle("call_low_data", "Low-Data")
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (lowMaint || state.lowDataMode) AmberSim2.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.14f),
+                                    border = if (state.lowDataMode && !lowMaint) BorderStroke(1.dp, AmberSim2Bright.copy(alpha = 0.7f)) else null,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            triggerCallFeature("call_low_data", "Low-Data Mode", onToggleLowDataMode)
+                                        }
+                                        .testTag("incall_low_data_btn")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DataSaverOn,
-                                        contentDescription = "Low Data",
-                                        tint = if (state.lowDataMode) AmberSim2Bright else Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = if (state.lowDataMode) "Low-Data ON" else "Low-Data",
-                                        color = if (state.lowDataMode) AmberSim2Bright else Color.White,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = FeatureIconMapper.resolve(state.featureIcon("call_low_data"), Icons.Rounded.DataSaverOn),
+                                            contentDescription = lowTitle,
+                                            tint = if (lowMaint || state.lowDataMode) AmberSim2Bright else Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = when {
+                                                lowMaint -> "Maint"
+                                                state.lowDataMode -> "$lowTitle ON"
+                                                else -> lowTitle
+                                            },
+                                            color = if (lowMaint || state.lowDataMode) AmberSim2Bright else Color.White,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (state.isFeatureEnabled("call_noise_cancel")) {
+                                val ncMaint = state.isFeatureMaint("call_noise_cancel")
+                                val ncTitle = state.featureTitle("call_noise_cancel", "NC")
+                                Surface(
+                                    shape = CircleShape,
+                                    color = when {
+                                        ncMaint -> AmberSim2.copy(alpha = 0.26f)
+                                        state.noiseCancellationEnabled -> EmeraldCall.copy(alpha = 0.28f)
+                                        else -> Color.White.copy(alpha = 0.14f)
+                                    },
+                                    border = if (state.noiseCancellationEnabled && !ncMaint) BorderStroke(1.dp, EmeraldCallBright.copy(alpha = 0.65f)) else null,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            triggerCallFeature("call_noise_cancel", "Noise Cancellation", onToggleNoiseCancellation)
+                                        }
+                                        .testTag("incall_noise_cancel_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = FeatureIconMapper.resolve(state.featureIcon("call_noise_cancel"), Icons.Rounded.NoiseControlOff),
+                                            contentDescription = ncTitle,
+                                            tint = when {
+                                                ncMaint -> AmberSim2Bright
+                                                state.noiseCancellationEnabled -> EmeraldCallBright
+                                                else -> Color.White
+                                            },
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = when {
+                                                ncMaint -> "Maint"
+                                                state.noiseCancellationEnabled -> "$ncTitle ON"
+                                                else -> ncTitle
+                                            },
+                                            color = when {
+                                                ncMaint -> AmberSim2Bright
+                                                state.noiseCancellationEnabled -> EmeraldCallBright
+                                                else -> Color.White
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -613,6 +928,26 @@ fun InCallOverlay(
                 onClose = { showLiveChat = false }
             )
         }
+
+        maintDialog?.let { (mTitle, mMsg) ->
+            AlertDialog(
+                onDismissRequest = { maintDialog = null },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Engineering,
+                        contentDescription = null,
+                        tint = AmberSim2
+                    )
+                },
+                title = { Text(mTitle) },
+                text = { Text(mMsg) },
+                confirmButton = {
+                    Button(onClick = { maintDialog = null }) {
+                        Text("OK")
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -621,6 +956,7 @@ private fun PixelCallToolButton(
     label: String,
     icon: ImageVector,
     active: Boolean,
+    isMaintenance: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -631,13 +967,21 @@ private fun PixelCallToolButton(
                 .clip(CircleShape)
                 .clickable(onClick = onClick),
             shape = CircleShape,
-            color = if (active) Color(0xFFE3E3E3) else Color(0xFF282A2C)
+            color = when {
+                isMaintenance -> AmberSim2.copy(alpha = 0.25f)
+                active -> Color(0xFFE3E3E3)
+                else -> Color(0xFF282A2C)
+            }
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = if (active) Color(0xFF1F1F1F) else Color(0xFFE3E3E3),
+                    tint = when {
+                        isMaintenance -> AmberSim2Bright
+                        active -> Color(0xFF1F1F1F)
+                        else -> Color(0xFFE3E3E3)
+                    },
                     modifier = Modifier.size(25.dp)
                 )
             }
@@ -646,7 +990,13 @@ private fun PixelCallToolButton(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (active) Color.White else Color(0xFFC4C7C5)
+            color = when {
+                isMaintenance -> AmberSim2Bright
+                active -> Color.White
+                else -> Color(0xFFC4C7C5)
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

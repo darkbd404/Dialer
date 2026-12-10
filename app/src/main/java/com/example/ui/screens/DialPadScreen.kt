@@ -54,11 +54,13 @@ import kotlinx.coroutines.awaitCancellation
 import com.example.DialerUiState
 import com.example.IPDialFeatureStore
 import com.example.SimDisplayInfo
+import com.example.featureIcon
 import com.example.featureMaintenanceMessage
 import com.example.featureSubtitle
 import com.example.featureTitle
 import com.example.isFeatureEnabled
 import com.example.isFeatureMaint
+import com.example.ui.components.FeatureIconMapper
 import com.example.ui.theme.*
 import kotlin.math.absoluteValue
 
@@ -343,26 +345,57 @@ fun DialPadScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (state.dialedNumber.isEmpty()) {
+                        if (state.isFeatureEnabled("tag_calling")) {
+                            val tagMaint = state.isFeatureMaint("tag_calling")
+                            val tagLabel = if (state.myTagHandle.isNotBlank()) "@${state.myTagHandle}"
+                            else state.featureTitle("tag_calling", "@Tag Call")
+                            SmallActionPill(
+                                icon = FeatureIconMapper.resolve(state.featureIcon("tag_calling"), Icons.Rounded.AlternateEmail),
+                                label = if (tagMaint) "$tagLabel (Maint)" else tagLabel,
+                                modifier = Modifier.testTag("dialpad_tag_call_btn"),
+                                onClick = {
+                                    if (tagMaint) {
+                                        onShowStatusMessage(state.featureMaintenanceMessage("tag_calling", "@Tag Calling"))
+                                    } else {
+                                        onOpenTagHub(0)
+                                    }
+                                }
+                            )
+                        }
+                        if (state.isFeatureEnabled("qr_scanner")) {
+                            val qrMaint = state.isFeatureMaint("qr_scanner")
+                            val qrLabel = state.featureTitle("qr_scanner", "Scan QR")
+                            SmallActionPill(
+                                icon = FeatureIconMapper.resolve(state.featureIcon("qr_scanner"), Icons.Rounded.QrCodeScanner),
+                                label = if (qrMaint) "$qrLabel (Maint)" else qrLabel,
+                                modifier = Modifier.testTag("dialpad_scan_qr_btn"),
+                                onClick = {
+                                    if (qrMaint) {
+                                        onShowStatusMessage(state.featureMaintenanceMessage("qr_scanner", "QR Scanner"))
+                                    } else {
+                                        onOpenQrScanner()
+                                    }
+                                }
+                            )
+                        }
+                        if (state.isFeatureEnabled("voice_rooms")) {
+                            val roomMaint = state.isFeatureMaint("voice_rooms")
+                            val roomLabel = state.featureTitle("voice_rooms", "Secret Room")
+                            SmallActionPill(
+                                icon = FeatureIconMapper.resolve(state.featureIcon("voice_rooms"), Icons.Rounded.LocalFireDepartment),
+                                label = if (roomMaint) "$roomLabel (Maint)" else roomLabel,
+                                modifier = Modifier.testTag("dialpad_secret_room_btn"),
+                                onClick = {
+                                    if (roomMaint) {
+                                        onShowStatusMessage(state.featureMaintenanceMessage("voice_rooms", "Secret Voice Rooms"))
+                                    } else {
+                                        onOpenTagHub(2)
+                                    }
+                                }
+                            )
+                        }
                         SmallActionPill(
-                            icon = Icons.Rounded.AlternateEmail,
-                            label = if (state.myTagHandle.isNotBlank()) "@${state.myTagHandle}" else "@Tag Call",
-                            modifier = Modifier.testTag("dialpad_tag_call_btn"),
-                            onClick = { onOpenTagHub(0) }
-                        )
-                        SmallActionPill(
-                            icon = Icons.Rounded.QrCodeScanner,
-                            label = "Scan QR",
-                            modifier = Modifier.testTag("dialpad_scan_qr_btn"),
-                            onClick = onOpenQrScanner
-                        )
-                        SmallActionPill(
-                            icon = Icons.Rounded.LocalFireDepartment,
-                            label = "Secret Room",
-                            modifier = Modifier.testTag("dialpad_secret_room_btn"),
-                            onClick = { onOpenTagHub(2) }
-                        )
-                        SmallActionPill(
-                            icon = Icons.Rounded.ContentPaste,
+                            icon = FeatureIconMapper.resolve(state.featureIcon("dialpad_quick_actions"), Icons.Rounded.ContentPaste),
                             label = "Paste",
                             onClick = {
                                 if (quickActionsMaint) {
@@ -383,27 +416,55 @@ fun DialPadScreen(
                                 }
                             }
                         )
-                        if (state.callTariffs.isNotEmpty()) {
+                        if (state.callTariffs.isNotEmpty() && state.isFeatureEnabled("call_tariffs")) {
+                            val tariffMaint = state.isFeatureMaint("call_tariffs")
+                            val tariffLabel = state.featureTitle("call_tariffs", "Call Rates")
                             SmallActionPill(
-                                icon = Icons.Rounded.PriceChange,
-                                label = "Call Rates",
+                                icon = FeatureIconMapper.resolve(state.featureIcon("call_tariffs"), Icons.Rounded.PriceChange),
+                                label = if (tariffMaint) "$tariffLabel (Maint)" else tariffLabel,
                                 modifier = Modifier.testTag("dialpad_rates_button"),
-                                onClick = { onOpenCallTariffs("") }
+                                onClick = {
+                                    if (tariffMaint) {
+                                        onShowStatusMessage(state.featureMaintenanceMessage("call_tariffs", "Call Tariffs"))
+                                    } else {
+                                        onOpenCallTariffs("")
+                                    }
+                                }
                             )
                         }
                     } else {
-                        SmallActionPill(
-                            icon = Icons.Rounded.Videocam,
-                            label = "Video Call",
-                            modifier = Modifier.testTag("dialpad_video_call_btn"),
-                            onClick = { onStartVideoCall(state.dialedNumber) }
-                        )
-                        SmallActionPill(
-                            icon = Icons.Rounded.ScreenShare,
-                            label = "Share Screen",
-                            modifier = Modifier.testTag("dialpad_screen_share_btn"),
-                            onClick = { onStartScreenShare(state.dialedNumber) }
-                        )
+                        if (state.isFeatureEnabled("sip_video_call")) {
+                            val vidMaint = state.isFeatureMaint("sip_video_call")
+                            val vidLabel = state.featureTitle("sip_video_call", "Video Call")
+                            SmallActionPill(
+                                icon = FeatureIconMapper.resolve(state.featureIcon("sip_video_call"), Icons.Rounded.Videocam),
+                                label = if (vidMaint) "$vidLabel (Maint)" else vidLabel,
+                                modifier = Modifier.testTag("dialpad_video_call_btn"),
+                                onClick = {
+                                    if (vidMaint) {
+                                        onShowStatusMessage(state.featureMaintenanceMessage("sip_video_call", "SIP Video Call"))
+                                    } else {
+                                        onStartVideoCall(state.dialedNumber)
+                                    }
+                                }
+                            )
+                        }
+                        if (state.isFeatureEnabled("screen_share")) {
+                            val scrMaint = state.isFeatureMaint("screen_share")
+                            val scrLabel = state.featureTitle("screen_share", "Share Screen")
+                            SmallActionPill(
+                                icon = FeatureIconMapper.resolve(state.featureIcon("screen_share"), Icons.Rounded.ScreenShare),
+                                label = if (scrMaint) "$scrLabel (Maint)" else scrLabel,
+                                modifier = Modifier.testTag("dialpad_screen_share_btn"),
+                                onClick = {
+                                    if (scrMaint) {
+                                        onShowStatusMessage(state.featureMaintenanceMessage("screen_share", "Screen Sharing"))
+                                    } else {
+                                        onStartScreenShare(state.dialedNumber)
+                                    }
+                                }
+                            )
+                        }
                         SmallActionPill(
                             icon = Icons.Rounded.PersonAddAlt1,
                             label = "Create contact",
@@ -438,12 +499,19 @@ fun DialPadScreen(
                                 }
                             }
                         )
-                        if (state.callTariffs.isNotEmpty() && matchedTariff == null) {
+                        if (state.callTariffs.isNotEmpty() && matchedTariff == null && state.isFeatureEnabled("call_tariffs")) {
+                            val tariffMaint = state.isFeatureMaint("call_tariffs")
                             SmallActionPill(
-                                icon = Icons.Rounded.PriceChange,
-                                label = "Rates",
+                                icon = FeatureIconMapper.resolve(state.featureIcon("call_tariffs"), Icons.Rounded.PriceChange),
+                                label = if (tariffMaint) "Rates (Maint)" else state.featureTitle("call_tariffs", "Rates"),
                                 modifier = Modifier.testTag("dialpad_rates_button"),
-                                onClick = { onOpenCallTariffs(state.dialedNumber) }
+                                onClick = {
+                                    if (tariffMaint) {
+                                        onShowStatusMessage(state.featureMaintenanceMessage("call_tariffs", "Call Tariffs"))
+                                    } else {
+                                        onOpenCallTariffs(state.dialedNumber)
+                                    }
+                                }
                             )
                         }
                     }

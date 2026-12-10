@@ -83,7 +83,7 @@ if (wants_json_response()) {
         'sip_api_has_key' => $sipApiAppKey !== '',
         'sip_api_app_key' => $sipApiAppKey,
         'sip_recharge_url_template' => $sipRechargeUrlTemplate,
-        'panel_version' => '4.1',
+        'panel_version' => '4.2',
         'domain' => 'salam864.shop',
         'updated_at' => time(),
     ]);

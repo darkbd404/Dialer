@@ -513,7 +513,16 @@ public final class IPDialToolsStore {
         return c == null ? "" : p(c).getString("last_notified_update_tag", "").trim();
     }
 
-    // ---------------- v4.1 API Mode, Notice Images, Balance History, Tariffs & Updater ----------------
+    public static void setLastNotifiedUpdateSeq(Context c, int seq) {
+        if (c == null) return;
+        p(c).edit().putInt("last_notified_update_seq", Math.max(0, seq)).apply();
+    }
+
+    public static int getLastNotifiedUpdateSeq(Context c) {
+        return c == null ? 0 : Math.max(0, p(c).getInt("last_notified_update_seq", 0));
+    }
+
+    // ---------------- v4.2 API Mode, Notice Images, Balance History, Tariffs & Updater ----------------
 
     public static void setRemoteSipApiAccessMode(Context c, String mode) {
         if (c == null) return;

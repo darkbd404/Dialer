@@ -381,6 +381,7 @@ public final class IPDialRemoteConfigManager {
         public final String downloadUrl;
         public final long untilTimestamp;
         public final String imageUrl;
+        public final int updateSeq;
 
         public UpdateConfig(
                 boolean updateAvailable,
@@ -391,7 +392,7 @@ public final class IPDialRemoteConfigManager {
                 String message,
                 String downloadUrl
         ) {
-            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, 0L, "");
+            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, 0L, "", 0);
         }
 
         public UpdateConfig(
@@ -404,7 +405,7 @@ public final class IPDialRemoteConfigManager {
                 String downloadUrl,
                 long untilTimestamp
         ) {
-            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, untilTimestamp, "");
+            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, untilTimestamp, "", 0);
         }
 
         public UpdateConfig(
@@ -418,6 +419,21 @@ public final class IPDialRemoteConfigManager {
                 long untilTimestamp,
                 String imageUrl
         ) {
+            this(updateAvailable, forceUpdate, latestVersionCode, latestVersionName, title, message, downloadUrl, untilTimestamp, imageUrl, 0);
+        }
+
+        public UpdateConfig(
+                boolean updateAvailable,
+                boolean forceUpdate,
+                int latestVersionCode,
+                String latestVersionName,
+                String title,
+                String message,
+                String downloadUrl,
+                long untilTimestamp,
+                String imageUrl,
+                int updateSeq
+        ) {
             this.updateAvailable = updateAvailable;
             this.forceUpdate = forceUpdate;
             this.latestVersionCode = latestVersionCode;
@@ -427,6 +443,7 @@ public final class IPDialRemoteConfigManager {
             this.downloadUrl = downloadUrl == null ? "" : downloadUrl.trim();
             this.untilTimestamp = Math.max(0L, untilTimestamp);
             this.imageUrl = imageUrl == null ? "" : imageUrl.trim();
+            this.updateSeq = Math.max(0, updateSeq);
         }
     }
 
@@ -1825,6 +1842,7 @@ public final class IPDialRemoteConfigManager {
                 );
                 long untilTs = readLong(json, 0L, "until_ts", "release_ts", "countdown_ts");
                 String imageUrl = sanitizeHttpUrl(readFirstString(json, "", "image_url", "banner_url", "image"));
+                int updateSeq = readInt(json, 0, "update_seq", "push_seq", "seq");
 
                 boolean versionIsNewer = false;
                 if (latestCode > 0 && currentVersionCode > 0) {
@@ -1854,7 +1872,7 @@ public final class IPDialRemoteConfigManager {
                     available = explicitFlag == null || explicitFlag;
                 }
 
-                return new UpdateConfig(available, force, latestCode, latestName, title, message, downloadUrl, untilTs, imageUrl);
+                return new UpdateConfig(available, force, latestCode, latestName, title, message, downloadUrl, untilTs, imageUrl, updateSeq);
             } catch (Exception e) {
                 Log.w(TAG, "Update JSON parse failed", e);
                 return new UpdateConfig(false, false, 0, "", "", "", "");
@@ -1980,16 +1998,24 @@ public final class IPDialRemoteConfigManager {
                 String remoteName = resp.optString("update_version_name", "").trim();
                 String dlUrl = sanitizeHttpUrl(resp.optString("update_download_url", ""));
                 String updImg = sanitizeHttpUrl(resp.optString("update_image_url", ""));
+                int remoteSeq = resp.optInt("update_seq", 0);
+                boolean forceUpd = readFlag(resp, false, "update_force", "force_update");
                 int localCode = getInstalledVersionCode(context);
-                if (!dlUrl.isEmpty() && remoteCode > localCode) {
-                    String tag = remoteCode + "|" + remoteName + "|" + dlUrl + "|" + updImg;
-                    if (!tag.equals(IPDialToolsStore.getLastNotifiedUpdateTag(context))) {
+                int lastSeq = IPDialToolsStore.getLastNotifiedUpdateSeq(context);
+                if (!dlUrl.isEmpty() && (remoteCode > localCode || forceUpd || (remoteSeq > 0 && remoteSeq > lastSeq))) {
+                    String updTitle = resp.optString("update_title", "New Update Available");
+                    String updMsg = resp.optString("update_message", "Tap to update in-app without losing SIP accounts.");
+                    String tag = remoteSeq + "|" + remoteCode + "|" + remoteName + "|" + updTitle + "|" + updMsg;
+                    if (!tag.equals(IPDialToolsStore.getLastNotifiedUpdateTag(context)) || (remoteSeq > 0 && remoteSeq > lastSeq)) {
                         IPDialToolsStore.setLastNotifiedUpdateTag(context, tag);
+                        if (remoteSeq > 0) {
+                            IPDialToolsStore.setLastNotifiedUpdateSeq(context, remoteSeq);
+                        }
                         IPDialCallNotificationManager.showAppUpdateNotification(
                                 context,
                                 remoteName,
-                                resp.optString("update_title", "New Update Available"),
-                                resp.optString("update_message", "Tap to update in-app without losing SIP accounts."),
+                                updTitle,
+                                updMsg,
                                 updImg
                         );
                     }

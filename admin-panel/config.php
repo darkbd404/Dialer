@@ -361,10 +361,11 @@ function init_schema(PDO $pdo): void
         'maintenance_until_ts' => '0',
         'update_enabled' => '0',
         'update_force' => '0',
-        'update_version_code' => '5',
-        'update_version_name' => '4.1',
-        'update_title' => 'New Update Available',
-        'update_message' => 'A new version of Salam Caller is ready. Tap Update Now to download in-app without losing your SIP accounts.',
+        'update_version_code' => '6',
+        'update_version_name' => '4.2',
+        'update_push_seq' => '1',
+        'update_title' => 'Salam Caller v4.2 Ready',
+        'update_message' => 'Salam Caller v4.2 is ready with crisp HD voice, live call balance sync & enhanced controls. Tap Update Now without losing your SIP accounts.',
         'update_download_url' => '',
         'update_image_url' => '',
         'update_until_ts' => '0',
@@ -517,6 +518,8 @@ function feature_control_catalog(): array
         'balance_show' => ['label' => 'API to Balance Show', 'category' => 'sip_tools', 'icon' => 'wallet', 'color' => 'var(--emerald)'],
         'balance_recharge' => ['label' => 'Balance Recharge', 'category' => 'sip_tools', 'icon' => 'card', 'color' => 'var(--amber)'],
         'balance_transfer' => ['label' => 'SIP Balance Transfer', 'category' => 'sip_tools', 'icon' => 'send', 'color' => 'var(--cobalt)'],
+        'tx_history' => ['label' => 'Transfer & Recharge History', 'category' => 'sip_tools', 'icon' => 'clock', 'color' => 'var(--emerald)'],
+        'call_tariffs' => ['label' => 'Call Tariff / Rates Sheet', 'category' => 'sip_tools', 'icon' => 'card', 'color' => 'var(--blue)'],
         'account_statement' => ['label' => 'Account Statement', 'category' => 'sip_tools', 'icon' => 'list', 'color' => 'var(--blue)'],
         'blacklist' => ['label' => 'Blacklist', 'category' => 'sip_tools', 'icon' => 'shield', 'color' => 'var(--crimson)'],
         'call_forwarding' => ['label' => 'Call Forwarding', 'category' => 'sip_tools', 'icon' => 'forward', 'color' => 'var(--indigo)'],
@@ -528,6 +531,7 @@ function feature_control_catalog(): array
         'battery_saver' => ['label' => 'Allow Running Without Battery Saver', 'category' => 'system', 'icon' => 'power', 'color' => 'var(--amber)'],
         'background_sip' => ['label' => 'Run SIP in Background', 'category' => 'system', 'icon' => 'wifi', 'color' => 'var(--cyan)'],
         'dialpad_tones' => ['label' => 'Dialpad Tones', 'category' => 'system', 'icon' => 'activity', 'color' => 'var(--indigo)'],
+        'sound_settings' => ['label' => 'Notification & Ringtone Sounds', 'category' => 'system', 'icon' => 'bell', 'color' => 'var(--amber)'],
         'auto_recording' => ['label' => 'Auto-Record All Calls', 'category' => 'system', 'icon' => 'activity', 'color' => 'var(--crimson)'],
         'recordings_vault' => ['label' => 'Recordings Vault', 'category' => 'system', 'icon' => 'lock', 'color' => 'var(--amber)'],
         'app_version' => ['label' => 'App Version & Updates', 'category' => 'system', 'icon' => 'download', 'color' => 'var(--emerald)'],
@@ -536,17 +540,32 @@ function feature_control_catalog(): array
         'install_guide' => ['label' => 'Safe Install Guide', 'category' => 'system', 'icon' => 'shield', 'color' => 'var(--emerald)'],
         'theme_appearance' => ['label' => 'Theme & Appearance', 'category' => 'system', 'icon' => 'grid', 'color' => 'var(--indigo)'],
         'app_permissions' => ['label' => 'App Permissions', 'category' => 'system', 'icon' => 'lock', 'color' => 'var(--blue)'],
-        'sound_ringtones' => ['label' => 'Notification & Ringtone Sounds', 'category' => 'system', 'icon' => 'bell', 'color' => 'var(--amber)'],
         'sip_group_call' => ['label' => 'SIP 3-Way Group Call', 'category' => 'sip_tools', 'icon' => 'phone', 'color' => 'var(--emerald)'],
-        'sip_video_call' => ['label' => 'SIP-to-SIP Video Call', 'category' => 'sip_tools', 'icon' => 'activity', 'color' => 'var(--blue)'],
-        'screen_share' => ['label' => 'Live Screen Share (App-to-App)', 'category' => 'sip_tools', 'icon' => 'grid', 'color' => 'var(--indigo)'],
+        'sip_video_call' => ['label' => 'SIP-to-SIP Video Call', 'category' => 'sip_tools', 'icon' => 'video', 'color' => 'var(--blue)'],
+        'screen_share' => ['label' => 'Live Screen Share (App-to-App)', 'category' => 'sip_tools', 'icon' => 'screen', 'color' => 'var(--indigo)'],
         'tag_calling' => ['label' => '@Tag Private Calling & QR', 'category' => 'sip_tools', 'icon' => 'shield', 'color' => 'var(--cyan)'],
+        'qr_scanner' => ['label' => 'Dialpad QR Code Scanner', 'category' => 'screens', 'icon' => 'qr', 'color' => 'var(--cyan)'],
         'offline_lan_call' => ['label' => 'Offline Nearby Wi-Fi / Hotspot Call', 'category' => 'sip_tools', 'icon' => 'wifi', 'color' => 'var(--emerald)'],
         'voice_rooms' => ['label' => 'Group & Burnable Secret Rooms', 'category' => 'sip_tools', 'icon' => 'lock', 'color' => 'var(--amber)'],
         'voice_notes' => ['label' => 'Voice Messages & Notes', 'category' => 'sip_tools', 'icon' => 'message', 'color' => 'var(--cobalt)'],
         'privacy_decoy_lock' => ['label' => 'Privacy & Calculator Decoy Lock', 'category' => 'system', 'icon' => 'lock', 'color' => 'var(--crimson)'],
         'hd_voice_settings' => ['label' => 'HD Voice & Noise Cancellation', 'category' => 'system', 'icon' => 'sliders', 'color' => 'var(--emerald)'],
         'outbound_proxy' => ['label' => 'SIP Outbound Proxy & IPv6 SDP', 'category' => 'system', 'icon' => 'globe', 'color' => 'var(--blue)'],
+
+        // 5. Active Call Screen Controls (InCallOverlay)
+        'call_mute' => ['label' => 'Call Screen: Mute Mic', 'category' => 'call_screen', 'icon' => 'mic', 'color' => 'var(--blue)'],
+        'call_speaker' => ['label' => 'Call Screen: Speakerphone', 'category' => 'call_screen', 'icon' => 'speaker', 'color' => 'var(--emerald)'],
+        'call_video' => ['label' => 'Call Screen: Video Call Button', 'category' => 'call_screen', 'icon' => 'video', 'color' => 'var(--indigo)'],
+        'call_screen_share' => ['label' => 'Call Screen: Share Screen Button', 'category' => 'call_screen', 'icon' => 'screen', 'color' => 'var(--cyan)'],
+        'call_keypad' => ['label' => 'Call Screen: DTMF Keypad', 'category' => 'call_screen', 'icon' => 'dialpad', 'color' => 'var(--blue)'],
+        'call_hold' => ['label' => 'Call Screen: Hold / Resume', 'category' => 'call_screen', 'icon' => 'pause', 'color' => 'var(--amber)'],
+        'call_record' => ['label' => 'Call Screen: Call Record / Flip Cam', 'category' => 'call_screen', 'icon' => 'activity', 'color' => 'var(--crimson)'],
+        'call_group' => ['label' => 'Call Screen: 3-Way Group Call', 'category' => 'call_screen', 'icon' => 'contacts', 'color' => 'var(--emerald)'],
+        'call_bluetooth' => ['label' => 'Call Screen: Bluetooth Audio', 'category' => 'call_screen', 'icon' => 'wifi', 'color' => 'var(--cobalt)'],
+        'call_live_chat' => ['label' => 'Call Screen: Live In-Call Chat', 'category' => 'call_screen', 'icon' => 'message', 'color' => 'var(--cyan)'],
+        'call_low_data' => ['label' => 'Call Screen: Low-Data Saver', 'category' => 'call_screen', 'icon' => 'power', 'color' => 'var(--amber)'],
+        'call_noise_cancel' => ['label' => 'Call Screen: Noise Cancel Badge', 'category' => 'call_screen', 'icon' => 'sparkles', 'color' => 'var(--emerald)'],
+        'call_quality_hud' => ['label' => 'Call Screen: Live Network HUD', 'category' => 'call_screen', 'icon' => 'activity', 'color' => 'var(--blue)'],
     ];
 }
 
@@ -558,6 +577,8 @@ function default_feature_controls(): array
             'label' => (string)$meta['label'],
             'enabled' => true,
             'maintenance' => false,
+            'deleted' => false,
+            'icon' => (string)($meta['icon'] ?? 'grid'),
             'title' => '',
             'subtitle' => '',
             'maintenance_msg' => '',
@@ -732,13 +753,25 @@ function get_feature_controls(PDO $pdo): array
     if (!is_array($decoded)) {
         $decoded = [];
     }
+    // Preserve legacy sound_ringtones key into sound_settings if needed
+    if (!isset($decoded['sound_settings']) && isset($decoded['sound_ringtones']) && is_array($decoded['sound_ringtones'])) {
+        $decoded['sound_settings'] = $decoded['sound_ringtones'];
+    }
     $result = [];
     foreach ($defaults as $key => $def) {
         $cur = is_array($decoded[$key] ?? null) ? $decoded[$key] : [];
+        $deleted = array_key_exists('deleted', $cur) ? (bool)$cur['deleted'] : false;
+        $enabled = array_key_exists('enabled', $cur) ? (bool)$cur['enabled'] : true;
+        $icon = preg_replace('/[^a-z0-9_-]/', '', strtolower(trim((string)($cur['icon'] ?? ''))));
+        if ($icon === '') {
+            $icon = (string)($def['icon'] ?? 'grid');
+        }
         $result[$key] = [
             'label' => (string)$def['label'],
-            'enabled' => array_key_exists('enabled', $cur) ? (bool)$cur['enabled'] : true,
+            'enabled' => $enabled && !$deleted,
             'maintenance' => array_key_exists('maintenance', $cur) ? (bool)$cur['maintenance'] : false,
+            'deleted' => $deleted,
+            'icon' => $icon,
             'title' => trim((string)($cur['title'] ?? '')),
             'subtitle' => trim((string)($cur['subtitle'] ?? '')),
             'maintenance_msg' => trim((string)($cur['maintenance_msg'] ?? '')),

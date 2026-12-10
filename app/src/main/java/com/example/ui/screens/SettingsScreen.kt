@@ -48,6 +48,7 @@ import com.example.RemoteFeatureControl
 import com.example.SimDisplayInfo
 import com.example.SipAccountEntry
 import com.example.formatTimestampShort
+import com.example.ui.components.FeatureIconMapper
 import com.example.ui.theme.*
 
 private data class ToolTileSpec(
@@ -159,8 +160,13 @@ fun SettingsScreen(
     }
 
     fun featureCtrl(key: String): RemoteFeatureControl? = state.featureControls[key]
-    fun isFeatureEnabled(key: String): Boolean = featureCtrl(key)?.enabled ?: true
+    fun isFeatureEnabled(key: String): Boolean {
+        val c = featureCtrl(key)
+        return !(c?.deleted ?: false) && (c?.enabled ?: true)
+    }
     fun isFeatureMaint(key: String): Boolean = featureCtrl(key)?.maintenance ?: false
+    fun resolveIcon(key: String, fallback: ImageVector): ImageVector =
+        FeatureIconMapper.resolve(featureCtrl(key)?.iconName, fallback)
     fun resolveTitle(key: String, fallback: String): String =
         featureCtrl(key)?.customTitle?.ifBlank { fallback } ?: fallback
     fun resolveSubtitle(key: String, fallback: String): String =
@@ -255,7 +261,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 SquircleBadge(
-                                    icon = Icons.Rounded.Public,
+                                    icon = resolveIcon("sip_accounts", Icons.Rounded.Public),
                                     color = when {
                                         sipMaint -> AmberSim2
                                         !state.networkOnline -> CrimsonAlert
@@ -351,7 +357,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 SquircleBadge(
-                                    Icons.Rounded.CloudUpload,
+                                    resolveIcon("google_drive", Icons.Rounded.CloudUpload),
                                     if (driveMaint) AmberSim2 else GoogleBlue
                                 )
                                 if (!driveMaint && driveReady) {
@@ -464,7 +470,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SquircleBadge(
-                        icon = Icons.Rounded.CurrencyExchange,
+                        icon = resolveIcon("balance_transfer", Icons.Rounded.CurrencyExchange),
                         color = if (transferMaint) AmberSim2 else EmeraldCall
                     )
                     Spacer(modifier = Modifier.width(12.dp))
@@ -519,7 +525,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SquircleBadge(
-                        icon = Icons.Rounded.SupportAgent,
+                        icon = resolveIcon("live_chat_admin", Icons.Rounded.SupportAgent),
                         color = if (chatMaint) AmberSim2 else GoogleBlue
                     )
                     Spacer(modifier = Modifier.width(12.dp))
@@ -680,7 +686,7 @@ fun SettingsScreen(
                             val maint = isFeatureMaint(spec.key)
                             val title = resolveTitle(spec.key, spec.defaultTitle)
                             SettingsGridTile(
-                                icon = spec.icon,
+                                icon = resolveIcon(spec.key, spec.icon),
                                 badgeColor = if (maint) AmberSim2 else spec.badgeColor,
                                 title = title,
                                 subtitle = resolveSubtitle(spec.key, spec.defaultSubtitle),
@@ -772,7 +778,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("sim_slot_names")
                     SettingsGridTile(
-                        icon = Icons.Rounded.SimCard,
+                        icon = resolveIcon("sim_slot_names", Icons.Rounded.SimCard),
                         badgeColor = if (maint) AmberSim2 else CobaltPrimary,
                         title = resolveTitle("sim_slot_names", "SIM Slot Names"),
                         subtitle = resolveSubtitle("sim_slot_names", "${sim1.displayTitle} • ${sim2.displayTitle}"),
@@ -787,7 +793,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("default_channel")
                     SettingsGridTile(
-                        icon = Icons.Rounded.SwapCalls,
+                        icon = resolveIcon("default_channel", Icons.Rounded.SwapCalls),
                         badgeColor = if (maint) AmberSim2 else CyanSip,
                         title = resolveTitle("default_channel", "Default Channel"),
                         subtitle = resolveSubtitle("default_channel", defaultChannelLabel),
@@ -802,7 +808,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("default_dialer")
                     SettingsGridTile(
-                        icon = Icons.Rounded.PhoneAndroid,
+                        icon = resolveIcon("default_dialer", Icons.Rounded.PhoneAndroid),
                         badgeColor = if (maint) AmberSim2 else IndigoAccent,
                         title = resolveTitle("default_dialer", "Default Dialer"),
                         subtitle = resolveSubtitle("default_dialer", if (state.isDefaultDialer) "Active Phone App" else "Set as default dialer"),
@@ -817,7 +823,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("battery_saver")
                     SettingsGridTile(
-                        icon = Icons.Rounded.BatteryChargingFull,
+                        icon = resolveIcon("battery_saver", Icons.Rounded.BatteryChargingFull),
                         badgeColor = AmberSim2,
                         title = resolveTitle("battery_saver", "Battery Saver"),
                         subtitle = resolveSubtitle("battery_saver", if (state.isIgnoringBatteryOpt) "Unrestricted SIP" else "Allow background run"),
@@ -832,7 +838,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("background_sip")
                     SettingsSwitchGridTile(
-                        icon = Icons.Rounded.Sync,
+                        icon = resolveIcon("background_sip", Icons.Rounded.Sync),
                         badgeColor = if (maint) AmberSim2 else CyanSip,
                         title = resolveTitle("background_sip", "Background SIP"),
                         subtitle = resolveSubtitle("background_sip", "Incoming SIP alerts"),
@@ -851,7 +857,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("dialpad_tones")
                     SettingsSwitchGridTile(
-                        icon = Icons.Rounded.Dialpad,
+                        icon = resolveIcon("dialpad_tones", Icons.Rounded.Dialpad),
                         badgeColor = if (maint) AmberSim2 else IndigoAccent,
                         title = resolveTitle("dialpad_tones", "Dialpad Tones"),
                         subtitle = resolveSubtitle("dialpad_tones", "Keypad DTMF sound"),
@@ -875,7 +881,7 @@ fun SettingsScreen(
                     val activeRing = state.selectedRingtone.title.ifBlank { "Default" }
                     val activeNotif = state.selectedNotification.title.ifBlank { "Default" }
                     SettingsGridTile(
-                        icon = Icons.Rounded.NotificationsActive,
+                        icon = resolveIcon("sound_settings", Icons.Rounded.NotificationsActive),
                         badgeColor = if (isMaint) AmberSim2 else if (isLocked) CobaltPrimary else EmeraldCall,
                         title = resolveTitle("sound_settings", "Ringtones & Sounds"),
                         subtitle = resolveSubtitle("sound_settings", "$activeRing • $activeNotif"),
@@ -922,7 +928,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("auto_recording")
                     SettingsSwitchGridTile(
-                        icon = Icons.Rounded.FiberManualRecord,
+                        icon = resolveIcon("auto_recording", Icons.Rounded.FiberManualRecord),
                         badgeColor = if (maint) AmberSim2 else CrimsonAlert,
                         title = resolveTitle("auto_recording", "Auto Recording"),
                         subtitle = resolveSubtitle("auto_recording", "Save call voice"),
@@ -941,7 +947,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("recordings_vault")
                     SettingsGridTile(
-                        icon = Icons.Rounded.GraphicEq,
+                        icon = resolveIcon("recordings_vault", Icons.Rounded.GraphicEq),
                         badgeColor = if (maint) AmberSim2 else EmeraldCall,
                         title = resolveTitle("recordings_vault", "Recordings Vault"),
                         subtitle = resolveSubtitle("recordings_vault", "Play, Share & Drive"),
@@ -956,7 +962,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("tag_calling")
                     SettingsGridTile(
-                        icon = Icons.Rounded.AlternateEmail,
+                        icon = resolveIcon("tag_calling", Icons.Rounded.AlternateEmail),
                         badgeColor = if (maint) AmberSim2 else CyanSip,
                         title = resolveTitle("tag_calling", "@Tag & Secret Rooms"),
                         subtitle = resolveSubtitle("tag_calling", "No-number QR call & rooms"),
@@ -981,7 +987,7 @@ fun SettingsScreen(
                         else -> "Off"
                     }
                     SettingsGridTile(
-                        icon = Icons.Rounded.Shield,
+                        icon = resolveIcon("privacy_decoy_lock", Icons.Rounded.Shield),
                         badgeColor = if (maint) AmberSim2 else if (state.privacyLockEnabled) EmeraldCall else IndigoAccent,
                         title = resolveTitle("privacy_decoy_lock", "Privacy & Decoy Lock"),
                         subtitle = resolveSubtitle("privacy_decoy_lock", "App lock, calculator & block"),
@@ -1005,7 +1011,7 @@ fun SettingsScreen(
                     }
                     val ncLabel = if (state.noiseCancellationEnabled) "NC ON • Anti-jitter & PLC" else "NC OFF • Anti-jitter & PLC"
                     SettingsGridTile(
-                        icon = Icons.Rounded.SurroundSound,
+                        icon = resolveIcon("hd_voice_settings", Icons.Rounded.SurroundSound),
                         badgeColor = if (maint || state.voiceQualityMode == com.example.SipHdAudioEngine.MODE_LOW_DATA) AmberSim2 else EmeraldCall,
                         title = resolveTitle("hd_voice_settings", "HD Voice & Noise Cancel"),
                         subtitle = resolveSubtitle("hd_voice_settings", ncLabel),
@@ -1033,7 +1039,7 @@ fun SettingsScreen(
                         else -> "SIP routing & IPv6 SDP"
                     }
                     SettingsGridTile(
-                        icon = Icons.Rounded.AltRoute,
+                        icon = resolveIcon("outbound_proxy", Icons.Rounded.AltRoute),
                         badgeColor = if (maint) AmberSim2 else if (hasProxy || state.sipUseIpv6Sdp) GoogleBlue else CyanSip,
                         title = resolveTitle("outbound_proxy", "Outbound Proxy & IPv6"),
                         subtitle = resolveSubtitle("outbound_proxy", proxySub),
@@ -1054,7 +1060,7 @@ fun SettingsScreen(
                         "Version ${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})"
                     }
                     SettingsGridTile(
-                        icon = Icons.Rounded.SystemUpdate,
+                        icon = resolveIcon("app_version", Icons.Rounded.SystemUpdate),
                         badgeColor = if (maint) AmberSim2 else if (state.updateAvailable) EmeraldCall else GoogleBlue,
                         title = resolveTitle("app_version", defaultTitle),
                         subtitle = resolveSubtitle("app_version", defaultSub),
@@ -1078,7 +1084,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("call_summary")
                     SettingsGridTile(
-                        icon = Icons.Rounded.Analytics,
+                        icon = resolveIcon("call_summary", Icons.Rounded.Analytics),
                         badgeColor = if (maint) AmberSim2 else CobaltPrimary,
                         title = resolveTitle("call_summary", "Call Summary"),
                         subtitle = resolveSubtitle(
@@ -1096,7 +1102,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("voip_diagnostics")
                     SettingsGridTile(
-                        icon = Icons.Rounded.NetworkCheck,
+                        icon = resolveIcon("voip_diagnostics", Icons.Rounded.NetworkCheck),
                         badgeColor = if (maint) AmberSim2 else CyanSip,
                         title = resolveTitle("voip_diagnostics", "VoIP Diagnostics"),
                         subtitle = resolveSubtitle("voip_diagnostics", "Test SIP connection & ping"),
@@ -1115,7 +1121,7 @@ fun SettingsScreen(
                 add { mod ->
                     val maint = isFeatureMaint("install_guide")
                     SettingsGridTile(
-                        icon = Icons.Rounded.Security,
+                        icon = resolveIcon("install_guide", Icons.Rounded.Security),
                         badgeColor = if (maint) AmberSim2 else EmeraldCall,
                         title = resolveTitle("install_guide", "Safe Install Guide"),
                         subtitle = resolveSubtitle("install_guide", "Bypass Play Protect warning"),

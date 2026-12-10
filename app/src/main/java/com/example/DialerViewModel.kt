@@ -146,7 +146,9 @@ data class RemoteFeatureControl(
     val maintenance: Boolean = false,
     val customTitle: String = "",
     val customSubtitle: String = "",
-    val maintenanceMessage: String = ""
+    val maintenanceMessage: String = "",
+    val iconName: String = "",
+    val deleted: Boolean = false
 )
 
 data class DynamicAppItem(
@@ -423,8 +425,12 @@ data class DialerUiState(
     val statusBannerMessage: String? = null
 )
 
-fun DialerUiState.isFeatureEnabled(key: String): Boolean = featureControls[key]?.enabled ?: true
+fun DialerUiState.isFeatureEnabled(key: String): Boolean {
+    val ctrl = featureControls[key]
+    return !(ctrl?.deleted ?: false) && (ctrl?.enabled ?: true)
+}
 fun DialerUiState.isFeatureMaint(key: String): Boolean = featureControls[key]?.maintenance ?: false
+fun DialerUiState.featureIcon(key: String): String = featureControls[key]?.iconName?.trim().orEmpty()
 fun DialerUiState.featureTitle(key: String, fallback: String): String =
     featureControls[key]?.customTitle?.takeIf { it.isNotBlank() } ?: fallback
 fun DialerUiState.featureSubtitle(key: String, fallback: String): String =
@@ -783,7 +789,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 maintenance = obj.optBoolean("maintenance", false),
                 customTitle = obj.optString("title", ""),
                 customSubtitle = obj.optString("subtitle", ""),
-                maintenanceMessage = obj.optString("maintenance_msg", "")
+                maintenanceMessage = obj.optString("maintenance_msg", ""),
+                iconName = obj.optString("icon", ""),
+                deleted = obj.optBoolean("deleted", false)
             )
         }
         return map
@@ -1502,7 +1510,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         totalFailedCalls = IPDialFeatureStore.getTotalFailedCalls(ctx)
                     )
                 }
+                IPDialBalanceManager.invalidateCache()
                 refreshBalance()
+                viewModelScope.launch {
+                    delay(900L)
+                    IPDialBalanceManager.invalidateCache()
+                    refreshBalance()
+                }
             }
         }
     }
@@ -1516,6 +1530,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             while (isActive && _uiState.value.isCallConnected) {
                 val sec = ((System.currentTimeMillis() - callStartedAtMs) / 1000L).coerceAtLeast(0L)
                 _uiState.update { it.copy(activeCallDurationSec = sec) }
+                if (sec > 0L && sec % 15L == 0L) {
+                    IPDialBalanceManager.invalidateCache()
+                    refreshBalance()
+                }
                 delay(1000L)
             }
         }
@@ -1908,6 +1926,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         refreshHistory()
+        IPDialBalanceManager.invalidateCache()
+        refreshBalance()
+        viewModelScope.launch {
+            delay(900L)
+            IPDialBalanceManager.invalidateCache()
+            refreshBalance()
+        }
     }
 
     fun toggleMute() {
@@ -3415,9 +3440,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 m.sipApiShowUrl
             )
             if (u.updateAvailable) {
-                val updateTag = u.latestVersionName.ifBlank { "v${u.latestVersionCode}" }
-                if (updateTag != IPDialToolsStore.getLastNotifiedUpdateTag(ctx)) {
+                val updateTag = "${u.updateSeq}|${u.latestVersionCode}|${u.latestVersionName}|${u.title}|${u.message}"
+                if (updateTag != IPDialToolsStore.getLastNotifiedUpdateTag(ctx) ||
+                    (u.updateSeq > 0 && u.updateSeq > IPDialToolsStore.getLastNotifiedUpdateSeq(ctx))
+                ) {
                     IPDialToolsStore.setLastNotifiedUpdateTag(ctx, updateTag)
+                    if (u.updateSeq > 0) {
+                        IPDialToolsStore.setLastNotifiedUpdateSeq(ctx, u.updateSeq)
+                    }
                     IPDialCallNotificationManager.showAppUpdateNotification(
                         ctx, u.latestVersionName, u.title, u.message, u.imageUrl
                     )
@@ -4135,10 +4165,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         // Never allow raw managed endpoint bypass from UI; always route through IPDialBalanceManager access gate.
         val safeCustom = if (IPDialBalanceManager.isManagedSipApiUrl(customUrl)) "" else customUrl.trim()
         IPDialBalanceManager.testBalanceApi(ctx, safeCustom, token.trim()) { ok, balance, currency, preview ->
-            val msg = if (ok) {
-                "Success • Live Balance: ${"$balance $currency".trim()}\n\n$preview"
-            } else {
-                preview.ifBlank { "Authorities Unavailable" }
+            val trimmedPreview = preview.trim()
+            val msg = when {
+                trimmedPreview.startsWith("{") || trimmedPreview.startsWith("[") -> trimmedPreview
+                ok && trimmedPreview.isNotEmpty() -> trimmedPreview
+                ok -> "Success • Live Balance: ${"$balance $currency".trim()}"
+                else -> trimmedPreview.ifBlank { "Authorities Unavailable" }
             }
             _uiState.update {
                 it.copy(

@@ -99,26 +99,39 @@ public class IPDialPermissions {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 RoleManager rm = (RoleManager) c.getSystemService(Context.ROLE_SERVICE);
-                return rm != null && rm.isRoleHeld(RoleManager.ROLE_DIALER);
-            } else {
+                if (rm != null && rm.isRoleHeld(RoleManager.ROLE_DIALER)) {
+                    return true;
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 TelecomManager tm = (TelecomManager) c.getSystemService(Context.TELECOM_SERVICE);
                 return tm != null && c.getPackageName().equals(tm.getDefaultDialerPackage());
             }
+            return false;
         } catch (Exception e) {
             return false;
         }
     }
 
     public static Intent createDefaultDialerIntent(Context c) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            RoleManager rm = (RoleManager) c.getSystemService(Context.ROLE_SERVICE);
-            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER)) {
-                return rm.createRequestRoleIntent(RoleManager.ROLE_DIALER);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                RoleManager rm = (RoleManager) c.getSystemService(Context.ROLE_SERVICE);
+                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER)) {
+                    return rm.createRequestRoleIntent(RoleManager.ROLE_DIALER);
+                }
             }
+        } catch (Exception ignored) {
         }
-        Intent intent = new Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER);
-        intent.putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, c.getPackageName());
-        return intent;
+        try {
+            Intent intent = new Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER);
+            intent.putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, c.getPackageName());
+            if (intent.resolveActivity(c.getPackageManager()) != null) {
+                return intent;
+            }
+        } catch (Exception ignored) {
+        }
+        return new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS);
     }
 
     public static boolean isIgnoringBatteryOptimizations(Context c) {

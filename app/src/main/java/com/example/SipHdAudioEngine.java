@@ -284,8 +284,8 @@ public final class SipHdAudioEngine {
             final boolean ncOn = globalNoiseCancellationEnabled;
             final float hpAlpha = sampleRate16k ? 0.958f : 0.918f; // ~110 Hz rumble cutoff
             final float presenceGain = ncOn
-                    ? (sampleRate16k ? 0.16f : 0.19f)
-                    : (sampleRate16k ? 0.11f : 0.13f);
+                    ? (sampleRate16k ? 0.24f : 0.26f)
+                    : (sampleRate16k ? 0.16f : 0.18f);
             double energySum = 0.0;
             int zeroCrossings = 0;
             float prevSample = 0f;
@@ -400,22 +400,26 @@ public final class SipHdAudioEngine {
         private float rxNoiseFloor = 95f;
         private float rxGateGain = 1.0f;
 
+        private float rxBrilliancePrev = 0f;
+        private float rxHighHarmonic = 0f;
+
         /**
-         * Smooth Catmull-Rom cubic interpolation from 8 kHz -> 16 kHz + gentle RX de-hiss & hum removal
-         * so G.711 carrier calls sound warm, HD-clear, and noise-free on every SIM & Wi-Fi network.
+         * High-frequency cubic upsampler (8 kHz -> 16/32/48 kHz) with speech-gated vocal brilliance
+         * & upper harmonic exciter above 3.4 kHz for crisp, studio-bright HD clarity on all networks.
          */
-        public void upsample8kTo16k(short[] in8k, int inCount, short[] out16k) {
-            if (inCount <= 0) return;
+        public void upsample8kToHighFreq(short[] in8k, int inCount, short[] outPcm, int ratio) {
+            if (inCount <= 0 || outPcm == null) return;
+            int step = Math.max(1, ratio);
             final boolean ncOn = globalNoiseCancellationEnabled;
 
+            double eSum = 0.0;
+            for (int i = 0; i < inCount; i++) {
+                float v = in8k[i];
+                eSum += v * v;
+            }
+            float rms = (float) Math.sqrt(eSum / inCount);
             float frameGain = 1.0f;
             if (ncOn) {
-                double eSum = 0.0;
-                for (int i = 0; i < inCount; i++) {
-                    float v = in8k[i];
-                    eSum += v * v;
-                }
-                float rms = (float) Math.sqrt(eSum / inCount);
                 if (rms < rxNoiseFloor) {
                     rxNoiseFloor = rxNoiseFloor * 0.90f + rms * 0.10f;
                 } else if (rms < rxNoiseFloor * 1.7f) {
@@ -423,13 +427,17 @@ public final class SipHdAudioEngine {
                 }
                 if (rxNoiseFloor < 30f) rxNoiseFloor = 30f;
                 if (rxNoiseFloor > 550f) rxNoiseFloor = 550f;
-                float target = (rms < rxNoiseFloor * 1.35f && rms < 190f) ? 0.34f : 1.0f;
-                float rate = (target > rxGateGain) ? 0.50f : 0.12f;
+                float target = (rms < rxNoiseFloor * 1.35f && rms < 190f) ? 0.30f : 1.0f;
+                float rate = (target > rxGateGain) ? 0.55f : 0.14f;
                 rxGateGain += (target - rxGateGain) * rate;
                 frameGain = rxGateGain;
             } else {
                 rxGateGain = 1.0f;
             }
+
+            // Enable gentle high-frequency harmonic sheen only when clear speech is present
+            float speechActivity = Math.max(0f, Math.min(1f, (rms - Math.max(160f, rxNoiseFloor * 1.6f)) / 950f));
+            float brillianceBoost = 0.18f * speechActivity;
 
             for (int i = 0; i < inCount; i++) {
                 float p0 = (i >= 2) ? in8k[i - 2] : (i == 1 ? sPrev1 : sPrev2);
@@ -437,31 +445,41 @@ public final class SipHdAudioEngine {
                 float p2 = in8k[i];
                 float p3 = (i + 1 < inCount) ? in8k[i + 1] : p2;
 
-                // Exact sample at p1 + interpolated midpoint between p1 and p2
-                float mid = 0.5f * ((2f * p1)
-                        + (-p0 + p2) * 0.5f
-                        + (2f * p0 - 5f * p1 + 4f * p2 - p3) * 0.25f
-                        + (-p0 + 3f * p1 - 3f * p2 + p3) * 0.125f);
+                for (int sub = 0; sub < step; sub++) {
+                    float t = sub / (float) step;
+                    float interp;
+                    if (sub == 0) {
+                        interp = p1;
+                    } else {
+                        float t2 = t * t;
+                        float t3 = t2 * t;
+                        interp = 0.5f * ((2f * p1)
+                                + (-p0 + p2) * t
+                                + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2
+                                + (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
+                    }
 
-                // 80 Hz DC/hum removal + subtle ultrasonic smoothing to eliminate harsh carrier sibilance
-                float rawA = p1 * frameGain;
-                float hpA = 0.968f * (rxHpPrevOut + rawA - rxHpPrevIn);
-                rxHpPrevIn = rawA;
-                rxHpPrevOut = hpA;
-                float a = hpA * 0.93f + smoothOut * 0.07f;
-                smoothOut = a;
+                    // 80 Hz hum removal
+                    float raw = interp * frameGain;
+                    float hp = 0.972f * (rxHpPrevOut + raw - rxHpPrevIn);
+                    rxHpPrevIn = raw;
+                    rxHpPrevOut = hp;
 
-                float rawB = mid * frameGain;
-                float hpB = 0.968f * (rxHpPrevOut + rawB - rxHpPrevIn);
-                rxHpPrevIn = rawB;
-                rxHpPrevOut = hpB;
-                float b = hpB * 0.93f + smoothOut * 0.07f;
-                smoothOut = b;
+                    // High-frequency crisp consonant presence + gentle harmonic overtone air
+                    float diff = hp - rxBrilliancePrev;
+                    rxBrilliancePrev = hp;
+                    float harmonic = (float) Math.tanh(diff / 2800f) * 420f * speechActivity;
+                    rxHighHarmonic = rxHighHarmonic * 0.65f + harmonic * 0.35f;
+                    float enhanced = hp + brillianceBoost * diff + rxHighHarmonic;
 
-                int o = i * 2;
-                if (o + 1 < out16k.length) {
-                    out16k[o] = clampToShort(a);
-                    out16k[o + 1] = clampToShort(b);
+                    // Minimal smoothing only to avoid aliasing step edges while keeping highs bright
+                    float outSample = enhanced * 0.96f + smoothOut * 0.04f;
+                    smoothOut = outSample;
+
+                    int o = i * step + sub;
+                    if (o < outPcm.length) {
+                        outPcm[o] = clampToShort(outSample);
+                    }
                 }
             }
             if (inCount >= 2) {
@@ -473,12 +491,18 @@ public final class SipHdAudioEngine {
             }
         }
 
+        public void upsample8kTo16k(short[] in8k, int inCount, short[] out16k) {
+            upsample8kToHighFreq(in8k, inCount, out16k, 2);
+        }
+
         public void reset() {
             sPrev2 = 0f;
             sPrev1 = 0f;
             smoothOut = 0f;
             rxHpPrevIn = 0f;
             rxHpPrevOut = 0f;
+            rxBrilliancePrev = 0f;
+            rxHighHarmonic = 0f;
             rxNoiseFloor = 95f;
             rxGateGain = 1.0f;
         }

@@ -1733,7 +1733,7 @@ class SalamTagManager(context: Context) {
                     readTimeout = 4500
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    setRequestProperty("User-Agent", "SalamCaller/4.1 Android")
+                    setRequestProperty("User-Agent", "SalamCaller/4.2 Android")
                 }
                 val bytes = payload.toString().toByteArray(Charsets.UTF_8)
                 conn.setFixedLengthStreamingMode(bytes.size)

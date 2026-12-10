@@ -64,7 +64,7 @@ private object RemoteBannerImageLoader {
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
-                .header("User-Agent", "SalamCaller-Android/4.1")
+                .header("User-Agent", "SalamCaller-Android/4.2")
                 .build()
 
             client.newCall(req).execute().use { resp ->

@@ -2664,7 +2664,7 @@ if (!defined('SALAM_SIP_API_LIB_ONLY')) {
             'key_required' => !empty($preCheck['require_key']),
             'message'      => $modeMsg,
             'checked_at'   => date('Y-m-d H:i:s'),
-            'version'      => '4.1',
+            'version'      => '4.2',
             'developer'    => get_developer_info(),
         ];
         if (!empty($preCheck['quota'])) {

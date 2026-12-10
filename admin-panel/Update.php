@@ -6,8 +6,9 @@ $pdo = get_db();
 
 $enabled = get_setting($pdo, 'update_enabled', '0') === '1';
 $force = get_setting($pdo, 'update_force', '0') === '1';
-$versionCode = (int)get_setting($pdo, 'update_version_code', '5');
-$versionName = get_setting($pdo, 'update_version_name', '4.1');
+$versionCode = (int)get_setting($pdo, 'update_version_code', '6');
+$versionName = get_setting($pdo, 'update_version_name', '4.2');
+$updateSeq = (int)get_setting($pdo, 'update_push_seq', '1');
 $title = get_setting($pdo, 'update_title', 'New Update Available');
 $message = get_setting($pdo, 'update_message', 'A new version of Salam Caller is ready.');
 $downloadUrl = sanitize_http_url(get_setting($pdo, 'update_download_url', ''));
@@ -22,6 +23,7 @@ if (wants_json_response()) {
         'force_update' => $force,
         'version_code' => $versionCode,
         'version_name' => $versionName,
+        'update_seq' => $updateSeq,
         'is_direct_apk' => $isApkDirect,
         'title' => $title,
         'message' => $message,

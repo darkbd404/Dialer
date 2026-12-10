@@ -2279,19 +2279,28 @@ public class SipEngine {
             try { rtpSocket.setReceiveBufferSize(65536); } catch (Exception ignored) {}
             try { rtpSocket.setSendBufferSize(65536); } catch (Exception ignored) {}
 
-            // Prefer native 16 kHz wideband hardware DSP capture & upsampled playback for crisp HD voice,
-            // with automatic fallback to 8 kHz if a rare device does not support 16 kHz.
+            // Keep capture at 16 kHz (or 8 kHz fallback) for universal hardware AEC/NS/AGC DSP,
+            // while preferring 48 kHz / 32 kHz / 16 kHz output playback for ultra-crisp HD harmonic clarity.
             int hwRate = 16000;
             int minRec = AudioRecord.getMinBufferSize(
                     hwRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            int minPlay = AudioTrack.getMinBufferSize(
-                    hwRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            if (minRec <= 0 || minPlay <= 0) {
+            if (minRec <= 0) {
                 hwRate = 8000;
                 minRec = AudioRecord.getMinBufferSize(
                         hwRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                minPlay = AudioTrack.getMinBufferSize(
-                        hwRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            }
+
+            int playRateCandidate = 8000;
+            int minPlay = 0;
+            int[] preferredPlayRates = new int[]{48000, 32000, 16000, 8000};
+            for (int r : preferredPlayRates) {
+                int sz = AudioTrack.getMinBufferSize(
+                        r, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                if (sz > 0) {
+                    playRateCandidate = r;
+                    minPlay = sz;
+                    break;
+                }
             }
 
             if (minRec <= 0 || minPlay <= 0) {
@@ -2301,8 +2310,10 @@ public class SipEngine {
 
             final int sampleRateHw = hwRate;
             final boolean is16kHw = (sampleRateHw == 16000);
+            final int playSampleRate = playRateCandidate;
+            final int playUpsampleRatio = Math.max(1, playSampleRate / 8000);
             final int recBufBytes = Math.max(minRec * 3, is16kHw ? 6400 : 3200);
-            final int playBufBytes = Math.max(minPlay * 3, is16kHw ? 5120 : 2560);
+            final int playBufBytes = Math.max(minPlay * 3, 640 * playUpsampleRatio);
 
             recorder = new AudioRecord(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
@@ -2330,7 +2341,7 @@ public class SipEngine {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build())
                     .setAudioFormat(new AudioFormat.Builder()
-                        .setSampleRate(sampleRateHw)
+                        .setSampleRate(playSampleRate)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build())
@@ -2345,7 +2356,7 @@ public class SipEngine {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build())
                     .setAudioFormat(new AudioFormat.Builder()
-                        .setSampleRate(sampleRateHw)
+                        .setSampleRate(playSampleRate)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build())
@@ -2356,7 +2367,7 @@ public class SipEngine {
                 @SuppressWarnings("deprecation")
                 AudioTrack legacyTrack = new AudioTrack(
                     AudioManager.STREAM_VOICE_CALL,
-                    sampleRateHw,
+                    playSampleRate,
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     playBufBytes,
@@ -2613,9 +2624,9 @@ public class SipEngine {
                             jitterBuffer.offer(view.seq, view.timestamp, view.ssrc, view.marker, decoded);
                         } catch (java.net.SocketTimeoutException e) {
                             // Expected during quiet gaps / brief network hiccups — RTP-PLAY handles PLC smoothly.
-                            // After ~3.5s without RX packets (e.g., BD 3G/4G tower handover CGNAT reset), re-punch NAT pinhole.
+                            // After ~2.5s without RX packets (e.g., BD 3G/4G tower handover CGNAT reset), re-punch NAT pinhole.
                             rxTimeoutStreak++;
-                            if (rxTimeoutStreak >= 14 && inCall && rtpSocket != null && !rtpSocket.isClosed()) {
+                            if (rxTimeoutStreak >= 10 && inCall && rtpSocket != null && !rtpSocket.isClosed()) {
                                 rxTimeoutStreak = 0;
                                 try {
                                     InetAddress destAddr = latchedRemoteRtpAddr != null ? latchedRemoteRtpAddr : initialRemote;
@@ -2652,7 +2663,7 @@ public class SipEngine {
                     } catch (Exception ignored) {}
 
                     SipHdAudioEngine.VoiceRxUpsampler upsampler = new SipHdAudioEngine.VoiceRxUpsampler();
-                    short[] up16k = new short[320];
+                    short[] upPcm = new short[160 * playUpsampleRatio];
                     byte[] rec8kBytes = new byte[320];
                     long nextTickNs = System.nanoTime();
                     long lastStatsNs = nextTickNs;
@@ -2671,10 +2682,10 @@ public class SipEngine {
 
                             AudioTrack trk = player;
                             if (trk == null) break;
-                            if (is16kHw) {
-                                int outLen = count8k * 2;
-                                short[] outBuf = (outLen == up16k.length) ? up16k : new short[outLen];
-                                upsampler.upsample8kTo16k(frame8k, count8k, outBuf);
+                            if (playUpsampleRatio > 1) {
+                                int outLen = count8k * playUpsampleRatio;
+                                short[] outBuf = (outLen == upPcm.length) ? upPcm : new short[outLen];
+                                upsampler.upsample8kToHighFreq(frame8k, count8k, outBuf, playUpsampleRatio);
                                 trk.write(outBuf, 0, outLen);
                             } else {
                                 trk.write(frame8k, 0, count8k);
@@ -2687,7 +2698,8 @@ public class SipEngine {
                             if (nowNs - lastStatsNs >= 1_200_000_000L) {
                                 lastStatsNs = nowNs;
                                 boolean cell = SipHdAudioEngine.isCellularActive(context);
-                                jitterBuffer.updateNetworkHint(IPDialToolsStore.getVoiceQualityMode(context), cell);
+                                boolean bd = SipHdAudioEngine.isBangladeshiSimActive(context);
+                                jitterBuffer.updateNetworkHint(IPDialToolsStore.getVoiceQualityMode(context), cell, bd);
                                 SipListener sl = sipListener;
                                 if (sl != null) {
                                     String netLabel = SipHdAudioEngine.getActiveNetworkLabel(context);

@@ -51,6 +51,12 @@ function icon_svg(string $name, int $size = 18): string
         'sparkles' => '<path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/>',
         'home' => '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
         'music' => '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+        'video' => '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>',
+        'screen' => '<rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+        'mic' => '<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>',
+        'speaker' => '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>',
+        'pause' => '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
+        'qr' => '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 14h3v7h-7v-3"/>',
     ];
     $body = $paths[$name] ?? $paths['grid'];
     return '<svg width="' . $s . '" height="' . $s . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . $body . '</svg>';
@@ -146,8 +152,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($act === 'save_update') {
             $enabled = !empty($_POST['update_enabled']) ? '1' : '0';
             $force = !empty($_POST['update_force']) ? '1' : '0';
-            $verCode = max(1, (int)($_POST['update_version_code'] ?? 5));
-            $verName = trim((string)($_POST['update_version_name'] ?? '4.1'));
+            $verCode = max(1, (int)($_POST['update_version_code'] ?? 6));
+            $verName = trim((string)($_POST['update_version_name'] ?? '4.2'));
             $title = trim((string)($_POST['update_title'] ?? 'New Update Available'));
             $message = trim((string)($_POST['update_message'] ?? ''));
             $rawUrl = trim((string)($_POST['update_download_url'] ?? ''));
@@ -189,20 +195,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_setting($pdo, 'update_enabled', $enabled);
                 set_setting($pdo, 'update_force', $force);
                 set_setting($pdo, 'update_version_code', (string)$verCode);
-                set_setting($pdo, 'update_version_name', $verName !== '' ? $verName : '4.1');
+                set_setting($pdo, 'update_version_name', $verName !== '' ? $verName : '4.2');
                 set_setting($pdo, 'update_title', $title !== '' ? $title : 'New Update Available');
                 set_setting($pdo, 'update_message', $message !== '' ? $message : 'A new version is available.');
                 set_setting($pdo, 'update_download_url', $cleanUrl);
                 set_setting($pdo, 'update_image_url', $updImgUrl);
                 set_setting($pdo, 'update_until_ts', (string)$untilTs);
+                if ($enabled === '1') {
+                    $nextSeq = max(1, (int)get_setting($pdo, 'update_push_seq', '0')) + 1;
+                    set_setting($pdo, 'update_push_seq', (string)$nextSeq);
+                }
                 if ($imgErr !== null) {
                     $flash = 'Update saved, but banner image failed: ' . $imgErr;
                     $flashType = 'err';
                 } elseif (is_array($apkUploadedInfo)) {
                     $mb = round(((int)$apkUploadedInfo['size']) / (1024 * 1024), 2);
-                    $flash = "Direct APK uploaded ({$mb} MB) & linked! In-app update ready for v{$verName} (code {$verCode}).";
+                    $flash = "Direct APK uploaded ({$mb} MB) & linked! In-app update + push notification ready for v{$verName} (code {$verCode}).";
                 } else {
-                    $flash = $enabled === '1' ? "App Update v{$verName} turned ON (direct in-app download)." : 'App Update notice turned OFF.';
+                    $flash = $enabled === '1' ? "App Update v{$verName} turned ON & push notification queued." : 'App Update notice turned OFF.';
                 }
             }
         } elseif ($act === 'save_features') {
@@ -226,15 +236,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $fcPostedEnabled = is_array($_POST['fc_enabled'] ?? null) ? $_POST['fc_enabled'] : [];
             $fcPostedMaint = is_array($_POST['fc_maint'] ?? null) ? $_POST['fc_maint'] : [];
+            $fcPostedDeleted = is_array($_POST['fc_deleted'] ?? null) ? $_POST['fc_deleted'] : [];
+            $fcPostedIcon = is_array($_POST['fc_icon'] ?? null) ? $_POST['fc_icon'] : [];
             $fcPostedTitle = is_array($_POST['fc_title'] ?? null) ? $_POST['fc_title'] : [];
             $fcPostedSub = is_array($_POST['fc_subtitle'] ?? null) ? $_POST['fc_subtitle'] : [];
             $fcPostedMaintMsg = is_array($_POST['fc_maint_msg'] ?? null) ? $_POST['fc_maint_msg'] : [];
             $newFc = [];
             foreach (default_feature_controls() as $key => $def) {
+                $isDeleted = !empty($fcPostedDeleted[$key]);
+                $rawIcon = preg_replace('/[^a-z0-9_-]/', '', strtolower(trim((string)($fcPostedIcon[$key] ?? ''))));
+                if ($rawIcon === '') {
+                    $rawIcon = (string)($def['icon'] ?? 'grid');
+                }
                 $newFc[$key] = [
                     'label' => (string)$def['label'],
-                    'enabled' => !empty($fcPostedEnabled[$key]),
+                    'enabled' => !$isDeleted && !empty($fcPostedEnabled[$key]),
                     'maintenance' => !empty($fcPostedMaint[$key]),
+                    'deleted' => $isDeleted,
+                    'icon' => $rawIcon,
                     'title' => substr(trim((string)($fcPostedTitle[$key] ?? '')), 0, 80),
                     'subtitle' => substr(trim((string)($fcPostedSub[$key] ?? '')), 0, 140),
                     'maintenance_msg' => substr(trim((string)($fcPostedMaintMsg[$key] ?? '')), 0, 260),
@@ -249,7 +268,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             foreach ($devKeys as $dk) {
                 set_setting($pdo, $dk, !empty($_POST[$dk]) ? '1' : '0');
             }
-            $flash = 'All app item controls, maintenance modes, balance API template & Developer icons saved and synced!';
+            $flash = 'All app item controls, custom icons, deleted/hidden states, maintenance modes & Developer toggles synced!';
         } elseif ($act === 'save_dynamic_item') {
             $itemId = max(0, (int)($_POST['item_id'] ?? 0));
             $dTitle = substr(trim((string)($_POST['dyn_title'] ?? '')), 0, 80);
@@ -1431,7 +1450,7 @@ if ($isAuthed && isset($_GET['ajax']) && $_GET['ajax'] === 'live_state') {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Salam Caller • Admin Control Center v4.1</title>
+<title>Salam Caller • Admin Control Center v4.2</title>
 <style>
 :root {
     --bg: #eef3f9;
@@ -2685,9 +2704,9 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
             <div>
                 <h1 class="brand-title">
                     <span>Salam Caller • Control Center</span>
-                    <span class="pill-v4">v4.1</span>
+                    <span class="pill-v4">v4.2</span>
                 </h1>
-                <div class="brand-sub">Mobile Grid Console v4.1 • In-App APK, API Lock, Transfers, Tariffs &amp; Bot Relay</div>
+                <div class="brand-sub">Mobile Grid Console v4.2 • Live App Controls, Call Screen, HD Voice &amp; Bot Relay</div>
             </div>
         </div>
         <div class="appbar-actions">
@@ -2800,8 +2819,8 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
 
         $updEnabled = get_setting($pdo, 'update_enabled', '0') === '1';
         $updForce = get_setting($pdo, 'update_force', '0') === '1';
-        $updCode = get_setting($pdo, 'update_version_code', '5');
-        $updName = get_setting($pdo, 'update_version_name', '4.1');
+        $updCode = get_setting($pdo, 'update_version_code', '6');
+        $updName = get_setting($pdo, 'update_version_name', '4.2');
         $updTitle = get_setting($pdo, 'update_title', 'New Update Available');
         $updMsg = get_setting($pdo, 'update_message', '');
         $updUrl = get_setting($pdo, 'update_download_url', '');
@@ -3102,7 +3121,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                 <div style="min-width:0; flex:1 1 280px;">
                     <h3>
                         <?= icon_svg('sparkles', 18) ?>
-                        <span><?= $activeNotif ? ('Live Admin Message: ' . h((string)$activeNotif['title'])) : 'Salam Caller Control Center v4.1' ?></span>
+                        <span><?= $activeNotif ? ('Live Admin Message: ' . h((string)$activeNotif['title'])) : 'Salam Caller Control Center v4.2' ?></span>
                         <?php if ($activeNotif): ?>
                             <span id="heroNotifDeliveryPill" class="pill" style="background:rgba(255,255,255,0.22); color:#fff;">
                                 Delivered: <?= $activeNotifDelivered ?> / <?= $totalDevices ?> Devices (<?= $activeNotifPct ?>%)
@@ -4318,12 +4337,12 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                             </div>
                             <div>
                                 <label>Version Name</label>
-                                <input type="text" name="update_version_name" value="<?= h($updName) ?>" placeholder="e.g. 4.1">
+                                <input type="text" name="update_version_name" value="<?= h($updName) ?>" placeholder="e.g. 4.2">
                             </div>
                         </div>
                         <label>Upload Direct .APK File (Optional — Auto-creates direct download link)</label>
                         <input type="file" name="update_apk_file" accept=".apk,application/vnd.android.package-archive">
-                        <div class="bn-hint"><b>আনইনস্টল ছাড়া ইন-অ্যাপ আপডেটের শর্ত:</b> নতুন APK সবসময় <b>একই keystore/signing key</b> দিয়ে বিল্ড করতে হবে এবং <b>Version Code আগের চেয়ে বড়</b> (যেমন v4.1 = code 5, পরের ভার্সন = code 6) দিতে হবে। এতে ইউজারের SIP অ্যাকাউন্ট লগআউট হবে না এবং অ্যাপ ব্রাউজারে না গিয়ে ভেতরেই ডাউনলোড ও ইনস্টল হবে!</div>
+                        <div class="bn-hint"><b>আনইনস্টল ছাড়া ইন-অ্যাপ আপডেটের শর্ত:</b> নতুন APK সবসময় <b>একই keystore/signing key</b> দিয়ে বিল্ড করতে হবে এবং <b>Version Code আগের চেয়ে বড়</b> (যেমন v4.2 = code 6, পরের ভার্সন = code 7) দিতে হবে। এতে ইউজারের SIP অ্যাকাউন্ট লগআউট হবে না এবং অ্যাপ ব্রাউজারে না গিয়ে ভেতরেই ডাউনলোড ও ইনস্টল হবে!</div>
                         <label>Or Direct APK Download URL (cPanel / GitHub / Drive / Dropbox / MediaFire)</label>
                         <input type="url" name="update_download_url" value="<?= h($updUrl) ?>" placeholder="https://salam864.shop/Salam_Caller/api.php?action=download_apk&file=...">
                         <label>Update Banner Image URL (Optional)</label>
@@ -4386,7 +4405,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
 
                     <div style="font-size:11.5px; font-weight:700; color:var(--muted); margin-bottom:6px;">Quick Message Templates:</div>
                     <div class="preset-row" style="margin-bottom:12px;">
-                        <button type="button" class="preset-btn" onclick="applyBroadcastPreset('Salam Caller v4.1 Live', 'New faster in-app updater, call tariff rates &amp; transfer history are now live!', 'https://salam864.shop/')">v4.1 Launch</button>
+                        <button type="button" class="preset-btn" onclick="applyBroadcastPreset('Salam Caller v4.2 Live', 'HD clear voice, real-time call balance sync &amp; animated notifications are now live!', 'https://salam864.shop/')">v4.2 Launch</button>
                         <button type="button" class="preset-btn" onclick="applyBroadcastPreset('Scheduled Maintenance', 'We are upgrading our SIP voice servers for crystal-clear HD audio. Calling will stabilize shortly.', '')">Server Upgrade</button>
                         <button type="button" class="preset-btn" onclick="applyBroadcastPreset('24/7 Support Desk Ready', 'Need balance recharge or SIP account setup? Tap Live Chat inside Settings anytime!', '')">Support Ready</button>
                         <button type="button" class="preset-btn" onclick="applyBroadcastPreset('Special Bonus Rates', 'Low international VoIP rates are now active on all SIP routes. Check your balance now!', 'https://salam864.shop/')">Promo Rates</button>
@@ -4577,8 +4596,8 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                 <span>All App Screen &amp; Function Controls (<?= count($featureControls) ?> Items)</span>
                             </div>
                             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                <button type="button" class="btn btn-soft btn-sm" onclick="bulkToggleFeatures(true, false)"><?= icon_svg('check', 13) ?> Enable All</button>
-                                <button type="button" class="btn btn-outline btn-sm" onclick="bulkToggleFeatures(true, null)"><?= icon_svg('wrench', 13) ?> Clear All Maint</button>
+                                <button type="button" class="btn btn-soft btn-sm" onclick="bulkToggleFeatures(true, false, false)"><?= icon_svg('check', 13) ?> Restore &amp; Enable All</button>
+                                <button type="button" class="btn btn-outline btn-sm" onclick="bulkToggleFeatures(null, false, null)"><?= icon_svg('wrench', 13) ?> Clear All Maint</button>
                             </div>
                         </div>
 
@@ -4588,6 +4607,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                 <button type="button" class="fc-cat-btn" onclick="setFcCategory('tabs', this)"><?= icon_svg('dialpad', 13) ?> App Tabs</button>
                                 <button type="button" class="fc-cat-btn" onclick="setFcCategory('screens', this)"><?= icon_svg('wallet', 13) ?> Dialpad, History &amp; Chat</button>
                                 <button type="button" class="fc-cat-btn" onclick="setFcCategory('sip_tools', this)"><?= icon_svg('globe', 13) ?> SIP Tools &amp; Balance</button>
+                                <button type="button" class="fc-cat-btn" onclick="setFcCategory('call_screen', this)"><?= icon_svg('phone', 13) ?> Call Screen</button>
                                 <button type="button" class="fc-cat-btn" onclick="setFcCategory('system', this)"><?= icon_svg('sliders', 13) ?> System &amp; Theme</button>
                             </div>
                             <div style="display:flex; align-items:center; gap:8px; flex:1 1 220px; max-width:300px; position:relative;">
@@ -4596,17 +4616,31 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                             </div>
                         </div>
 
+                        <?php
+                        $fcIconOptions = [
+                            'phone' => 'Phone', 'wallet' => 'Wallet / Balance', 'globe' => 'Globe / SIP', 'sliders' => 'Sliders / Settings',
+                            'bell' => 'Bell / Alerts', 'lock' => 'Lock / Security', 'shield' => 'Shield', 'wifi' => 'WiFi / Signal',
+                            'video' => 'Video Cam', 'screen' => 'Screen Share', 'mic' => 'Mic', 'speaker' => 'Speaker',
+                            'dialpad' => 'Dialpad', 'pause' => 'Hold / Pause', 'activity' => 'Activity / Wave', 'contacts' => 'Contacts / Group',
+                            'message' => 'Message / Chat', 'clock' => 'Clock / History', 'card' => 'Card / Billing', 'list' => 'List / Statement',
+                            'forward' => 'Forward', 'power' => 'Power / Battery', 'download' => 'Download / Update', 'wrench' => 'Wrench / Tools',
+                            'grid' => 'Grid', 'user' => 'User / Profile', 'qr' => 'QR Scanner', 'sparkles' => 'HD Sparkles',
+                            'send' => 'Send / Transfer', 'refresh' => 'Sync / Refresh', 'trash' => 'Trash', 'music' => 'Music / Tone',
+                        ];
+                        ?>
                         <div class="grid-2" id="fcCardsGrid">
                             <?php foreach ($featureControls as $fKey => $fCfg):
                                 $meta = $featureCatalog[$fKey] ?? ['category' => 'system', 'icon' => 'sliders', 'color' => 'var(--blue)'];
                                 $fcCat = (string)$meta['category'];
-                                $fcIcon = (string)$meta['icon'];
+                                $fcIcon = trim((string)($fCfg['icon'] ?? ''));
+                                if ($fcIcon === '') $fcIcon = (string)$meta['icon'];
                                 $fcColor = (string)$meta['color'];
-                                $isOn = !empty($fCfg['enabled']);
+                                $isDel = !empty($fCfg['deleted']);
+                                $isOn = !empty($fCfg['enabled']) && !$isDel;
                                 $isMaint = !empty($fCfg['maintenance']);
-                                $stateCls = !$isOn ? 'fc-hidden' : ($isMaint ? 'fc-maint' : 'fc-live');
-                                $pillCls = !$isOn ? 'pill-gray' : ($isMaint ? 'pill-amber' : 'pill-green');
-                                $pillLbl = !$isOn ? 'HIDDEN' : ($isMaint ? 'MAINT' : 'VISIBLE');
+                                $stateCls = ($isDel || !$isOn) ? 'fc-hidden' : ($isMaint ? 'fc-maint' : 'fc-live');
+                                $pillCls = $isDel ? 'pill-red' : (!$isOn ? 'pill-gray' : ($isMaint ? 'pill-amber' : 'pill-green'));
+                                $pillLbl = $isDel ? 'DELETED' : (!$isOn ? 'HIDDEN' : ($isMaint ? 'MAINT' : 'VISIBLE'));
                                 $searchTxt = strtolower((string)$fCfg['label'] . ' ' . $fKey . ' ' . $fcCat);
                             ?>
                                 <div class="fc-card <?= $stateCls ?>" data-fc-cat="<?= h($fcCat) ?>" data-fc-search="<?= h($searchTxt) ?>">
@@ -4621,7 +4655,7 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                                 <div class="mono" style="font-size:11px; color:var(--muted);"><?= h($fKey) ?></div>
                                             </div>
                                         </div>
-                                        <div style="display:flex; gap:6px; align-items:center;">
+                                        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
                                             <label class="switch-pill-wrap sw-green">
                                                 <span style="color:var(--emerald);"><?= icon_svg('eye', 12) ?> Show</span>
                                                 <input class="fc-enable-chk" type="checkbox" name="fc_enabled[<?= h($fKey) ?>]" value="1" <?= $isOn ? 'checked' : '' ?> onchange="onFcSwitchChange(this)">
@@ -4630,11 +4664,20 @@ body:not(.desktop-mode) .chat-bubble-row { max-width: 90%; }
                                                 <span style="color:var(--amber);"><?= icon_svg('wrench', 12) ?> Maint</span>
                                                 <input class="fc-maint-chk" type="checkbox" name="fc_maint[<?= h($fKey) ?>]" value="1" <?= $isMaint ? 'checked' : '' ?> onchange="onFcSwitchChange(this)">
                                             </label>
+                                            <label class="switch-pill-wrap" style="border-color:rgba(217,48,37,0.28); background:rgba(217,48,37,0.06);">
+                                                <span style="color:var(--crimson);"><?= icon_svg('trash', 12) ?> Del</span>
+                                                <input class="fc-del-chk" type="checkbox" name="fc_deleted[<?= h($fKey) ?>]" value="1" <?= $isDel ? 'checked' : '' ?> onchange="onFcSwitchChange(this)">
+                                            </label>
                                         </div>
                                     </div>
-                                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                                    <div style="display:grid; grid-template-columns:1fr 1fr 124px; gap:8px;">
                                         <input type="text" name="fc_title[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['title'] ?? '')) ?>" placeholder="Custom Title (optional)" style="margin-bottom:0; font-size:12px; padding:7px 9px; background:#fff;">
                                         <input type="text" name="fc_subtitle[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['subtitle'] ?? '')) ?>" placeholder="Custom Subtitle (optional)" style="margin-bottom:0; font-size:12px; padding:7px 9px; background:#fff;">
+                                        <select name="fc_icon[<?= h($fKey) ?>]" title="Custom App Icon" style="margin-bottom:0; font-size:11.5px; padding:7px 6px; background:#fff;">
+                                            <?php foreach ($fcIconOptions as $iKey => $iLbl): ?>
+                                                <option value="<?= h($iKey) ?>" <?= $fcIcon === $iKey ? 'selected' : '' ?>><?= h($iLbl) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
                                     </div>
                                     <input type="text" name="fc_maint_msg[<?= h($fKey) ?>]" value="<?= h((string)($fCfg['maintenance_msg'] ?? '')) ?>" placeholder="Maintenance message when locked..." style="margin-top:8px; margin-bottom:0; font-size:12px; padding:7px 9px; background:#fff;">
                                 </div>
@@ -6403,21 +6446,32 @@ function refreshFcCardState(card) {
     if (!card) return;
     var en = card.querySelector('.fc-enable-chk');
     var mt = card.querySelector('.fc-maint-chk');
+    var dl = card.querySelector('.fc-del-chk');
     var pill = card.querySelector('.fc-state-pill');
+    var isDel = dl ? !!dl.checked : false;
+    if (isDel && en) en.checked = false;
     var isOn = en ? !!en.checked : true;
     var isM = mt ? !!mt.checked : false;
     card.classList.remove('fc-live', 'fc-maint', 'fc-hidden');
-    card.classList.add(!isOn ? 'fc-hidden' : (isM ? 'fc-maint' : 'fc-live'));
+    card.classList.add((isDel || !isOn) ? 'fc-hidden' : (isM ? 'fc-maint' : 'fc-live'));
     if (pill) {
-        pill.className = 'pill fc-state-pill ' + (!isOn ? 'pill-gray' : (isM ? 'pill-amber' : 'pill-green'));
-        pill.textContent = !isOn ? 'HIDDEN' : (isM ? 'MAINT' : 'VISIBLE');
+        pill.className = 'pill fc-state-pill ' + (isDel ? 'pill-red' : (!isOn ? 'pill-gray' : (isM ? 'pill-amber' : 'pill-green')));
+        pill.textContent = isDel ? 'DELETED' : (!isOn ? 'HIDDEN' : (isM ? 'MAINT' : 'VISIBLE'));
     }
 }
 function onFcSwitchChange(el) {
     if (!el) return;
-    refreshFcCardState(el.closest('.fc-card'));
+    var card = el.closest('.fc-card');
+    if (card && el.classList.contains('fc-enable-chk') && el.checked) {
+        var dl = card.querySelector('.fc-del-chk');
+        if (dl) dl.checked = false;
+    }
+    refreshFcCardState(card);
 }
-function bulkToggleFeatures(enableVal, maintVal) {
+function bulkToggleFeatures(enableVal, maintVal, delVal) {
+    if (delVal !== undefined && delVal !== null) {
+        document.querySelectorAll('.fc-del-chk').forEach(function (cb) { cb.checked = !!delVal; });
+    }
     if (enableVal !== null) {
         document.querySelectorAll('.fc-enable-chk').forEach(function (cb) { cb.checked = !!enableVal; });
     }

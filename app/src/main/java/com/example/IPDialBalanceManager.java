@@ -857,70 +857,28 @@ public final class IPDialBalanceManager {
             String effectiveKey,
             String transportError
     ) {
-        StringBuilder sb = new StringBuilder();
-        String modeLabel;
-        if ("public_free".equalsIgnoreCase(accessMode)) {
-            modeLabel = "Public Free (No Key / Unlimited)";
-        } else if ("public_limit".equalsIgnoreCase(accessMode)) {
-            modeLabel = "Public + Global Limit (No Key)";
-        } else if ("maintenance".equalsIgnoreCase(accessMode)) {
-            modeLabel = "Maintenance Mode";
-        } else if ("locked".equalsIgnoreCase(accessMode)) {
-            modeLabel = "Locked (Authorities Unavailable)";
-        } else {
-            modeLabel = "Protected (Key & Limit)";
-        }
-        sb.append("Gateway: salam864.shop Admin Relay\n");
-        sb.append("Mode: ").append(modeLabel).append("\n");
-        if (!"public_free".equalsIgnoreCase(accessMode) && !"public_limit".equalsIgnoreCase(accessMode)) {
-            sb.append("Key: ").append(maskApiKey(effectiveKey)).append("\n");
-        }
-        if (parsed.found) {
-            sb.append("Status: Authorized (HTTP ").append(httpCode).append(")\n");
-            sb.append("Live Balance: ").append(parsed.balance);
-            if (!parsed.currency.isEmpty()) sb.append(" ").append(parsed.currency);
-            sb.append("\n");
-        } else if (!rejection.isEmpty()) {
-            sb.append("Status: ").append(rejection).append("\n");
-        } else if (httpCode == 0 && transportError != null && !transportError.trim().isEmpty()) {
-            sb.append("Status: Connection failed (").append(transportError.trim()).append(")\n");
-        } else {
-            sb.append("Status: HTTP ").append(httpCode).append(" — Balance not returned\n");
-        }
-        try {
-            if (rawBody != null && rawBody.trim().startsWith("{")) {
-                JSONObject jo = new JSONObject(rawBody.trim());
-                String src = jo.optString("source", "").trim();
-                if (!src.isEmpty() && parsed.found) {
-                    sb.append("Source: ").append(src).append("\n");
+        String trimmed = rawBody == null ? "" : rawBody.trim();
+        if (!trimmed.isEmpty()) {
+            try {
+                if (trimmed.startsWith("{")) {
+                    return new JSONObject(trimmed).toString(2);
                 }
-                JSONObject quota = jo.optJSONObject("quota");
-                if (quota != null) {
-                    int lim = quota.optInt("limit", 0);
-                    int used = quota.optInt("used", 0);
-                    sb.append("Quota Used: ").append(used).append(" / ").append(lim > 0 ? String.valueOf(lim) : "Unlimited");
-                    if (lim > 0) {
-                        sb.append(" (").append(Math.max(0, lim - used)).append(" left)");
-                    }
-                    if (quota.optBoolean("deduplicated", false)) {
-                        sb.append(" [cached hit — 0 deducted]");
-                    }
-                    sb.append("\n");
+                if (trimmed.startsWith("[")) {
+                    return new JSONArray(trimmed).toString(2);
                 }
-                String checkedAt = jo.optString("checked_at", "").trim();
-                if (!checkedAt.isEmpty()) {
-                    sb.append("Checked: ").append(checkedAt).append("\n");
-                }
-                JSONObject dev = jo.optJSONObject("developer");
-                if (dev != null) {
-                    String dn = dev.optString("name", "").trim();
-                    if (!dn.isEmpty()) {
-                        sb.append("Developer: ").append(dn);
-                    }
-                }
+            } catch (Exception ignored) {}
+            if (trimmed.length() > 4000) {
+                return trimmed.substring(0, 4000) + "\n... [truncated]";
             }
-        } catch (Exception ignored) {}
-        return sb.toString().trim();
+            return trimmed;
+        }
+        if (rejection != null && !rejection.trim().isEmpty()) {
+            return rejection.trim();
+        }
+        if (httpCode == 0 && transportError != null && !transportError.trim().isEmpty()) {
+            return "Connection failed (" + transportError.trim() + ")";
+        }
+        return "HTTP " + httpCode + " — Empty response from balance API";
     }
 
     public static boolean isManagedSipApiUrl(String url) {

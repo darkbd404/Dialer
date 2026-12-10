@@ -162,7 +162,7 @@ public final class IPDialAppUpdater {
         Request req = new Request.Builder()
                 .url(url)
                 .get()
-                .header("User-Agent", "SalamCaller-Updater/4.1 Android")
+                .header("User-Agent", "SalamCaller-Updater/4.2 Android")
                 .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
                 .header("Cache-Control", "no-cache")
                 .build();
